@@ -46,7 +46,7 @@
   const plans = window.AtlasTreatmentPlans?.({
     clinic, patient, assistantEnabled,
     onSignIn: () => access("plans"),
-    onDiscuss: (intent, ownerToken) => access(intent, undefined, undefined, ownerToken),
+    onDiscuss: (intent, ownerToken, plan) => access(intent, undefined, undefined, ownerToken, plan),
     onUnauthorized: () => refreshCabinet(),
   });
   const afterVisit = assistantEnabled && window.AtlasAfterVisit?.({
@@ -316,7 +316,7 @@
       && ["not_created", "pending"].includes(visit.payment_status) && Date.parse(visit.starts_at) > Date.now();
   }
 
-  async function access(intent, channel, paymentVisit, planToken) {
+  async function access(intent, channel, paymentVisit, planToken, plan) {
     if (actionPending || logoutPending) return;
     actionPending = true;
     const trigger = document.activeElement;
@@ -366,12 +366,24 @@
         return;
       }
       const accessToken = syncSession();
+      if (plan) {
+        if (!afterVisit?.openPlan) throw new Error("Plan routing unavailable");
+        // A linked plan already has its own conversation and payment history.
+        // Only a successful lookup with no matching binding permits legacy chat.
+        if (await afterVisit.openPlan(plan, planToken)) return;
+      }
       if (await mountAssistant() && accessToken === patient.getToken(clinic) && cabinet?.verified
-        && (!paymentVisit || currentPaymentVisit(paymentVisit)) && (!planToken || planToken === patient.getToken(clinic))) {
+        && (!paymentVisit || currentPaymentVisit(paymentVisit)) && (!planToken || planToken === patient.getToken(clinic))
+        && (!plan || plan.button.isConnected)) {
         window.dispatchEvent(new CustomEvent("atlas:open-chat", { detail: { clinic, intent } }));
       }
     } catch {
-      feedback("Не удалось открыть кабинет. Проверьте соединение и попробуйте снова.", true);
+      if (plan?.status.isConnected && planToken === patient.getToken(clinic)) {
+        plan.status.textContent = "Не удалось открыть обсуждение плана. Проверьте соединение и попробуйте снова.";
+        plan.status.hidden = false;
+      } else {
+        feedback("Не удалось открыть кабинет. Проверьте соединение и попробуйте снова.", true);
+      }
     } finally {
       trigger?.removeAttribute("aria-busy");
       actionPending = false;

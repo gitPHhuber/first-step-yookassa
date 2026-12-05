@@ -125,9 +125,13 @@
         const price = node("div", "plan-stage-price");
         price.append(node("span", "plan-stage-price-label", "Стоимость этапа"), node("span", "plan-stage-amount", money(amountKopecks(stage))));
         if (assistantEnabled) {
-          const button = node("button", "visit-control plan-discuss", "Обсудить этап");
+          const button = node("button", "visit-control plan-discuss", "Спросить куратора");
+          const status = node("p", "plan-stage-description");
+          status.setAttribute("role", "status");
+          status.hidden = true;
+          copy.append(status);
           button.type = "button";
-          button.setAttribute("aria-label", "Обсудить этап «" + stage.title + "»");
+          button.setAttribute("aria-label", "Спросить куратора: «" + stage.title + "»");
           button.addEventListener("click", async () => {
             if (!verified || token !== ownerToken || patient?.getToken(clinic) !== ownerToken) {
               setSession(patient?.getToken(clinic) ?? null, false);
@@ -136,8 +140,11 @@
             }
             button.disabled = true;
             button.setAttribute("aria-busy", "true");
+            status.hidden = true;
             try {
-              await onDiscuss(`plan_stage:${plan.visit_id}:${plan.version}:${stage.position}`, ownerToken);
+              await onDiscuss(`plan_stage:${plan.visit_id}:${plan.version}:${stage.position}`, ownerToken, {
+                visitId: plan.visit_id, version: plan.version, button, status,
+              });
             } finally {
               button.disabled = false;
               button.removeAttribute("aria-busy");

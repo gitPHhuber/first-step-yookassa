@@ -25,9 +25,11 @@
     const opening = new Set();
     let frame = null;
     let currentChat = null;
+    let chatTrigger = null;
     let signature = "";
 
     function clearChat() {
+      chatTrigger = null;
       if (dialog.open) dialog.close();
       frame?.remove();
       frame = null;
@@ -53,12 +55,34 @@
       });
     }
 
+    async function loadMessages(ownerToken, controller) {
+      const response = await fetch(`/api/clinics/${encodeURIComponent(clinic)}/after-visit`, {
+        headers: { Accept: "application/json", Authorization: "Bearer " + ownerToken },
+        cache: "no-store", credentials: "omit", redirect: "error",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+      });
+      if (!isCurrent(ownerToken) || controller.signal.aborted) return null;
+      if (response.status === 401 || response.status === 403) {
+        setSession(null);
+        onUnauthorized();
+        return null;
+      }
+      if (!response.ok) throw new Error("Plan bindings unavailable");
+      const result = await response.json();
+      if (!isCurrent(ownerToken) || controller.signal.aborted) return null;
+      if (!Array.isArray(result?.followups)) throw new Error("Invalid plan bindings");
+      const items = validMessages(result.followups);
+      if (items.length !== result.followups.length) throw new Error("Invalid plan bindings");
+      return items;
+    }
+
     async function openChat(item, ownerToken, button, status) {
       if (!isCurrent(ownerToken)) {
         setSession(null);
         return;
       }
       if (currentChat?.id === item.id) {
+        chatTrigger = button;
         if (!dialog.open) dialog.showModal();
         return;
       }
@@ -101,6 +125,7 @@
         frame = frameTemplate.content.firstElementChild.cloneNode(true);
         frame.src = embed.href;
         dialog.append(frame);
+        chatTrigger = button;
         if (!dialog.open) dialog.showModal();
         separateLink.href = web.href;
         currentChat = item;
@@ -113,6 +138,44 @@
         opening.delete(controller);
         button.disabled = false;
         button.removeAttribute("aria-busy");
+      }
+    }
+
+    async function openPlan(plan, ownerToken) {
+      const { visitId, version, button, status } = plan;
+      if (!/^[a-f0-9]{32}$/.test(visitId) || !Number.isSafeInteger(version) || version < 1) {
+        throw new Error("Invalid plan binding");
+      }
+      if (!isCurrent(ownerToken)) {
+        setSession(null);
+        onUnauthorized();
+        return true;
+      }
+      const controller = new AbortController();
+      opening.add(controller);
+      const current = () => isCurrent(ownerToken) && button.isConnected && !controller.signal.aborted;
+      try {
+        // Do not infer the destination from an old reminder or another visit.
+        const items = await loadMessages(ownerToken, controller);
+        if (!items || !current()) return true;
+        const matches = items.filter((item) => item.visitId === visitId);
+        // False is reserved for a verified absence, never an unavailable server.
+        if (!matches.length) return false;
+        if (matches.length !== 1 || matches[0].version !== version) {
+          status.textContent = "План обновился. Обновите страницу, чтобы открыть его актуальную версию.";
+          status.hidden = false;
+          return true;
+        }
+        await openChat(matches[0], ownerToken, button, status);
+        return true;
+      } catch {
+        if (current()) {
+          status.textContent = "Не удалось проверить обсуждение плана. Проверьте соединение и попробуйте снова.";
+          status.hidden = false;
+        }
+        return true;
+      } finally {
+        opening.delete(controller);
       }
     }
 
@@ -151,23 +214,8 @@
       const controller = new AbortController();
       pending = controller;
       try {
-        const response = await fetch(`/api/clinics/${encodeURIComponent(clinic)}/after-visit`, {
-          headers: { Accept: "application/json", Authorization: "Bearer " + ownerToken },
-          cache: "no-store",
-          credentials: "omit",
-          redirect: "error",
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-        });
-        if (!isCurrent(ownerToken) || controller.signal.aborted) return;
-        if (response.status === 401 || response.status === 403) {
-          setSession(null);
-          onUnauthorized();
-        } else if (response.ok) {
-          const result = await response.json();
-          if (isCurrent(ownerToken) && !controller.signal.aborted) {
-            render(Array.isArray(result?.followups) ? validMessages(result.followups) : [], ownerToken);
-          }
-        }
+        const items = await loadMessages(ownerToken, controller);
+        if (items) render(items, ownerToken);
       } catch {
         // A temporary connection failure leaves the last verified messages visible.
       } finally {
@@ -177,12 +225,17 @@
 
     window.setInterval(() => { if (!document.hidden) refresh(); }, 60000);
     window.addEventListener("pagehide", () => setSession(null));
+    dialog.addEventListener("close", () => {
+      const trigger = chatTrigger;
+      chatTrigger = null;
+      if (isCurrent(token) && trigger?.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true });
+    });
     separateLink.addEventListener("click", (event) => {
       if (!isCurrent(token)) {
         event.preventDefault();
         setSession(null);
       }
     });
-    return { setSession, refresh };
+    return { setSession, refresh, openPlan };
   };
 })();
