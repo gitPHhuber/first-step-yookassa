@@ -10,7 +10,9 @@
     const storageKey = "first-step.demo-session." + clinic;
     const intents = new Set(["chat", "book", "visits", "pay", "prices", "reminder"]);
     function acceptsIntent(value) {
-        return typeof value === "string" && (intents.has(value) || /^service:[a-z0-9][a-z0-9_-]{0,47}$/.test(value));
+        if (typeof value !== "string") return false;
+        if (sameOrigin && /^pay:[a-f0-9]{32}:[1-9][0-9]{0,5}$/.test(value)) return true;
+        return intents.has(value) || /^service:[a-z0-9][a-z0-9_-]{0,47}$/.test(value);
     }
     const channel = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
     widgetURL.searchParams.set("clinic", clinic);

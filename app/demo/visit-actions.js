@@ -5,7 +5,7 @@
   const timeFormat = new Intl.DateTimeFormat("ru-RU", {
     hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow",
   });
-  const rubles = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 0 });
+  const rubles = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2 });
   const node = (tag, className, text = "") => {
     const result = document.createElement(tag);
     result.className = className;
@@ -13,7 +13,7 @@
     return result;
   };
 
-  window.AtlasVisitActions = ({ clinic, patient, reload }) => {
+  window.AtlasVisitActions = ({ clinic, patient, reload, assistantEnabled = false, onPayment }) => {
     const element = (id) => document.getElementById("visit-dialog" + (id ? "-" + id : ""));
     const dialog = element("");
     // Keep an ambiguous delivery's key until a response arrives, including after closing the dialog.
@@ -191,12 +191,16 @@
       const container = node("div", "visit-controls");
       container.setAttribute("role", "group");
       container.setAttribute("aria-label", "Управление записью: " + visit.doctor + ", " + dateFormat.format(new Date(visit.starts_at)));
+      const ownerToken = patient.getToken(clinic);
+      const showPayment = assistantEnabled && typeof onPayment === "function"
+        && ["not_created", "pending"].includes(visit.payment_status);
       const actions = [
         ...(visit.visit_status === "scheduled" ? [["confirm", "Я приду", "visit-control-primary"]] : []),
+        ...(showPayment ? [["payment", visit.payment_status === "pending" ? "Продолжить оплату" : "Обсудить оплату", ""]] : []),
         ["move", "Перенести", ""], ["cancel", "Отменить запись", "visit-control-cancel"],
       ];
       for (const [kind, label, style] of actions) {
-        const control = button(label, () => open(visit, kind, control), style);
+        const control = button(label, () => kind === "payment" ? onPayment(visit, ownerToken) : open(visit, kind, control), style);
         control.dataset.visitAction = kind;
         container.append(control);
       }

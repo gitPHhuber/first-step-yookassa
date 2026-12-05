@@ -43,6 +43,8 @@ button:disabled, input:disabled { opacity: .48; cursor: default; }
 .actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .action { display: inline-flex; align-items: center; justify-content: flex-start; min-height: 40px; max-width: 100%; padding: 9px 12px; border: 1px solid #d7dce2; border-radius: 9px; background: #fffefa; color: var(--primary); font-size: 12px; font-weight: 500; line-height: 1.45; text-decoration: none; text-align: left; overflow-wrap: anywhere; }
 .action:hover:not(:disabled) { background: #eef1f4; border-color: #a7b3c2; }
+.action-payment { background: var(--primary); border-color: var(--primary); color: #fffefa; }
+.action-payment:hover:not(:disabled) { background: #2a4268; border-color: #2a4268; }
 .message .action { flex-grow: 1; }
 .chat-footer { grid-row: 4; padding: 14px 20px 11px; border-top: 1px solid var(--line); background: #fffefa; }
 .feedback { margin-bottom: 9px; color: var(--muted); font-size: 12px; line-height: 1.5; }

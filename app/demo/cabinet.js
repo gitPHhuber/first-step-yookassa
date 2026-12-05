@@ -13,7 +13,7 @@
   const timeFormat = new Intl.DateTimeFormat("ru-RU", {
     hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow",
   });
-  const rubles = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 0 });
+  const rubles = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2 });
   const visitStates = new Map([
     ["scheduled", "Ожидает подтверждения"], ["confirmed", "Визит подтверждён"], ["cancelled", "Визит отменён"],
   ]);
@@ -30,7 +30,12 @@
   let assistantScript = null;
   let assistantReady = null;
   const visitActions = window.AtlasVisitActions?.({
-    clinic, patient,
+    clinic, patient, assistantEnabled,
+    onPayment(visit, ownerToken) {
+      return access(`pay:${visit.id}:${visit.revision}`, undefined, {
+        id: visit.id, revision: visit.revision, token: ownerToken,
+      });
+    },
     async reload() {
       let result = await refreshCabinet();
       while (activeRequest) result = await activeRequest;
@@ -226,7 +231,14 @@
     return assistantReady;
   }
 
-  async function access(intent, channel) {
+  function currentPaymentVisit(context) {
+    if (!assistantEnabled || !context.token || context.token !== patient.getToken(clinic) || !cabinet?.verified) return false;
+    const visit = cabinet.visits?.find((item) => item.id === context.id);
+    return visit?.revision === context.revision && ["scheduled", "confirmed"].includes(visit.visit_status)
+      && ["not_created", "pending"].includes(visit.payment_status) && Date.parse(visit.starts_at) > Date.now();
+  }
+
+  async function access(intent, channel, paymentVisit) {
     if (actionPending) return;
     actionPending = true;
     const trigger = document.activeElement;
@@ -234,6 +246,21 @@
     try {
       if (activeRequest) await activeRequest;
       syncSession();
+      if (paymentVisit) {
+        if (!currentPaymentVisit(paymentVisit)) {
+          feedback("Запись или вход в кабинет изменились. Проверьте актуальные визиты.");
+          return;
+        }
+        // Opening a discussion must not reuse a paid, moved or differently owned appointment.
+        let fresh = await refreshCabinet();
+        while (activeRequest) fresh = await activeRequest;
+        if (!fresh?.verified || !currentPaymentVisit(paymentVisit)) {
+          feedback(fresh?.verified
+            ? "Данные записи изменились. Проверьте её актуальное состояние в кабинете."
+            : "Не удалось обновить запись. Проверьте соединение и повторите действие.", !fresh?.verified);
+          return;
+        }
+      }
       const verified = cabinet?.verified === true;
       if (channel || !verified) {
         const accepted = channel ? await patient.manage(clinic, channel) : await patient.signIn(clinic);
@@ -249,7 +276,8 @@
         return;
       }
       const accessToken = syncSession();
-      if (await mountAssistant() && accessToken === patient.getToken(clinic) && cabinet?.verified) {
+      if (await mountAssistant() && accessToken === patient.getToken(clinic) && cabinet?.verified
+        && (!paymentVisit || currentPaymentVisit(paymentVisit))) {
         window.dispatchEvent(new CustomEvent("atlas:open-chat", { detail: { clinic, intent } }));
       }
     } catch {

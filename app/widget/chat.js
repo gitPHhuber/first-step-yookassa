@@ -4,7 +4,9 @@ const api = "/api/clinics/" + encodeURIComponent(clinic);
 const storageKey = "first-step.demo-session." + clinic;
 const intents = new Set(["chat", "book", "visits", "pay", "prices", "reminder"]);
 function acceptsIntent(value) {
-    return typeof value === "string" && (intents.has(value) || /^service:[a-z0-9][a-z0-9_-]{0,47}$/.test(value));
+    if (typeof value !== "string") return false;
+    if (embedded && parentOrigin === location.origin && /^pay:[a-f0-9]{32}:[1-9][0-9]{0,5}$/.test(value)) return true;
+    return intents.has(value) || /^service:[a-z0-9][a-z0-9_-]{0,47}$/.test(value);
 }
 const labels = { book: "Записаться", visits: "Мои записи", pay: "Оплата", prices: "Услуги и цены", reminder: "Напоминание о приёме" };
 const channel = params.get("channel") ?? "";
@@ -30,6 +32,7 @@ let ready = false;
 let busy = false;
 let opened = !embedded;
 let opening = false;
+let queuedOpen = null;
 let openingIntent = "chat";
 let currentActions = [];
 let sessionVersion = 0;
@@ -89,6 +92,7 @@ function resetConversation() {
     conversationVersion++;
     ready = false;
     busy = false;
+    queuedOpen = null;
     pendingDeliveries.clear();
     clearReminder();
     currentActions = [];
@@ -239,6 +243,7 @@ function showReply(message) {
         actions.className = "actions";
         for (const action of message.actions) {
             const button = actionButton(action.label, (element) => send(action.value, action.label, element));
+            if (!actions.childElementCount && /^(pay|agree|demo):/.test(action.value)) button.classList.add("action-payment");
             actions.append(button);
             currentActions.push(button);
         }
@@ -272,6 +277,7 @@ async function perform(task, pendingMessage) {
         if (version === sessionVersion) {
             busy = false;
             updateControls();
+            void flushQueuedOpen();
             void refreshReminder();
         }
     }
@@ -354,26 +360,52 @@ async function connect(intent = "chat") {
         if (version === sessionVersion) {
             busy = false;
             updateControls();
+            void flushQueuedOpen();
             void refreshReminder();
         }
     }
 }
 
-async function openChat(intent) {
-    if (!acceptsIntent(intent) || opening) return;
+function openChat(intent) {
+    if (!acceptsIntent(intent)) return;
+    opened = true;
+    queuedOpen = { intent, owner: storedToken() };
+    return flushQueuedOpen();
+}
+
+async function flushQueuedOpen() {
+    if (!queuedOpen || opening || busy || !opened) return;
+    const request = queuedOpen;
+    queuedOpen = null;
+    if (!request.owner || request.owner !== storedToken()) return;
     opening = true;
     try {
-        if (!await authorize()) return;
-        opened = true;
+        if (!await authorize() || !opened || request.owner !== storedToken() || queuedOpen) return;
+        if (busy) {
+            queuedOpen = request;
+            return;
+        }
+        const { intent } = request;
         if (embedded) closeButton.focus({ preventScroll: true });
         if (!ready) await connect(intent);
-        else if (intent !== "chat") await send(intent, labels[intent] ?? "Записаться к выбранному врачу");
+        else if (intent !== "chat") {
+            const label = intent.startsWith("pay:") ? "Оплата выбранного визита" : labels[intent] ?? "Записаться к выбранному врачу";
+            await send(intent, label);
+        }
         else void refreshReminder();
-    } finally { opening = false; }
+    } finally {
+        opening = false;
+        void flushQueuedOpen();
+    }
+}
+
+function clearOpen() {
+    opened = false;
+    queuedOpen = null;
 }
 
 function closeChat() {
-    opened = false;
+    clearOpen();
     notifyParent("close");
 }
 
@@ -402,7 +434,7 @@ window.addEventListener("message", (event) => {
     const data = event.data;
     if (!data || data.source !== "atlas-widget" || data.clinic !== clinic || data.channel !== channel) return;
     if (data.type === "open" && acceptsIntent(data.intent)) void openChat(data.intent);
-    else if (data.type === "close") opened = false;
+    else if (data.type === "close") clearOpen();
     else if (data.type === "session") void authorize();
     else if (data.type === "visit-changed" && parentOrigin === location.origin) {
         visitVersion++;
