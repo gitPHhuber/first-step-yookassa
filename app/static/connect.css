@@ -20,7 +20,6 @@
 .phone .connect-preview{padding:14px;display:grid;align-content:start;gap:12px}
 .connect-preview .msg.me{justify-self:end}
 .connect-preview p{margin:0}
-.connect-preview ol{margin-top:18px}
 .connect-copy{margin:12px 0}
 .connect-copy input{min-width:0}
 #connect-ready .fold,.connect-explainer{margin:20px 0}

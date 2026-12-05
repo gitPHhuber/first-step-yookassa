@@ -32,35 +32,34 @@
       <div class="show-title">
         <b>Первый шаг</b>
         <span>клиника «Тихий берег»</span>
+        <time id="today" aria-label="Дата стенда"></time>
+        <span class="show-environment">Учебный стенд</span>
       </div>
-      <time id="today" aria-label="Дата сервиса"></time>
-      <span class="show-environment">Учебный стенд</span>
       <div class="show-actions" role="group" aria-label="Управление показом">
-        <button type="button" class="btn ghost s" data-action="stage">Этап подтверждён продавцом</button>
-        <button type="button" class="btn ghost s" data-action="tomorrow">Завтра</button>
-        <button type="button" class="btn ghost s" data-action="due">День списания</button>
-        <button type="button" class="btn ghost s" data-action="drop" aria-pressed="false">Обрыв связи</button>
-        <button type="button" class="btn ghost s" data-action="decline" aria-pressed="false">Карта откажет</button>
-        <button type="button" class="btn ghost s" data-action="reset" title="Начать заново (R)">Начать заново</button>
-      </div>
-      <div class="show-utilities">
-        <button type="button" id="open-payments" class="btn ghost s">Платежи</button>
-        <button type="button" id="open-seller" class="btn ghost s" title="Кабинет продавца (K)">Кабинет продавца</button>
+        <button type="button" id="open-feed" class="show-link" aria-haspopup="dialog" aria-keyshortcuts="L">Лента</button>
+        <button type="button" id="open-payments" class="show-link" aria-haspopup="dialog">Платежи</button>
+        <button type="button" id="open-seller" class="show-link" aria-haspopup="dialog" aria-keyshortcuts="K">Кабинет</button>
+        <button type="button" id="next" class="btn ghost s" aria-keyshortcuts="ArrowRight Space" disabled>Дальше</button>
+        <details id="more" class="show-more">
+          <summary class="btn ghost s" aria-keyshortcuts="M">Ещё</summary>
+          <div class="more-actions">
+            <button type="button" class="btn ghost s" data-action="stage">Этап подтверждён продавцом</button>
+            <button type="button" class="btn ghost s" data-action="drop" aria-pressed="false">Обрыв связи</button>
+            <button type="button" class="btn ghost s" data-action="decline" aria-pressed="false">Карта откажет</button>
+            <button type="button" class="btn ghost s" data-action="reset" aria-keyshortcuts="R">Начать заново</button>
+          </div>
+        </details>
       </div>
     </header>
     <section class="tell" aria-label="Состояние оплаты">
       <p id="action-error" class="show-error" role="alert" hidden></p>
       <h1 id="headline" class="headline"></h1>
-      <p class="show-sum"><span id="received">0</span><span class="cur">&nbsp;₽</span></p>
+      <p class="show-sum"><span id="received"></span><span class="cur">&nbsp;₽</span></p>
       <p id="plan-status" class="show-caption"></p>
-      <button id="open-feed" type="button" class="action-line" title="Лента решений (L)" aria-label="Открыть ленту решений">
+      <button id="action-feed" type="button" class="action-line" title="Лента решений (L)" aria-haspopup="dialog" aria-live="polite">
         <span id="latest-action"></span>
         <span id="latest-tools"></span>
       </button>
-      <div class="quote-action" id="plan-empty">
-        <button type="button" class="btn" data-action="quote">Рассчитать план</button>
-      </div>
-      <p id="mandate" class="show-mandate" hidden></p>
     </section>
     <div id="plan-details" class="money-path" aria-label="План оплаты" hidden>
       <svg class="route" viewBox="0 0 1600 900" aria-hidden="true">
@@ -73,9 +72,6 @@
       </svg>
       <ol id="parts" class="route-stops"></ol>
     </div>
-    <p class="study"><span class="study-number">29%</span><span>ждут зарплату или перевод<br>
-      <a class="source" href="https://yoomoney.ru/document/pochemu-pokupateli-brosayut-korzini-v-internet-magazinax-issledovanie"
-         target="_blank" rel="noopener noreferrer">Среди финансовых причин отказа · ЮKassa и RetailCRM, 2024</a></span></p>
   </main>
   <dialog id="panel" class="show-panel" aria-labelledby="panel-title">
     <header><h2 id="panel-title" class="h2"></h2><button class="x" id="panel-close" aria-label="Закрыть" type="button">

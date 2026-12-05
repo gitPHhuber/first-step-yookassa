@@ -52,8 +52,9 @@ class WorkflowTests(unittest.TestCase):
         with Stand(model) as stand:
             state = turn(stand, open_chat(stand), "Дорого, до зарплаты сложно. Как оплатить по этапам?")
             reply = state["messages"][-1]["text"]
-            self.assertIn("Понимаю, до зарплаты сложно.", reply)
-            self.assertIn("20 000 ₽", reply)
+            self.assertEqual(reply.splitlines()[0], "Понимаю, до зарплаты сложно")
+            self.assertNotIn("20 000 ₽", reply)
+            self.assertEqual(state["plan"]["now"], 20_000)
             self.assertNotIn("98 765", reply)
             self.assertNotIn("12 марта", reply)
             self.assertLessEqual(len(reply.splitlines()), 4)

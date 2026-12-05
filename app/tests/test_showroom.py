@@ -64,6 +64,7 @@ class ShowroomTests(unittest.TestCase):
             scene = self.action(stand, "reset")
             chat = scene["chat_id"]
             self.assertEqual(scene["date"], "2027-03-05")
+            self.assertEqual(scene["plan_total"], 340_000)
             self.assertEqual(scene["events"], [])
             self.assertEqual(stand.client.post("/api/chats", json={"shop": "show-room"}).status_code, 404)
             self.assertEqual(stand.client.get(f"/api/chats/{chat}").status_code, 401)
@@ -72,6 +73,8 @@ class ShowroomTests(unittest.TestCase):
             self.action(stand, "quote", chat)
             proposed = self.view(stand, chat)
             self.assertEqual(proposed["plan"]["total"], 340_000)
+            self.assertIn("Перед операцией 7 марта нужно внести 100 000 ₽", proposed["consent"]["auto"])
+            self.assertNotIn("07.03.2027", proposed["consent"]["auto"])
             waiting = self.turn(
                 stand, chat, op="confirm", mode="auto", offer_id=proposed["offer_id"], email="show@example.com"
             )

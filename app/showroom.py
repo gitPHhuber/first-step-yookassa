@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from dialog import START as CHAT_OPENING, Turn
 from payments import LIVE_NAMES, Gateway
 from http_policy import require_admin
-from service import DAY, HERE, Service, at_ten, iso, moscow_day
+from service import DAY, HERE, Service, at_ten, iso, moscow_day, quote
 
 SHOW = "show-room"
 SHOW_TOKEN = "first-step-show-room"
@@ -216,9 +216,9 @@ class Showroom:
                     self.worker.confirm_stage(part["id"])
                 else:
                     if not part["stage_confirmed"]:
-                        raise HTTPException(409, "Нажмите «Этап подтверждён продавцом» в верхней полосе")
+                        raise HTTPException(409, "Подтвердите этап через «Дальше» или «Этап подтверждён продавцом» в меню «Ещё»")
                     if not part["reminded"]:
-                        raise HTTPException(409, "Сначала отправьте напоминание кнопкой «Завтра»")
+                        raise HTTPException(409, "Сначала отправьте напоминание кнопкой «Дальше»")
                     self.set_time(max(self.scene_service.now(), part["due"]))
                     self.worker.tick(None if self.live else chat)
                     if not self.live:
@@ -238,6 +238,8 @@ class Showroom:
         }
         if not chat:
             return result
+        shop = self.scene_service.shops[SHOW]
+        result["plan_total"] = quote(shop, shop.default_stage)["total"]
         with self.store.db() as db:
             rows = db.execute(
                 "SELECT o.id,o.created,o.verified_at,i.seq,i.reminded,i.stage_confirmed,i.due,"

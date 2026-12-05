@@ -768,7 +768,7 @@ function mandateDocument(item) {
     ]) fields.append(node("dt", "muted", title), node("dd", "", value));
     section.append(fields);
   }
-  section.append(node("p", "", item.text));
+  section.append(node("p", "muted small", item.text));
   if (["pending", "active"].includes(item.status) && item.requires_reply) {
     section.append(node("p", "muted small", "После напоминания подтвердите списание словом «да»."));
   }

@@ -218,16 +218,19 @@ class Dialog:
             ).fetchone())
 
     def consent(self, offer, slot, parts):
-        prefix = f"Первый платёж {rub(offer['now'])}. Выбранная дата {slot:%d.%m.%Y}."
-        suffix = " ".join(
-            f"{moscow_day(p['due']):%d.%m.%Y} за «{p['name']}» {rub(p['amount'])}." for p in parts
-        )
+        prefix = f"Первый платёж {rub(offer['now'])}. Выбранная дата {date_label(slot)}."
+        lines = []
+        for part in parts:
+            name = offer["parts"][part["stage_index"]]["name"]
+            moment = {"операция": "Перед операцией", "коронки": "Перед коронками"}.get(
+                name.casefold(), f"До начала этапа {name}",
+            )
+            lines.append(f"{moment} {date_label(moscow_day(part['due']))} нужно внести {rub(part['amount'])}.")
+        suffix = " ".join(lines)
         page = "учебной странице оплаты" if self.service.demo else "странице ЮKassa"
-        details = "суммы, даты и маску карты в полномочиях" if self.service.demo else (
-            "условия списания с сохранённой карты"
-        )
         return {
-            "auto": (f"{prefix} На {page} можно сохранить карту. После оплаты проверьте {details}. "
+            "auto": (f"{prefix} На {page} можно сохранить карту. После оплаты проверьте "
+                     "условия списания с сохранённой карты. "
                      f"Для будущих списаний нужно отдельное согласие. {suffix}") if parts else "",
             "link": f"{prefix} Способ оплаты сохранять не нужно. Последующие части оплачиваются по ссылкам. {suffix}".strip(),
             "invoice": f"{prefix} Первый платёж по счёту. Способ оплаты не сохраняется. "
@@ -294,7 +297,7 @@ class Dialog:
                 reply = self.reply(chat, shop, state, turn, folded(turn.text))
             _, _, persisted = self.chat(chat_id)
             concurrent = persisted["history"][len(previous):]
-            previous.extend(({"role": "user", "text": cleaned}, {"role": "assistant", "text": reply}))
+            previous.extend(({"role": "user", "text": cleaned, "op": turn.op}, {"role": "assistant", "text": reply}))
             previous.extend(concurrent)
             with self.store.db(write=True) as db:
                 db.execute("UPDATE chats SET state=? WHERE id=?", (json.dumps(state, ensure_ascii=False), chat_id))
@@ -466,21 +469,22 @@ class Dialog:
                           "suggest_dates": bool(not slot and local not in {"wait", "explain"} and not monthly)}
         self.decision(chat_id, "Рассчитал план", "Покупатель уточнил условия", "Суммы и даты из прайса продавца")
         calc = f"Сейчас {rub(plan['now'])} из {rub(plan['total'])}. Останется {rub(plan['remaining'])}."
-        tone = ("Понимаю, до зарплаты сложно." if "зарплат" in text else
-                "Понимаю, сумма большая." if "дорог" in text else "")
+        tone = ("Понимаю, до зарплаты сложно" if "зарплат" in text else
+                "Понимаю, сумма большая" if "дорог" in text else "")
         if monthly:
             self.decision(chat_id, "Остановил предложение", "Запрос ежемесячных платежей", "Оплата по этапам")
             return ("Рассрочки нет: это не кредит, ежемесячного графика нет, вы платите перед каждым этапом "
                     f"без долга и процентов.\n{calc} Даты и суммы есть в плане.")
         if local == "wait":
-            return f"{tone or 'Конечно, подумайте спокойно.'}\n{calc}\nК плану можно вернуться в этом чате."
+            return f"{tone + '.' if tone else 'Конечно, подумайте спокойно.'}\n{calc}\nК плану можно вернуться в этом чате."
         if local == "explain" and not slot:
             subject = f"Этап «{stage.name}»" if len(plan["parts"]) > 1 and re.search(r"входит|сверх", text) else "Аванс"
             return f"{subject} входит в {rub(plan['total'])}. Останется {rub(plan['remaining'])}."
         question = f"Подходят {date_label(slot)} и эта сумма?" if slot else (
             "Какая дата удобна?" if free else "Свободных дат пока нет."
         )
-        return "\n".join(line for line in (tone, calc, question) if line)
+        intro = tone or "Посчитал оплату"
+        return f"{intro}\n{question}" if ready or free else f"{intro}\n{calc}\n{question}"
 
     def objection(self, chat_id, intent, text=""):
         reason = OBJECTIONS.get(intent)

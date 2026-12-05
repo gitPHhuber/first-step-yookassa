@@ -5,6 +5,8 @@ const buyer = $("buyer");
 const panel = $("panel");
 const panelFrame = $("panel-frame");
 const paymentFrame = $("checkout-frame");
+const nextButton = $("next");
+const more = $("more");
 const PH = {vw: 390, vh: 859, m: "matrix3d(0.882051,0,0,0,0,0.882421,0,0,0,0,1,0,141,58,0,1)", out: [500, 418]};
 const SVG = "http://www.w3.org/2000/svg";
 const screen = $("screen");
@@ -27,6 +29,15 @@ const numbers = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 2});
 const paymentModes = {
   first: "Первый платёж", first_save: "Первый платёж", invoice: "Оплата по счёту",
   auto: "Списание с карты", retry: "Повторное списание", fallback: "Оплата по ссылке", link: "Оплата по ссылке",
+};
+const stepLabel = {
+  quote: "Рассчитать план", stage: "Этап подтверждён продавцом",
+  tomorrow: "Перейти на следующий день", due: "Перейти ко дню списания",
+};
+const buyerWait = {
+  payment: "Ждём покупателя: оплата в телефоне",
+  consent: "Ждём покупателя: согласие на списания в телефоне",
+  reconfirm: "Ждём покупателя: подтверждение списания в телефоне",
 };
 const NETWORK_ERROR = "Связь с сервисом прервалась. Попробуйте ещё раз";
 const CHECKOUT_PATH = /^\/demo\/checkout\/[a-f0-9]{32}$/;
@@ -103,8 +114,28 @@ function frameMessage(frame, type) {
   frame.contentWindow?.postMessage({type}, location.origin);
 }
 
+function nextStep() {
+  if (!view || view.closed) return null;
+  if (view.offer_id || view.payment_url || checkoutURL) return "payment";
+  if (!view.order_id) return "quote";
+  if (!view.received && view.payment_status !== "stopped") return "payment";
+  const part = scene.next_part;
+  // The jury walkthrough ends before the June installment.
+  if (!part || !view.schedule?.some(item => item.id === part.id && item.stage_index === 0)) return null;
+  if (scene.parts?.[part.id]?.declined && !scene.parts[part.id].verified_at) return "payment";
+  const mandate = view.mandates?.find(item => item.part === part.id && ["pending", "active"].includes(item.status));
+  if (mandate?.status === "pending") return "consent";
+  if (!part.stage_confirmed) return "stage";
+  if (!part.reminded) return "tomorrow";
+  if (mandate?.requires_reply) return "reconfirm";
+  return "due";
+}
+
 function renderControls() {
   const active = Boolean(scene?.chat_id) && !busy;
+  const step = nextStep();
+  nextButton.disabled = !active || !stepLabel[step];
+  nextButton.title = stepLabel[step] || buyerWait[step] || "";
   for (const button of controls) {
     const action = button.dataset.action;
     if (action === "drop" || action === "decline") button.hidden = Boolean(scene?.live);
@@ -115,6 +146,7 @@ function renderControls() {
   $("open-payments").disabled = !active || !scene.payments?.length;
   $("open-seller").disabled = !active;
   $("open-feed").disabled = !active;
+  $("action-feed").disabled = !active;
 }
 
 function render(data) {
@@ -166,22 +198,32 @@ function update() {
   reading = request().then(render).catch(() => {}).finally(() => { reading = null; });
 }
 
-function stageStatus() {
-  if (view?.plan_status === "cancel_requested") return "Возврат на проверке";
-  if (view?.plan_status === "canceled") return "План отменён";
-  if (view?.confirmed_service) return "Этап подтверждён";
-  if (view?.booking) return "Бронь на " + formatDay(view.booking);
-  return "Бронь после аванса";
+function buyerQuote() {
+  const message = view?.messages?.findLast(item => item.role === "user" &&
+    (item.op ? item.op === "send" : !["Выбрать дату", "Посчитать аванс",
+      "Согласен с этапом, датой и суммой", "Проверьте оплату"].includes(item.text)));
+  if (!message) return "";
+  const text = Array.from(message.text.replace(/\s+/gu, " ").trim());
+  if (text.length <= 38) return "«" + text.join("") + "»";
+  const excerpt = text.slice(0, 37).join("").replace(/\s+\S*$/u, "");
+  const sentence = excerpt.match(/^.*[.!?](?=\s|$)/u)?.[0];
+  return "«" + (sentence || excerpt + "…") + "»";
 }
 
-function partStatus(part, extra) {
-  if (extra?.returned) return ["paid", "Возвращено"];
-  if (extra?.verified_at && ["auto", "retry"].includes(extra.paid_with)) return ["paid", "Списано с карты"];
-  if (extra?.verified_at || part.status === "succeeded") return ["paid", "Оплачено"];
-  if (extra?.declined || part.status === "canceled") return ["fail", "Отказ"];
-  if (part.status === "stopped") return ["", "Отменено"];
-  if (part.status === "pending") return ["next", "Ждёт оплаты"];
-  return ["", "По плану"];
+function partStatus(part, extra, index) {
+  if (extra?.returned) return ["paid", "возвращено"];
+  if (extra?.verified_at || part.status === "succeeded") {
+    if (!index) return ["paid", "аванс оплачен"];
+    if (extra?.declined && extra.paid_with === "fallback") return ["paid", "оплачено другой картой"];
+    if (["auto", "retry"].includes(extra?.paid_with)) return ["paid", "списано с карты"];
+    return ["paid", "оплачено"];
+  }
+  if (extra?.declined) return ["fail", "банк отказал"];
+  if (["canceled", "stopped"].includes(part.status)) return ["", "отменено"];
+  const day = formatDay(part.due) || part.when;
+  if (!index) return ["next", day ? "аванс, " + day : "аванс"];
+  if (part.stage_index > 0 && day) return ["", day + ", по согласию"];
+  return ["next", [part.stage_index === 0 ? "перед операцией" : "", day].filter(Boolean).join(", ") || "по плану"];
 }
 
 function routePoint(x, y, state) {
@@ -207,13 +249,13 @@ function renderPath(parts, data) {
   for (const [index, part] of parts.entries()) {
     const ratio = parts.length === 1 ? 0 : index / (parts.length - 1);
     const x = Math.round(800 + ratio * 700);
-    const y = Math.round(780 - ratio * 160);
+    const y = Math.round(752 - ratio * 144);
     const [oldX, oldY] = previous;
     const midpoint = Math.round((oldX + x) / 2);
     const endY = index ? y : y + 4;
     const curve = "C " + midpoint + " " + oldY + ", " + midpoint + " " + endY + ", " + x + " " + y;
     const segment = "M " + previous.join(" ") + " " + curve;
-    const [style, status] = partStatus(part, data[part.id]);
+    const [style, status] = partStatus(part, data[part.id], index);
     base += " " + segment;
     if (style === "paid") {
       paid += " " + segment;
@@ -222,15 +264,10 @@ function renderPath(parts, data) {
     if (style === "fail") failed += " " + segment;
     previous = [x, y];
     nodes.push(routePoint(x, y, style));
-    const label = el("li", style);
-    const left = index === 0 ? x - 76 : index === parts.length - 1 ? x + 24 : x - 84;
-    const top = index ? y - 93 : y - 98;
-    label.style.left = left + "px";
-    label.style.top = top + "px";
-    const name = part.name.replace(/^Остаток за этап «(.+)»$/, "Доплата · $1");
-    const day = formatDay(part.due) || part.when;
-    label.append(el("b", "", showAmount(part.amount)), el("span", "", [name, day].filter(Boolean).join(" · ")),
-      el("span", "part-state", status));
+    const label = el("li", "stop " + style + (index ? " up" : ""));
+    label.style.left = (index ? x - 18 : x - 8) + "px";
+    label.style.top = (index ? y - 16 : y + 22) + "px";
+    label.append(el("b", "", showAmount(part.amount)), el("span", "part-state", status));
     labels.push(label);
   }
   $("route-base").setAttribute("d", base.trim());
@@ -272,17 +309,16 @@ function renderPlan() {
   });
   const recovered = scene.payments?.some(payment => payment.mode === "fallback" && payment.status === "succeeded");
   const returned = Object.values(scene.parts || {}).reduce((sum, part) => sum + (part.returned || 0), 0);
+  const received = view?.received;
+  const total = view?.plan?.total ?? scene.plan_total;
   $("stage").classList.toggle("is-declined", Boolean(failed));
   $("headline").textContent = view?.plan_status === "cancel_requested" ? "Продавец проверяет возврат"
     : view?.plan_status === "canceled" ? (returned ? "Возврат проведён" : "План отменён")
     : failed ? "Банк отказал в списании" : recovered ? "Доплата пришла с другой карты"
-    : view?.received ? "Аванс оплачен" : ready ? "Оплата по этапам" : "Покупатель взял паузу";
-  $("received").textContent = numbers.format(view?.received || 0);
-  $("plan-empty").hidden = ready;
+    : received ? "Аванс оплачен" : buyerQuote();
+  $("received").textContent = numbers.format(received || total);
   $("plan-details").hidden = !ready;
-  $("plan-status").textContent = ready
-    ? "Получено из " + showAmount(view.plan.total) + " · " + (returned ? "Возвращено " + showAmount(returned) : stageStatus())
-    : "Помощник предложит сумму первого платежа и даты остальных частей";
+  $("plan-status").textContent = received ? "получено из " + showAmount(total) : "вся сумма сразу";
   if (ready) {
     const data = scene.parts || {};
     const root = data[view.order_id];
@@ -292,26 +328,9 @@ function renderPlan() {
     }];
     if (view.schedule?.length) parts.push(...view.schedule);
     else for (const [index, item] of (view.plan.parts || []).entries()) {
-      if (item.remaining) parts.push({name: index ? item.name : "Доплата", amount: item.remaining, when: item.when});
+      if (item.remaining) parts.push({amount: item.remaining, when: item.when, stage_index: index});
     }
     renderPath(parts, data);
-  }
-  const mandates = view?.mandates || [];
-  const nextMandates = mandates.filter(item => item.part === scene.next_part?.id);
-  const current = item => ["pending", "active"].includes(item.status);
-  const paused = item => item.status === "paused";
-  const mandate = nextMandates.find(current) || nextMandates.find(paused) ||
-    mandates.find(current) || mandates.find(paused) || mandates[0];
-  const element = $("mandate");
-  element.hidden = !mandate;
-  element.title = mandate?.text || "";
-  if (mandate) {
-    const status = {
-      active: "Действует", pending: "Ожидает согласия", revoked: "Отозвано", used: "Исполнено",
-      paused: "Приостановлено: банк отклонил списание",
-    }[mandate.status] || "Полномочие";
-    element.textContent = "Полномочие покупателя · " + status + " · " + showAmount(mandate.amount) +
-      " · " + formatDay(mandate.due);
   }
 }
 
@@ -328,9 +347,12 @@ function renderEvents() {
   const events = (scene.events || []).filter(event =>
     !(["get_refunds_list", "get_refunds"].includes(event.tool) && /: 0$/.test(event.result)));
   const headlineEvent = events[0];
-  $("latest-action").textContent = headlineEvent ? eventLabel(headlineEvent) : "Ожидает расчёта";
+  const action = buyerWait[nextStep()] || (headlineEvent ? eventLabel(headlineEvent) : "Ожидает расчёта");
+  if ($("latest-action").textContent !== action) $("latest-action").textContent = action;
   const recent = [...new Set(events.filter(event => event.tool).slice(0, 3).map(event => event.tool))].slice(0, 2);
-  $("latest-tools").replaceChildren(...recent.map(name => el("code", "", name)));
+  if ($("latest-tools").textContent !== recent.join("")) {
+    $("latest-tools").replaceChildren(...recent.map(name => el("code", "", name)));
+  }
   $("feed-empty").hidden = Boolean(events.length);
   $("feed-table").hidden = !events.length;
   const target = $("events");
@@ -437,6 +459,8 @@ window.addEventListener("message", async event => {
     if (event.data.type === "buyer:update" && event.data.state?.id === scene.chat_id) {
       view = event.data.state;
       renderPlan();
+      renderEvents();
+      renderControls();
     } else if (event.data.type === "buyer:checkout") openCheckout(event.data.url);
     else if (event.data.type === "buyer:restart") await command("reset");
   } else if (checkoutURL && event.source === paymentFrame.contentWindow && event.data?.url === checkoutURL) {
@@ -476,24 +500,52 @@ function openFeed() {
 }
 $("open-seller").addEventListener("click", openSeller);
 $("open-feed").addEventListener("click", openFeed);
+$("action-feed").addEventListener("click", openFeed);
 $("open-payments").addEventListener("click", () => openPanel("payments", "Платежи"));
 
-window.addEventListener("keydown", event => {
+function advance() {
+  const step = nextStep();
+  if (!nextButton.disabled && stepLabel[step]) command(step);
+}
+
+function showKeys(event) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.repeat
-      || event.target.matches("input,textarea,select,[contenteditable]")) return;
+      || event.target.closest?.("input,textarea,select,[contenteditable],dialog[open]")) return;
   const key = event.key.toLowerCase();
   if (key === "escape" && checkoutURL) closeCheckout();
   if (!scene?.chat_id || panel.open || checkoutURL) return;
+  if (key === "m" || key === "ь" || (key === "escape" && more.open)) {
+    event.preventDefault();
+    more.open = !more.open;
+    more.querySelector("summary").focus();
+    return;
+  }
+  if (key === "r" || key === "к") {
+    more.open = false;
+    command("reset");
+    return;
+  }
+  if (more.open) return;
   if (key === "l" || key === "д") openFeed();
   if (key === "k" || key === "л") openSeller();
-  if (key === "r" || key === "к") command("reset");
-  if ((key === "arrowright" || key === " ") && !event.target.matches("button,a")) {
+  if (key === "arrowright" || (key === " " && !event.target.closest?.("button,a,summary"))) {
     event.preventDefault();
-    if (!view?.offer_id && !view?.order_id) command("quote");
-    else if (scene.next_part) command(scene.next_part.reminded ? "due" : "tomorrow");
+    advance();
   }
+}
+
+window.addEventListener("keydown", showKeys);
+buyer.addEventListener("load", () => buyer.contentWindow.addEventListener("keydown", showKeys));
+paymentFrame.addEventListener("load", () => paymentFrame.contentWindow.addEventListener("keydown", showKeys));
+document.addEventListener("pointerdown", event => {
+  if (!more.contains(event.target)) more.open = false;
 });
-for (const button of controls) button.addEventListener("click", () => command(button.dataset.action));
+nextButton.addEventListener("click", advance);
+for (const button of controls) button.addEventListener("click", () => {
+  more.open = false;
+  more.querySelector("summary").focus();
+  command(button.dataset.action);
+});
 
 async function initialize() {
   let starting = false;

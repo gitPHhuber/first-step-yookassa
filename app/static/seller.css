@@ -18,6 +18,7 @@
 .seller-embed .fig+.fig {padding:0 6px 0 10px;border-top:0;border-left:1px solid var(--line)}
 .seller-embed .fig dt {font-size:13px;margin-bottom:8px}
 .seller-embed .fig .num {font-size:clamp(21px,5.6vw,36px);white-space:normal}
+.seller-embed .note .tag {flex:none;white-space:nowrap}
 .seller-embed .block {margin-top:16px;padding-top:16px}
 .seller-embed .block-head {margin-bottom:12px}
 .seller-embed .h2 {font-size:22px}
