@@ -146,7 +146,7 @@ def completed_visit(database, patient):
             {"position": 2, "date": (now + timedelta(days=120)).date().isoformat(),
              "amount_kopecks": 22_000_000},
         ],
-        "follow_up_at": (completed + timedelta(hours=18)).isoformat(),
+        "follow_up_at": (now - timedelta(minutes=1)).isoformat(),
     }
 
 
@@ -175,24 +175,52 @@ def open_plan(client, clinic, payment, access, event, *, stage_balances=(100_000
     return chat_id
 
 
-def pay_in_cabinet(client, payment, chat_id, payment_db):
+def pay_in_telegram(client, payment, chat_id, payment_db, adapter, telegram_id, messages):
     with closing(sqlite3.connect(payment_db)) as db:
         require(db.execute("SELECT COUNT(*) FROM treatment_plans WHERE shop=? AND chat_id=?", (SHOP, chat_id))
                 .fetchone()[0] == 1,
                 "Событие создало больше одного плана.")
         require(db.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0,
                 "Платёж появился до согласия пациента.")
-    message_url = f"{payment}/api/chats/{chat_id}/messages"
-    quote = api(client, "POST", message_url, json={"op": "action", "text": "Начать с 20 000 ₽"})
-    pending = api(client, "POST", message_url, json={
-        "op": "confirm", "offer_id": quote["offer_id"], "mode": "link", "email": "buyer@example.test",
+    for update_id, label in ((6, "Начать с 20 000 ₽"), (7, "Оплатить без сохранения карты")):
+        button = next((item for item in telegram_buttons(messages) if item["text"] == label), {})
+        require(button.get("callback_data"), f"В боте нет кнопки «{label}».")
+        messages = deliver_update(adapter, telegram_update(update_id, telegram_id, callback=button["callback_data"]))
+        expect_orders(payment_db, [])
+    require(any(button.get("request_contact") for button in telegram_buttons(messages)),
+            "После выбора оплаты без сохранения карты бот должен запросить контакт для чека.")
+    require("способ оплаты сохранять не нужно" in telegram_text(messages),
+            "Бот должен явно подтвердить выбранную оплату без сохранения карты.")
+    contact = telegram_update(8, telegram_id, contact={
+        "phone_number": "+79000001437", "user_id": telegram_id, "first_name": "Учебный пациент",
     })
+    messages = deliver_update(adapter, contact)
+    require(deliver_update(adapter, contact) == [], "Повтор контакта повторно запустил оплату.")
+    links = [item["url"] for message in messages for item in message.get("entities", [])
+             if item.get("type") == "text_link" and item.get("url")]
+    links.extend(button["url"] for button in telegram_buttons(messages) if button.get("url"))
+    chat_url = f"{payment}/api/chats/{chat_id}"
+    pending = api(client, "GET", chat_url)
+    expected_path = urlsplit(pending.get("payment_url") or "").path
+    links = [urlsplit(link) for link in links if link.startswith(payment + "/")]
+    link = next((item for item in links if item.path == expected_path and item.path.startswith("/demo/checkout/")), None)
+    require(link is not None, "Бот не прислал ссылку на учебную оплату текущего аванса.")
+    path = link.path + ("?" + link.query if link.query else "")
+    page = client.get(payment + path)
+    require(page.status_code == 200 and 'name="card"' in page.text,
+            "Ссылка из бота не открыла учебную форму оплаты.")
+    pending = {**pending, "payment_url": path}
+    message_url = chat_url + "/messages"
     receipt = checkout_stage(client, payment, message_url, pending, received=20_000)
     expect_orders(payment_db, [(20_000, "succeeded", 1), (100_000, "scheduled", 0), (220_000, "scheduled", 0)])
+    with closing(sqlite3.connect(payment_db)) as db:
+        mode = db.execute("SELECT p.first_mode,p.automatic,p.method_id FROM plans p "
+                          "JOIN orders o ON o.id=p.id WHERE o.chat_id=?", (chat_id,)).fetchone()
+        require(mode == ("first", 0, None), "Оплата без сохранения карты включила автоматические списания.")
     return receipt
 
 
-def checkout_stage(client, payment, message_url, state, *, received, previous_receipt=None):
+def checkout_stage(client, payment, message_url, state, *, received, previous_receipts=()):
     link = state["payment_url"]
     require(link and link.startswith("/demo/checkout/") and not urlsplit(link).netloc,
             "Ожидалась локальная учебная форма оплаты.")
@@ -203,10 +231,9 @@ def checkout_stage(client, payment, message_url, state, *, received, previous_re
         state = api(client, "POST", message_url, json={"op": "check"})
         receipts = {item["number"] for item in state.get("receipts", [])
                     if item["status"] == "succeeded" and item["number"] and not item["refund_id"]}
-        new_receipts = receipts - {previous_receipt}
+        new_receipts = receipts - set(previous_receipts)
         if state.get("received") == received and len(new_receipts) == 1:
-            if previous_receipt is not None:
-                require(previous_receipt in receipts, "В кабинете потерялся чек за аванс.")
+            require(set(previous_receipts) <= receipts, "В кабинете потерялся чек за предыдущий платёж.")
             return new_receipts.pop()
         time.sleep(0.25)
     raise DemoError(f"Учебная касса не подтвердила итог {received:,} ₽ и новый чек.".replace(",", " "))
@@ -218,19 +245,19 @@ def expect_orders(database, expected):
     require(orders == expected, "В заказе некорректное число оплат или этапов.")
 
 
-def pay_second_stage(client, payment, chat_url, seller_auth, first_receipt):
+def pay_scheduled_stage(client, payment, chat_url, seller_auth, previous_receipts, *, amount, received):
     state = api(client, "GET", chat_url)
     part = next((item for item in state["schedule"] if item["status"] == "scheduled"), None)
-    require(part and part["amount"] == 100_000 and not state["payment_url"],
-            "После аванса должен ожидаться следующий этап на 100 000 ₽ без ссылки на оплату.")
+    require(part and part["amount"] == amount and not state["payment_url"],
+            "После оплаты должна ожидаться следующая часть по утверждённому графику.")
     api(client, "POST", f"{payment}/api/seller/approvals/{part['id']}", auth=seller_auth, json={"kind": "stage"})
     clock = api(client, "POST", payment + "/api/seller/time", auth=seller_auth,
                 json={"to": "due", "plan": state["order_id"]})
     published = api(client, "GET", chat_url)
     require((published.get("payment_part") or {}).get("id") == part["id"] and published["payment_url"],
-            "После подтверждения этапа не появилась ссылка на 100 000 ₽.")
+            "После подтверждения этапа не появилась ссылка на ожидаемую сумму.")
     receipt = checkout_stage(client, payment, chat_url + "/messages", published,
-                             received=120_000, previous_receipt=first_receipt)
+                             received=received, previous_receipts=previous_receipts)
     return clock["now"], receipt
 
 
@@ -251,13 +278,15 @@ class RehearsalBotAPI:
         raise AssertionError(method)
 
 
-def telegram_update(update_id, sender, *, text=None, callback=None):
+def telegram_update(update_id, sender, *, text=None, callback=None, contact=None):
     account = {"id": sender, "is_bot": False}
     message = {"message_id": update_id, "chat": {"id": sender, "type": "private"}}
     if callback is not None:
         return {"update_id": update_id, "callback_query": {
             "id": str(update_id), "from": account, "message": message, "data": callback,
         }}
+    if contact is not None:
+        return {"update_id": update_id, "message": {**message, "from": account, "contact": contact}}
     return {"update_id": update_id, "message": {**message, "from": account, "text": text}}
 
 
@@ -277,6 +306,85 @@ def telegram_text(messages):
     return " ".join(" ".join(message["text"].split()) for message in messages).casefold()
 
 
+def notifications(adapter, clock):
+    clock[0] += 61
+    start = len(adapter.api.sent)
+    adapter.queue_reminders()
+    adapter.flush()
+    return adapter.api.sent[start:]
+
+
+def restarted_adapter(adapter, clock):
+    return type(adapter)(
+        adapter.clinic, adapter.assistant, adapter.identities,
+        type(adapter.store)(adapter.store.path, adapter.store.scope), adapter.api,
+        after_visit=adapter.after_visit, clock=lambda: clock[0],
+    )
+
+
+def check_receipt_notification(adapter, clock, telegram_id, receipt, amount):
+    sent = notifications(adapter, clock)
+    amount_text = f"{amount:,} ₽".replace(",", " ")
+    require(len(sent) == 1 and str(sent[0]["chat_id"]) == str(telegram_id)
+            and amount_text in telegram_text(sent) and f"чек № {receipt}".casefold() in telegram_text(sent),
+            "После сверки бот должен сам прислать владельцу сумму и новый чек.")
+    require(notifications(adapter, clock) == [], "Повторный опрос продублировал чек.")
+    require(notifications(restarted_adapter(adapter, clock), clock) == [],
+            "Перезапуск бота повторно отправил ранее доставленный чек.")
+
+
+def check_silent_patient(client, clinic, payment, config, clinic_db, payment_db, event_auth, seller_auth):
+    from after_visit import AfterVisit
+    from clinic_assistant import ClinicAssistant
+    from identity import IdentityStore
+    from settings import PROFILES
+    from telegram_bot import TelegramAdapter, TelegramStore
+
+    telegram_id = 81435003
+    identity = IdentityStore(clinic_db)
+    patient = identity.telegram_patient(CLINIC_ID, str(telegram_id))
+    event = completed_visit(clinic_db, patient)
+    api(client, "POST", clinic + API + "/after-visit/events", headers=event_auth, json=event)
+    transport = RehearsalBotAPI()
+    clock = [time.monotonic()]
+    with closing(ClinicAssistant(clinic_db, PROFILES)) as assistant:
+        adapter = TelegramAdapter(
+            CLINIC_ID, assistant, identity, TelegramStore(clinic_db, f"{transport.bot_id}:{CLINIC_ID}"),
+            transport, after_visit=AfterVisit(clinic_db, configs=config, client=client), clock=lambda: clock[0],
+        )
+        first = notifications(adapter, clock)
+        require(len(first) == 1 and str(first[0]["chat_id"]) == str(telegram_id)
+                and "как прошла консультация" in telegram_text(first),
+                "Молчавший пациент должен сначала получить одно сообщение после консультации.")
+        require(notifications(adapter, clock) == [], "Первое уведомление пришло повторно.")
+        # The teaching clock advances to 10:00 Moscow. Two steps cross the
+        # clinic's offer hour on the day after the initial notification.
+        for _ in range(2):
+            now = api(client, "POST", payment + "/api/seller/time", auth=seller_auth,
+                      json={"to": "tomorrow"})["now"]
+        adapter.after_visit = AfterVisit(clinic_db, configs=config, client=client,
+                                        clock=lambda: datetime.fromtimestamp(now, timezone.utc))
+        offer = notifications(adapter, clock)
+        require(len(offer) == 1 and str(offer[0]["chat_id"]) == str(telegram_id)
+                and "306 000 ₽" in telegram_text(offer) and "340 000 ₽" in telegram_text(offer),
+                "После молчания бот должен отправить одно предложение с утверждённой скидкой 10%.")
+        require(any(button.get("callback_data") for button in telegram_buttons(offer)),
+                "Предложение должно давать возможность ответить в том же боте.")
+        require(notifications(adapter, clock) == [], "Повторный опрос продублировал предложение.")
+        require(notifications(restarted_adapter(adapter, clock), clock) == [],
+                "Перезапуск бота повторно отправил предложение молчавшему пациенту.")
+        now = api(client, "POST", payment + "/api/seller/time", auth=seller_auth,
+                  json={"to": "tomorrow"})["now"]
+        require(notifications(adapter, clock) == [], "На следующий день бот снова отправил предложение.")
+    with closing(sqlite3.connect(payment_db)) as db:
+        plan = db.execute("SELECT chat_id FROM treatment_plans WHERE shop=? AND telegram_chat=?",
+                          (SHOP, str(telegram_id))).fetchone()
+        require(plan == (None,), "Опрос уведомлений открыл разговор за молчавшего пациента.")
+        require(db.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0,
+                "Предложение после молчания создало платёж до согласия пациента.")
+    print("passed · после полного молчания одно предложение клиники, повтор и перезапуск без дублей")
+
+
 def check_telegram(client, clinic, payment, config, clinic_db, payment_db, event_auth, seller_auth):
     from after_visit import AfterVisit
     from clinic_assistant import ClinicAssistant
@@ -291,9 +399,11 @@ def check_telegram(client, clinic, payment, config, clinic_db, payment_db, event
     transport = RehearsalBotAPI()
     store = TelegramStore(clinic_db, f"{transport.bot_id}:{CLINIC_ID}")
     assistant = ClinicAssistant(clinic_db, PROFILES)
+    clock = [time.monotonic()]
     with closing(assistant):
         adapter = TelegramAdapter(CLINIC_ID, assistant, identity, store, transport,
-                                  after_visit=AfterVisit(clinic_db, configs=config, client=client))
+                                  after_visit=AfterVisit(clinic_db, configs=config, client=client),
+                                  clock=lambda: clock[0])
         invitation = api(client, "POST", clinic + API + "/link", headers=access)["code"]
         deliver_update(adapter, telegram_update(1, owner_tg, text="/start " + invitation))
         require(identity.lookup_telegram(CLINIC_ID, str(owner_tg)) == owner,
@@ -324,14 +434,30 @@ def check_telegram(client, clinic, payment, config, clinic_db, payment_db, event
 
         rejected = deliver_update(adapter, telegram_update(3, stranger_tg, callback=callback))
         require("340 000" not in telegram_text(rejected), "Бот показал план чужому аккаунту.")
-        opened = deliver_update(adapter, telegram_update(4, owner_tg, callback=callback))
-        require("340 000" in telegram_text(opened), "Бот АТЛАС не открыл утверждённый план.")
+        first_answer = "340 тысяч сразу не потяну. Сколько нужно сейчас, чтобы оставить дату?"
+        opening_update = telegram_update(4, owner_tg, text=first_answer)
+        opened = deliver_update(adapter, opening_update)
+        require("что останавливает" in telegram_text(opened),
+                "Безмодельный куратор должен уточнить причину и сохранить свободный ответ пациента.")
+        require(deliver_update(adapter, opening_update) == [],
+                "Бот дважды обработал свободный ответ на первое уведомление.")
+        # This rehearsal deliberately disables the LLM. Follow its clarifying
+        # question as a patient; semantic recognition needs a separate live check.
+        clarified = deliver_update(adapter, telegram_update(5, owner_tg, text="Дорого"))
+        require("20 000" in telegram_text(clarified),
+                "После уточнения причины куратор должен назвать первый платёж 20 000 ₽.")
 
         chat_id = open_plan(client, clinic, payment, access, event)
         chat_url = f"{payment}/api/chats/{chat_id}"
-        receipt = pay_in_cabinet(client, payment, chat_id, payment_db)
+        history = api(client, "GET", chat_url)["messages"]
+        require(sum(message["role"] == "user" and message["text"] == first_answer for message in history) == 1,
+                "Первый ответ Telegram должен сохраниться один раз в общей истории кабинета.")
+        require(sum(message["role"] == "user" and message["text"] == "Дорого" for message in history) == 1,
+                "Уточнение пациента должно сохраниться в том же разговоре.")
+        receipt = pay_in_telegram(client, payment, chat_id, payment_db, adapter, owner_tg, clarified)
+        check_receipt_notification(adapter, clock, owner_tg, receipt, 20_000)
         question = "За что у меня списали деньги?"
-        update = telegram_update(5, owner_tg, text=question)
+        update = telegram_update(9, owner_tg, text=question)
         answer = telegram_text(deliver_update(adapter, update))
         require(all(fragment in answer for fragment in ("20 000 ₽", "аванс", "операци", "имплантаци")),
                 "Ответ бота о списании должен назвать сумму, аванс и конкретный этап.")
@@ -344,14 +470,16 @@ def check_telegram(client, clinic, payment, config, clinic_db, payment_db, event
         require(sum(message["role"] == "user" and message["text"] == question for message in history) == 1,
                 "Реплика Telegram не сохранилась один раз в общей истории.")
         require(state["received"] == 20_000, "Вопрос о платеже изменил сумму оплаты.")
-        menu = deliver_update(adapter, telegram_update(6, owner_tg, text="В начало"))
+        menu = deliver_update(adapter, telegram_update(10, owner_tg, text="В начало"))
         require(any("мои записи" in button["text"].casefold() for button in telegram_buttons(menu)),
                 "Бот не вернул пациента в главное меню.")
-        deliver_update(adapter, telegram_update(7, owner_tg, text="Какие услуги есть в клинике?"))
+        deliver_update(adapter, telegram_update(11, owner_tg, text="Какие услуги есть в клинике?"))
         require(api(client, "GET", chat_url)["messages"] == history,
                 "После возврата в меню бот продолжил писать в платёжный чат.")
 
-        now, second_receipt = pay_second_stage(client, payment, chat_url, seller_auth, receipt)
+        now, second_receipt = pay_scheduled_stage(
+            client, payment, chat_url, seller_auth, [receipt], amount=100_000, received=120_000,
+        )
         require(now >= datetime.now().timestamp() + 14 * 86400,
                 "Учебная перемотка не пересекла 14-дневный срок ссылки на план.")
         require(open_plan(client, clinic, payment, access, event, stage_balances=(0, 220_000)) == chat_id,
@@ -364,9 +492,10 @@ def check_telegram(client, clinic, payment, config, clinic_db, payment_db, event
         require(embedded_chat(client, payment, reopened["embed_url"]) == chat_id,
                 "Клиника потеряла оплаченную историю после истечения ссылки.")
         adapter.after_visit = advanced
-        deliver_update(adapter, telegram_update(8, owner_tg, callback=callback))
+        check_receipt_notification(adapter, clock, owner_tg, second_receipt, 100_000)
+        deliver_update(adapter, telegram_update(12, owner_tg, callback=callback))
         question = "За что списали 100 тысяч?"
-        update = telegram_update(9, owner_tg, text=question)
+        update = telegram_update(13, owner_tg, text=question)
         answer = telegram_text(deliver_update(adapter, update))
         require(all(fragment in answer for fragment in
                     ("100 000 ₽", "операци", "имплантаци", f"чек № {second_receipt}".casefold())),
@@ -379,11 +508,48 @@ def check_telegram(client, clinic, payment, config, clinic_db, payment_db, event
                 "После второго платежа должно быть получено 120 000 ₽, остаток 220 000 ₽.")
         require(sum(message["role"] == "user" and message["text"] == question for message in state["messages"]) == 1,
                 "Повтор вопроса о втором платеже создал дубликат в общей истории.")
-        again = telegram_text(deliver_update(adapter, telegram_update(10, owner_tg, text=question)))
+        again = telegram_text(deliver_update(adapter, telegram_update(14, owner_tg, text=question)))
         require(f"чек № {second_receipt}".casefold() in again,
                 "При новом вопросе бот не повторил номер чека второй оплаты.")
 
-    expect_orders(payment_db, [(20_000, "succeeded", 1), (100_000, "succeeded", 1), (220_000, "scheduled", 0)])
+        question = "За что у меня два платежа?"
+        update = telegram_update(15, owner_tg, text=question)
+        answer = telegram_text(deliver_update(adapter, update))
+        require(all(fragment in answer for fragment in (
+            "20 000 ₽", "аванс", "100 000 ₽", "операци", "имплантаци", "220 000 ₽",
+            f"чек № {receipt}".casefold(), f"чек № {second_receipt}".casefold(),
+        )), "Ответ о двух платежах должен объяснить аванс и операцию, показать оба чека и остаток.")
+        require(deliver_update(adapter, update) == [], "Бот повторно обработал вопрос о двух платежах.")
+        state = api(client, "GET", chat_url)
+        require(state["received"] == 120_000 and state["plan"]["remaining"] == 220_000,
+                "Вопрос о двух платежах изменил суммы плана.")
+        require(sum(message["role"] == "user" and message["text"] == question for message in state["messages"]) == 1,
+                "Вопрос о двух платежах потерялся или продублировался в общей истории.")
+        expect_orders(payment_db, [(20_000, "succeeded", 1), (100_000, "succeeded", 1), (220_000, "scheduled", 0)])
+        with closing(sqlite3.connect(payment_db)) as db:
+            require(db.execute("SELECT COUNT(*) FROM demo_operations WHERE kind='payment'").fetchone()[0] == 2,
+                    "Вопрос о двух платежах создал новую оплату.")
+
+        now, third_receipt = pay_scheduled_stage(
+            client, payment, chat_url, seller_auth, [receipt, second_receipt],
+            amount=220_000, received=340_000,
+        )
+        adapter.after_visit = AfterVisit(clinic_db, configs=config, client=client,
+                                        clock=lambda: datetime.fromtimestamp(now, timezone.utc))
+        check_receipt_notification(adapter, clock, owner_tg, third_receipt, 220_000)
+        reopened = adapter.after_visit.open_web(CLINIC_ID, owner, event["visit_id"], event["version"])
+        require(embedded_chat(client, payment, reopened["embed_url"]) == chat_id,
+                "После полной оплаты кабинет потерял общий диалог.")
+        question = "За что списали 220 тысяч?"
+        answer = telegram_text(deliver_update(adapter, telegram_update(16, owner_tg, text=question)))
+        require(all(fragment in answer for fragment in
+                    ("220 000 ₽", "корон", f"чек № {third_receipt}".casefold())),
+                "Бот не назвал коронки и номер чека последнего платежа.")
+        state = api(client, "GET", chat_url)
+        require(state["received"] == 340_000 and state["plan"]["remaining"] == 0,
+                "После последнего платежа кабинет должен показывать 340 000 ₽ и нулевой остаток.")
+
+    expect_orders(payment_db, [(20_000, "succeeded", 1), (100_000, "succeeded", 1), (220_000, "succeeded", 1)])
     with closing(sqlite3.connect(payment_db)) as db:
         plan = db.execute("SELECT telegram_chat FROM treatment_plans WHERE shop=? AND chat_id=?",
                           (SHOP, chat_id)).fetchone()
@@ -391,12 +557,14 @@ def check_telegram(client, clinic, payment, config, clinic_db, payment_db, event
         chats = db.execute("SELECT telegram_chat,chat_id FROM buyer_tg_chats WHERE shop=?",
                            (SHOP,)).fetchall()
         require(chats == [(owner_tg, chat_id)], "Telegram открыл другой чат или принял чужой аккаунт.")
-        require(db.execute("SELECT COUNT(*) FROM demo_operations WHERE kind='payment'").fetchone()[0] == 2,
+        require(db.execute("SELECT COUNT(*) FROM demo_operations WHERE kind='payment'").fetchone()[0] == 3,
                 "Вопрос о платеже или повторная доставка создали лишнюю операцию.")
-    print("passed · бот АТЛАС, одно уведомление, чужой аккаунт отклонён, одна история кабинета и Telegram")
-    print("passed · платёж 20 000 ₽ и чек, Telegram объяснил аванс, возврат в главное меню")
+    print("passed · бот АТЛАС, свободный ответ после уведомления, чужой аккаунт отклонён, общая история")
+    print("passed · аванс 20 000 ₽ через кнопки АТЛАС без сохранения карты, контакт, оплата и чек")
     print("passed · после перемотки кабинет и Telegram открыли прежнюю историю, этап 100 000 ₽ оплачен")
-    print("passed · бот назвал чек второго этапа, получено 120 000 ₽, остаток 220 000 ₽, ровно две оплаты")
+    print("passed · бот объяснил оба платежа и назвал оба чека, получено 120 000 ₽, остаток 220 000 ₽")
+    print("passed · коронки оплачены на 220 000 ₽, три чека, получено 340 000 ₽, остаток 0 ₽")
+    print("passed · все три чека доставлены без входящей реплики, повтор и перезапуск без дублей")
 
 
 def rehearse(args, stack, client, directory):
@@ -416,10 +584,14 @@ def rehearse(args, stack, client, directory):
         "YOOKASSA_MCP_SHOP": SHOP,
         "YOOKASSA_MCP_URL": payment + "/demo/mcp",
         "PRIMARY_CLINIC_PLAN_KEY_SHA256": hashlib.sha256(plan_key.encode()).hexdigest(),
+        "PRIMARY_CLINIC_NAME": "АТЛАС",
         "LLM_DAILY_BUDGET_RUB": "0",
     })
     launch(stack, client, args.payment_app, payment_socket, payment,
            payment_environment, "Первый шаг", args.payment_python)
+    shops = api(client, "GET", payment + "/api/shops")["shops"]
+    require(any(shop["id"] == SHOP and shop["name"] == "АТЛАС" for shop in shops),
+            "Платёжный чат должен показывать название клиники АТЛАС.")
     integration = client.get(payment + "/api/clinic-integration", headers={"X-Seller-Key": plan_key})
     require(integration.status_code == 200,
             "Каталог --payment-app должен содержать версию «Первого шага» с интеграцией клиники.")
@@ -429,7 +601,7 @@ def rehearse(args, stack, client, directory):
             "Платёжное приложение не подтвердило учебный магазин для сопровождения клиники.")
     if args.check:
         require(all(capabilities.get(item) is True for item in
-                    ("verified_telegram_chat", "clinic_web_chat", "native_telegram")),
+                    ("verified_telegram_chat", "clinic_web_chat", "native_telegram", "native_notifications")),
                 "Платёжное приложение не подтвердило общий чат кабинета и бота АТЛАС.")
     config = {CLINIC_ID: {
         "base_url": payment, "shop": SHOP, "plan_key": plan_key, "event_key": event_key,
@@ -465,6 +637,8 @@ def rehearse(args, stack, client, directory):
                 "Пациенту без Telegram предложено открыть план в боте.")
         open_plan(client, clinic, payment, access, event)
         print("passed · событие МИС, одно уведомление, доступ владельца, нативный чат кабинета")
+        check_silent_patient(client, clinic, payment, config, clinic_db, payment_db,
+                             event_auth, ("seller", seller_password))
         check_telegram(client, clinic, payment, config, clinic_db, payment_db, event_auth, ("seller", seller_password))
         return
     print(f"Кабинет АТЛАС: {clinic}/cabinet?clinic=atlas", flush=True)
