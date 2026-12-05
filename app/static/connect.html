@@ -3,284 +3,325 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Подключить магазин · Первый шаг</title>
+  <title>Подключить клинику · Первый шаг</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/light.css">
   <link rel="stylesheet" href="/static/connect.css">
   <script src="/static/qrcodegen.js" defer></script>
   <script src="/static/telegram-integration.js" defer></script>
   <script src="/static/connect.js" defer></script>
 </head>
-<body>
-  <div class="page connect-page">
-    <header class="top">
-      <a class="brand" href="/">
-        <svg viewBox="0 0 26 14" aria-hidden="true"><circle cx="3" cy="11" r="2" fill="currentColor" stroke="none"/><path d="M5 11h6c4 0 3-8 8-8"/><circle cx="22" cy="3" r="2.4"/></svg>
-        Первый шаг
-      </a>
-      <a class="link small" href="/seller">Кабинет клиники</a>
-    </header>
+<body class="connect-body">
+  <header class="top">
+    <a class="brand" href="/">
+      <span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h5v-5h5V9h6"/></svg></span>
+      Первый шаг
+    </a>
+    <nav class="nav" aria-label="Клиника">
+      <a href="/seller/plan">Выдать план</a>
+      <a href="/seller">Кабинет</a>
+      <a class="on" href="/connect" aria-current="page">Подключение</a>
+    </nav>
+    <div class="top-right" id="connect-clinic" hidden><span id="connect-shop-name"></span></div>
+  </header>
 
-    <header class="hero connect-hero">
+  <main class="page connect-page">
+    <header class="page-head"><h1>Подключить клинику</h1></header>
+
+    <div id="connect-layout" class="connect-layout">
       <div>
-        <h1 class="h1">Подключить магазин</h1>
-        <p class="muted">Введите MCP-токен магазина и условия оплаты.</p>
-        <p class="small muted"><strong>Кому подходит</strong> · Стоматология и ортодонтия, лазерная коррекция зрения, косметология, пластическая хирургия, ЭКО, реабилитация</p>
-        <a class="link small" href="https://github.com/gitPHhuber/first-step-yookassa#из-программы-клиники-одним-запросом">Из программы клиники одним запросом</a>
-      </div>
-    </header>
-
-    <ol class="steps" id="connect-steps" aria-label="Шаги подключения">
-      <li class="now" aria-current="step">Токен</li>
-      <li>Прайс</li>
-      <li>Проверка правил</li>
-    </ol>
-
-    <main>
-      <div id="connect-layout" class="split">
-        <div>
-          <form id="connect-form" method="post" novalidate>
-            <div class="connect-group">
-              <h2 class="h3">Токен магазина</h2>
-              <label class="label" for="connect-token">MCP-токен магазина</label>
-              <input id="connect-token" class="field" name="token" type="password" maxlength="4096" autocomplete="off" spellcheck="false"
-                     placeholder="Вставьте MCP-токен" aria-describedby="token-help connect-token-error">
-              <p class="muted small" id="token-help">Возьмите токен тестового магазина ЮKassa для хакатона.</p>
+        <form id="connect-form" method="post" novalidate>
+          <fieldset id="connect-fields" class="connect-fields" aria-label="Данные клиники">
+            <section class="box connect-group">
+              <div class="connect-block-head">
+                <h2>Подключите ЮKassa</h2>
+                <details class="connect-key-help">
+                  <summary class="link">Где его взять</summary>
+                  <p class="box small" id="token-help">Скопируйте ключ (MCP-токен) тестового магазина для хакатона из кабинета ЮKassa.</p>
+                </details>
+              </div>
+              <label class="label" for="connect-token">Ключ из кабинета ЮKassa</label>
+              <div class="connect-row">
+                <input id="connect-token" class="field" name="token" type="password" maxlength="4096" autocomplete="off" spellcheck="false"
+                       placeholder="Вставьте ключ" aria-describedby="token-help connect-token-error">
+                <span class="tag ok" id="connect-token-status" hidden>✓ Ключ подошёл</span>
+              </div>
               <p class="err" id="connect-token-error" hidden></p>
-            </div>
-            <div class="connect-group">
-              <h2 class="h3">Прайс и условия</h2>
-              <label class="label" for="connect-terms">Услуги и условия оплаты</label>
+            </section>
+
+            <section class="box connect-group">
+              <h2>Пришлите прайс</h2>
+              <label class="label" for="connect-terms">Текст или файл</label>
               <textarea id="connect-terms" class="field" name="terms" minlength="20" maxlength="8000" required
                         placeholder="Услуги, цены, авансы, свободные даты и сроки оплаты"
                         aria-describedby="terms-help connect-terms-error"></textarea>
-              <p class="muted small" id="terms-help">Для отмены укажите виды расходов и лимиты. Например, заказанные материалы до 2 000 ₽.</p>
+              <ul class="field" id="connect-price-list" aria-label="Услуги и цены" tabindex="0" hidden></ul>
+              <div class="connect-row connect-attachment">
+                <input id="connect-file" type="file" accept=".txt,.csv,text/plain,text/csv" hidden>
+                <button class="btn" id="connect-attach" type="button" aria-describedby="terms-help">
+                  <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                  Прикрепить файл
+                </button>
+                <span class="tag ok" id="connect-price-status" hidden></span>
+                <span class="small muted" id="terms-help">TXT или CSV, до 8 000 знаков</span>
+              </div>
               <p class="err" id="connect-terms-error" hidden></p>
-              <details class="fold">
-                <summary>Примеры планов клиник</summary>
-                <p class="small"><strong>Центр ортодонтии доктора Ильиной</strong> · Элайнеры за 280 000 ₽. Первый платёж 30 000 ₽, 125 000 ₽ перед изготовлением и 125 000 ₽ перед вторым набором.</p>
-                <p class="small"><strong>Клиника зрения доктора Орлова</strong> · Лазерная коррекция за 130 000 ₽. Первый платёж 10 000 ₽ за диагностику и дату, 120 000 ₽ перед операцией.</p>
-              </details>
-              <label class="label"><input type="checkbox" name="consultation_required">
-                Сумму называет специалист после консультации
-              </label>
-            </div>
-            <div class="connect-group">
-              <h2 class="h3">Данные для чека</h2>
-              <div class="connect-pair">
-                <div>
-                  <label class="label" for="connect-tax">Налогообложение</label>
-                  <select id="connect-tax" name="tax_system_code" class="field" aria-describedby="connect-tax_system_code-error">
-                    <option value="1" selected>Общая</option>
-                    <option value="2">УСН, доходы</option>
-                    <option value="3">УСН, доходы минус расходы</option>
-                    <option value="4">ЕНВД (исторический код)</option>
-                    <option value="5">Сельскохозяйственный налог</option>
-                    <option value="6">Патент</option>
-                  </select>
-                  <p class="err" id="connect-tax_system_code-error" hidden></p>
-                </div>
-                <div>
-                  <label class="label" for="connect-vat">Ставка НДС</label>
-                  <select id="connect-vat" name="vat_code" class="field" aria-describedby="connect-vat_code-error">
-                    <option value="1" selected>Без НДС</option>
-                    <option value="2">0%</option>
-                    <option value="7">5%</option>
-                    <option value="8">7%</option>
-                    <option value="3">10%</option>
-                    <option value="4">20%</option>
-                    <option value="11">22%</option>
-                    <option value="9">5/105</option>
-                    <option value="10">7/107</option>
-                    <option value="5">10/110</option>
-                    <option value="6">20/120</option>
-                    <option value="12">22/122</option>
-                  </select>
-                  <p class="err" id="connect-vat_code-error" hidden></p>
-                </div>
-              </div>
-              <p class="muted small">Проверьте значения для своего магазина перед подтверждением.</p>
-              <a class="link small" href="https://yookassa.ru/developers/payment-acceptance/receipts/54fz/other-services/parameters-values">Подсказка ЮKassa по чекам</a>
-            </div>
-            <details class="fold connect-group">
-              <summary>Где помощник отвечает</summary>
-              <div class="connect-options">
-                <label class="label" for="connect-bot-mode">Способ подключения Telegram-бота</label>
-                <select id="connect-bot-mode" name="telegram_bot_mode" class="field">
-                  <option value="managed">Передать помощнику управление ботом</option>
-                  <option value="external">Оставить ваш бот и добавить помощника через API</option>
-                </select>
-                <label class="label" for="connect-bot-token">Токен бота для пациентов</label>
-                <input id="connect-bot-token" class="field" name="telegram_bot_token" type="password"
+            </section>
+
+            <section class="box connect-group">
+              <h2>Подключите бот клиники</h2>
+              <div id="connect-bot-entry">
+                <label class="label" for="connect-bot-token">Токен бота в Telegram</label>
+                <input id="connect-bot-token" class="field" name="telegram_bot_token" type="password" placeholder="Если есть бот клиники"
                        maxlength="256" autocomplete="new-password" aria-describedby="connect-telegram_bot_token-error">
-                <p class="err" id="connect-telegram_bot_token-error" hidden></p>
-                <p class="muted small">После подключения у вас будут ссылка на чат, QR и код для вставки на сайт.</p>
               </div>
-            </details>
-            <details class="fold connect-group">
-              <summary>Подтверждения и уведомления</summary>
-              <div class="connect-options">
-                <label><input type="checkbox" name="require_link_approval"> Подтверждать каждую ссылку</label>
-                <label><input type="checkbox" name="require_auto_approval"> Подтверждать каждое списание</label>
-                <p class="muted small">Возврат всегда подтверждает менеджер.</p>
-                <label class="label" for="connect-threshold">Доплата, для которой спрашивать пациента, ₽</label>
-                <input id="connect-threshold" class="field" name="large_payment_rub" type="number" step="1" min="1" max="1000000000"
-                       value="100000" aria-describedby="connect-large_payment_rub-error">
-                <p class="err" id="connect-large_payment_rub-error" hidden></p>
-                <label class="label" for="connect-telegram">Номер чата в Telegram (если подключён бот)</label>
-                <input id="connect-telegram" class="field" name="telegram_chat_id" pattern="-?[0-9]+" maxlength="24" autocomplete="off"
-                       aria-describedby="connect-telegram_chat_id-error">
-                <p class="err" id="connect-telegram_chat_id-error" hidden></p>
-              </div>
-            </details>
-            <details class="fold connect-group">
-              <summary>Оценка времени администратора</summary>
-              <p class="muted small">Минуты на одно действие</p>
-              <div class="connect-pair">
-                <div>
-                  <label class="label" for="workload-followup">Сообщение после визита</label>
-                  <input id="workload-followup" name="workload_followup" class="field" type="number" min="0" max="1440" value="5"
-                         aria-describedby="connect-workload_followup-error">
-                  <p class="err" id="connect-workload_followup-error" hidden></p>
-                </div>
-                <div>
-                  <label class="label" for="workload-links">Ссылка на оплату</label>
-                  <input id="workload-links" name="workload_links" class="field" type="number" min="0" max="1440" value="3"
-                         aria-describedby="connect-workload_links-error">
-                  <p class="err" id="connect-workload_links-error" hidden></p>
-                </div>
-                <div>
-                  <label class="label" for="workload-reconciliations">Сверка оплаты</label>
-                  <input id="workload-reconciliations" name="workload_reconciliations" class="field" type="number" min="0" max="1440" value="3"
-                         aria-describedby="connect-workload_reconciliations-error">
-                  <p class="err" id="connect-workload_reconciliations-error" hidden></p>
-                </div>
-                <div>
-                  <label class="label" for="workload-receipts">Чек</label>
-                  <input id="workload-receipts" name="workload_receipts" class="field" type="number" min="0" max="1440" value="2"
-                         aria-describedby="connect-workload_receipts-error">
-                  <p class="err" id="connect-workload_receipts-error" hidden></p>
-                </div>
-                <div>
-                  <label class="label" for="workload-reminders">Напоминание</label>
-                  <input id="workload-reminders" name="workload_reminders" class="field" type="number" min="0" max="1440" value="2"
-                         aria-describedby="connect-workload_reminders-error">
-                  <p class="err" id="connect-workload_reminders-error" hidden></p>
-                </div>
-                <div>
-                  <label class="label" for="workload-money-questions">Разбор вопроса о платеже</label>
-                  <input id="workload-money-questions" name="workload_money_questions" class="field" type="number" min="0" max="1440" value="7"
-                         aria-describedby="connect-workload_money_questions-error">
-                  <p class="err" id="connect-workload_money_questions-error" hidden></p>
+              <div id="connect-bot-verified" hidden>
+                <span class="label">Адрес бота</span>
+                <div class="connect-row">
+                  <span class="field" id="connect-bot-name"></span>
+                  <span class="tag ok">✓ Бот отвечает</span>
                 </div>
               </div>
-            </details>
-            <div class="connect-group">
-              <h2 class="h3">Что предложить, если пациент отказался?</h2>
-              <label class="label" for="connect-offer">Предложение клиники</label>
-              <select id="connect-offer" class="field" name="offer_kind" aria-describedby="connect-offer_kind-error">
-                <option value="none">Ничего</option>
-                <option value="lock">Закрепить цену</option>
-                <option value="gift">Подарок</option>
-                <option value="discount">Скидка</option>
-              </select>
-              <p class="err" id="connect-offer_kind-error" hidden></p>
-              <div id="connect-offer-gift" hidden>
-                <label class="label" for="connect-gift-text">Что подарим</label>
-                <input id="connect-gift-text" class="field" name="offer_text" maxlength="400">
+              <p class="err" id="connect-telegram_bot_token-error" hidden></p>
+            </section>
+
+            <section class="box connect-payment">
+              <div class="connect-first">
+                <label for="connect-first-payment">Первый платёж</label>
+                <span class="connect-first-entry" id="connect-first-entry">
+                  <input id="connect-first-payment" name="first_payment_rub" type="number" step="1" min="1" max="1000000000"
+                         placeholder="Из прайса" aria-describedby="connect-first-help connect-first_payment_rub-error">
+                  <span aria-hidden="true">₽</span>
+                </span>
+                <span class="money" id="connect-first-value" hidden></span>
               </div>
-              <div id="connect-offer-discount" hidden>
-                <label class="label" for="connect-discount">Размер скидки, %</label>
-                <input id="connect-discount" class="field" name="offer_percent" type="number" step="1" min="1" max="99" value="5">
-              </div>
-              <div id="connect-offer-duration" hidden>
-                <label class="label" for="connect-offer-days">Срок, дней</label>
-                <input id="connect-offer-days" class="field" name="offer_days" type="number" step="1" min="1" max="365" value="3">
-              </div>
-              <label class="label" for="connect-followup-hour">В котором часу напомнить о плане на следующий день, МСК</label>
-              <input id="connect-followup-hour" class="field" name="followup_hour" type="number"
-                     step="1" min="0" max="23" value="11" aria-describedby="connect-followup_hour-error">
-              <p class="err" id="connect-followup_hour-error" hidden></p>
-            </div>
-            <button type="submit" class="btn" id="prepare-rules">Подготовить правила</button>
-          </form>
+              <p class="err" id="connect-first_payment_rub-error" hidden></p>
+              <details id="connect-other" class="connect-other">
+                <summary class="link">Другие условия оплаты</summary>
+                <div class="connect-advanced">
+                  <p class="muted small" id="connect-first-help">Первый платёж за основную услугу берём из прайса, если поле оставлено пустым.</p>
+                  <p class="muted small">Укажите в прайсе виды фактических расходов и их пределы для возврата.</p>
+                  <div class="connect-setting">
+                    <label class="label"><input type="checkbox" name="consultation_required">
+                      Сумму называет специалист после консультации
+                    </label>
+                    <label class="label" for="connect-bot-mode">Способ подключения Telegram-бота</label>
+                    <select id="connect-bot-mode" name="telegram_bot_mode" class="field">
+                      <option value="managed">Передать помощнику управление ботом</option>
+                      <option value="external">Оставить ваш бот и добавить помощника через API</option>
+                    </select>
+                  </div>
+                  <div class="connect-setting">
+                    <h2 class="h3">Данные для чека</h2>
+                    <div class="connect-pair">
+                      <div>
+                        <label class="label" for="connect-tax">Налогообложение</label>
+                        <select id="connect-tax" name="tax_system_code" class="field" aria-describedby="connect-tax_system_code-error">
+                          <option value="1" selected>Общая</option>
+                          <option value="2">УСН, доходы</option>
+                          <option value="3">УСН, доходы минус расходы</option>
+                          <option value="4">ЕНВД (исторический код)</option>
+                          <option value="5">Сельскохозяйственный налог</option>
+                          <option value="6">Патент</option>
+                        </select>
+                        <p class="err" id="connect-tax_system_code-error" hidden></p>
+                      </div>
+                      <div>
+                        <label class="label" for="connect-vat">Ставка НДС</label>
+                        <select id="connect-vat" name="vat_code" class="field" aria-describedby="connect-vat_code-error">
+                          <option value="1" selected>Без НДС</option>
+                          <option value="2">0%</option>
+                          <option value="7">5%</option>
+                          <option value="8">7%</option>
+                          <option value="3">10%</option>
+                          <option value="4">20%</option>
+                          <option value="11">22%</option>
+                          <option value="9">5/105</option>
+                          <option value="10">7/107</option>
+                          <option value="5">10/110</option>
+                          <option value="6">20/120</option>
+                          <option value="12">22/122</option>
+                        </select>
+                        <p class="err" id="connect-vat_code-error" hidden></p>
+                      </div>
+                    </div>
+                    <p class="muted small">Проверьте значения для своего магазина перед подтверждением.</p>
+                    <a class="link small" href="https://yookassa.ru/developers/payment-acceptance/receipts/54fz/other-services/parameters-values">Подсказка ЮKassa по чекам</a>
+                  </div>
+                  <details class="fold connect-setting">
+                    <summary>Подтверждения и уведомления</summary>
+                    <div class="connect-options">
+                      <label><input type="checkbox" name="require_link_approval"> Подтверждать каждую ссылку</label>
+                      <label><input type="checkbox" name="require_auto_approval"> Подтверждать каждое списание</label>
+                      <p class="muted small">Возврат всегда подтверждает менеджер.</p>
+                      <label class="label" for="connect-threshold">Доплата, для которой спрашивать покупателя, ₽</label>
+                      <input id="connect-threshold" class="field" name="large_payment_rub" type="number" step="1" min="1" max="1000000000"
+                             value="100000" aria-describedby="connect-large_payment_rub-error">
+                      <p class="err" id="connect-large_payment_rub-error" hidden></p>
+                      <label class="label" for="connect-telegram">Номер чата в Telegram (если подключён бот)</label>
+                      <input id="connect-telegram" class="field" name="telegram_chat_id" pattern="-?[0-9]+" maxlength="24" autocomplete="off"
+                             aria-describedby="connect-telegram_chat_id-error">
+                      <p class="err" id="connect-telegram_chat_id-error" hidden></p>
+                    </div>
+                  </details>
+                  <details class="fold connect-setting">
+                    <summary>Оценка времени администратора</summary>
+                    <p class="muted small">Минуты на одно действие</p>
+                    <div class="connect-pair">
+                      <div>
+                        <label class="label" for="workload-followup">Сообщение после визита</label>
+                        <input id="workload-followup" name="workload_followup" class="field" type="number" min="0" max="1440" value="5"
+                               aria-describedby="connect-workload_followup-error">
+                        <p class="err" id="connect-workload_followup-error" hidden></p>
+                      </div>
+                      <div>
+                        <label class="label" for="workload-links">Ссылка на оплату</label>
+                        <input id="workload-links" name="workload_links" class="field" type="number" min="0" max="1440" value="3"
+                               aria-describedby="connect-workload_links-error">
+                        <p class="err" id="connect-workload_links-error" hidden></p>
+                      </div>
+                      <div>
+                        <label class="label" for="workload-reconciliations">Сверка оплаты</label>
+                        <input id="workload-reconciliations" name="workload_reconciliations" class="field" type="number" min="0" max="1440" value="3"
+                               aria-describedby="connect-workload_reconciliations-error">
+                        <p class="err" id="connect-workload_reconciliations-error" hidden></p>
+                      </div>
+                      <div>
+                        <label class="label" for="workload-receipts">Чек</label>
+                        <input id="workload-receipts" name="workload_receipts" class="field" type="number" min="0" max="1440" value="2"
+                               aria-describedby="connect-workload_receipts-error">
+                        <p class="err" id="connect-workload_receipts-error" hidden></p>
+                      </div>
+                      <div>
+                        <label class="label" for="workload-reminders">Напоминание</label>
+                        <input id="workload-reminders" name="workload_reminders" class="field" type="number" min="0" max="1440" value="2"
+                               aria-describedby="connect-workload_reminders-error">
+                        <p class="err" id="connect-workload_reminders-error" hidden></p>
+                      </div>
+                      <div>
+                        <label class="label" for="workload-money-questions">Разбор вопроса о платеже</label>
+                        <input id="workload-money-questions" name="workload_money_questions" class="field" type="number" min="0" max="1440" value="7"
+                               aria-describedby="connect-workload_money_questions-error">
+                        <p class="err" id="connect-workload_money_questions-error" hidden></p>
+                      </div>
+                    </div>
+                  </details>
+                  <div class="connect-setting">
+                    <h2 class="h3">Что предложить, если пациент отказался?</h2>
+                    <label class="label" for="connect-offer">Предложение клиники</label>
+                    <select id="connect-offer" class="field" name="offer_kind" aria-describedby="connect-offer_kind-error">
+                      <option value="none">Ничего</option>
+                      <option value="lock">Закрепить цену</option>
+                      <option value="gift">Подарок</option>
+                      <option value="discount">Скидка</option>
+                    </select>
+                    <p class="err" id="connect-offer_kind-error" hidden></p>
+                    <div id="connect-offer-gift" hidden>
+                      <label class="label" for="connect-gift-text">Что подарим</label>
+                      <input id="connect-gift-text" class="field" name="offer_text" maxlength="400">
+                    </div>
+                    <div id="connect-offer-discount" hidden>
+                      <label class="label" for="connect-discount">Размер скидки, %</label>
+                      <input id="connect-discount" class="field" name="offer_percent" type="number" step="1" min="1" max="99" value="5">
+                    </div>
+                    <div id="connect-offer-duration" hidden>
+                      <label class="label" for="connect-offer-days">Срок, дней</label>
+                      <input id="connect-offer-days" class="field" name="offer_days" type="number" step="1" min="1" max="365" value="3">
+                    </div>
+                    <label class="label" for="connect-followup-hour">В котором часу напомнить о плане на следующий день, МСК</label>
+                    <input id="connect-followup-hour" class="field" name="followup_hour" type="number"
+                           step="1" min="0" max="23" value="11" aria-describedby="connect-followup_hour-error">
+                    <p class="err" id="connect-followup_hour-error" hidden></p>
+                  </div>
+                </div>
+              </details>
+            </section>
+          </fieldset>
 
           <p class="err" id="connect-error" role="alert" hidden></p>
-          <div id="draft-review" hidden>
-            <div class="connect-overview">
-              <div>
-                <span class="state ok">Токен проверен</span>
-                <span class="state ok">Прайс подготовлен</span>
-                <p class="muted" id="draft-identity"></p>
-              </div>
-              <button class="link" id="edit-draft" type="button">Изменить данные</button>
-            </div>
-            <h2 class="h2" id="draft-heading" tabindex="-1">Проверка правил</h2>
-            <div id="connect-rules"></div>
-            <button class="btn" id="confirm-rules" type="button">Подтвердить правила</button>
-          </div>
-
           <ul class="connect-warnings" id="connect-warnings" aria-label="Предупреждения" hidden></ul>
-          <details class="fold connect-tools" id="connect-tools" hidden>
-            <summary>Возможности тестового магазина</summary>
-            <ul class="rows plain bare"></ul>
+          <div class="connect-actions">
+            <button class="btn main go" type="submit" id="prepare-rules">Подготовить правила</button>
+            <button class="btn main go" type="button" id="confirm-rules" hidden>Включить помощника</button>
+          </div>
+        </form>
+
+        <div id="draft-review" class="connect-review" hidden>
+          <div class="connect-overview">
+            <p class="small muted" id="draft-identity"></p>
+            <button class="link small" id="edit-draft" type="button">Изменить данные</button>
+          </div>
+          <details class="fold">
+            <summary><span id="draft-heading" tabindex="-1">Проверить правила</span></summary>
+            <div id="connect-rules"></div>
           </details>
-
-          <section id="connect-ready" hidden>
-            <h2 class="h2" id="ready-heading" tabindex="-1">Магазин подключён</h2>
-            <section id="connect-telegram-integration" class="sect" hidden></section>
-            <h3 class="h3 sect">Если бота нет</h3>
-            <div class="connect-share">
-              <div>
-                <h3 class="h3">Ссылка на чат</h3>
-                <a class="link" id="ready-chat" href="/"></a>
-                <p class="muted">Отправьте пациенту ссылку или предложите навести камеру на QR-код.</p>
-                <p class="err" id="qr-error" hidden>QR-код не удалось подготовить. Ссылка на чат готова.</p>
-              </div>
-              <div id="ready-qr"></div>
-            </div>
-            <div class="sect">
-              <label class="h3" for="ready-iframe">Код для вставки на сайт</label>
-              <div class="connect-copy">
-                <input id="ready-iframe" class="field" readonly>
-                <button type="button" class="btn ghost" id="copy-iframe">Скопировать</button>
-              </div>
-              <p class="small muted" id="copy-status" role="status"></p>
-            </div>
-            <details class="fold">
-              <summary>Код доступа к кабинету</summary>
-              <label class="label" for="ready-owner">Сохраните код для следующего входа.</label>
-              <input id="ready-owner" class="field" readonly>
-            </details>
-            <a class="link" id="ready-seller" href="/seller">Открыть кабинет</a>
-          </section>
-
         </div>
-        <div>
-          <section aria-labelledby="connect-empty-title" id="connect-empty">
-            <h2 class="h2" id="connect-empty-title">Проверка правил</h2>
-            <h3 class="h3">Здесь появится черновик</h3>
-            <p class="muted">По вашему прайсу соберём список услуг, суммы оплат, даты и условия возврата.</p>
-          </section>
-          <aside class="phone" id="connect-preview" aria-label="Образец чата пациента">
-            <div class="screen connect-preview">
-              <p class="small muted">Первый шаг</p>
-              <h3 class="h2" id="preview-name">Оплата по этапам</h3>
-              <p class="msg me">С какой суммы можно начать?</p>
-              <section class="calc" aria-label="Расчёт плана">
-                <p id="preview-summary">Покажем аванс и срок доплаты.</p>
-                <ol class="pline" id="preview-plan" hidden></ol>
-              </section>
+
+        <details class="fold connect-tools" id="connect-tools" hidden>
+          <summary>Возможности тестового магазина</summary>
+          <ul class="rows plain bare"></ul>
+        </details>
+
+        <section id="connect-ready" hidden>
+          <h2 class="h2" id="ready-heading" tabindex="-1">Клиника подключена</h2>
+          <section id="connect-telegram-integration" class="sect" hidden></section>
+          <h3 class="h3 sect">Если бота нет</h3>
+          <div class="connect-share">
+            <div>
+              <h3 class="h3">Ссылка на чат</h3>
+              <a class="link" id="ready-chat" href="/"></a>
+              <p class="muted">Отправьте покупателю ссылку или предложите навести камеру на QR-код.</p>
+              <p class="err" id="qr-error" hidden>QR-код не удалось подготовить. Ссылка на чат готова.</p>
             </div>
-          </aside>
-        </div>
+            <div id="ready-qr"></div>
+          </div>
+          <div class="sect">
+            <label class="h3" for="ready-iframe">Код для вставки на сайт</label>
+            <div class="connect-copy">
+              <input id="ready-iframe" class="field" readonly>
+              <button type="button" class="btn ghost" id="copy-iframe">Скопировать</button>
+            </div>
+            <p class="small muted" id="copy-status" role="status"></p>
+          </div>
+          <details class="fold">
+            <summary>Код доступа к кабинету</summary>
+            <label class="label" for="ready-owner">Сохраните код для следующего входа.</label>
+            <input id="ready-owner" class="field" readonly>
+          </details>
+          <a class="link" id="ready-seller" href="/seller">Открыть кабинет</a>
+        </section>
       </div>
+      <aside class="connect-aside">
+        <p class="cap">Так увидит пациент</p>
+        <div class="chat" id="connect-preview" aria-label="Сообщение пациенту">
+          <div class="chat-top">
+            <span class="ava" id="preview-avatar" aria-hidden="true">К</span>
+            <div><b id="preview-name">Клиника</b><span>бот клиники</span></div>
+          </div>
+          <div class="chat-fill"></div>
+          <p class="bubble" id="connect-empty">Здесь появится сообщение пациенту после проверки прайса.</p>
+          <div id="preview-conversation" hidden>
+            <span class="chat-day">сегодня</span>
+            <p class="bubble" id="preview-greeting"></p>
+            <div class="bubble connect-preview-plan">
+              <p id="preview-summary"></p>
+              <ul class="pl" id="preview-plan"></ul>
+            </div>
+            <div class="kb">
+              <span class="wide" id="preview-button"></span>
+              <span>Вопрос врачу</span>
+              <span>Оплатить всё сразу</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
 
-
-      <details class="fold connect-explainer">
-        <summary>Как проходят платежи</summary>
-        <p class="muted">В версии для хакатона автоплатежи, чеки и возвраты работают через MCP. В рабочем магазине эти операции идут через API ЮKassa. Подключение оформляет менеджер ЮKassa.</p>
-      </details>
-    </main>
-  </div>
+    <details class="fold connect-explainer">
+      <summary>Как проходят платежи</summary>
+      <p class="muted">В версии для хакатона автоплатежи, чеки и возвраты работают через MCP. В рабочем магазине эти операции идут через API ЮKassa. Подключение оформляет менеджер ЮKassa.</p>
+      <a class="link small" href="https://github.com/gitPHhuber/first-step-yookassa#из-программы-клиники-одним-запросом">Из программы клиники одним запросом</a>
+    </details>
+  </main>
 </body>
 </html>

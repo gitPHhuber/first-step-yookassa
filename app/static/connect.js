@@ -3,7 +3,7 @@
 const byId = id => document.getElementById(id);
 const form = byId("connect-form");
 const fields = form.elements;
-const empty = byId("connect-empty");
+const fieldset = byId("connect-fields");
 const review = byId("draft-review");
 const ready = byId("connect-ready");
 const rulesNode = byId("connect-rules");
@@ -12,7 +12,6 @@ const toolsNode = byId("connect-tools");
 const errorNode = byId("connect-error");
 const prepareButton = byId("prepare-rules");
 const confirmButton = byId("confirm-rules");
-const draftHeading = byId("draft-heading");
 let verifiedToken = "";
 let draft = null;
 let revision = 0;
@@ -50,16 +49,6 @@ function plural(n, forms) {
 const days = n => `${n} ${plural(n, ["день", "дня", "дней"])}`;
 const months = n => `${n} ${plural(n, ["месяц", "месяца", "месяцев"])}`;
 
-function step(current) {
-  [...byId("connect-steps").children].forEach((item, index) => {
-    const number = index + 1;
-    item.classList.toggle("done", number < current);
-    item.classList.toggle("now", number === current);
-    if (number === current) item.setAttribute("aria-current", "step");
-    else item.removeAttribute("aria-current");
-  });
-}
-
 function alert(text = "") {
   errorNode.textContent = text;
   errorNode.hidden = !text;
@@ -83,8 +72,9 @@ function showFields(errors) {
       alert(text);
       continue;
     }
-    const group = field.closest("details");
-    if (group) group.open = true;
+    for (let group = field.closest("details"); group; group = group.parentElement.closest("details")) {
+      group.open = true;
+    }
     field.setAttribute("aria-invalid", "true");
     error.textContent = text;
     error.hidden = false;
@@ -117,24 +107,29 @@ function moneyTitle(amount) {
   return number;
 }
 
-function planPreview(ruleSet) {
-  const service = ruleSet?.stages.find(stage => stage.id === ruleSet.default_stage);
-  const plan = byId("preview-plan");
-  byId("preview-name").textContent = ruleSet?.name || "Оплата по этапам";
-  byId("preview-summary").textContent = service?.name || "Покажем аванс и срок доплаты.";
-  plan.replaceChildren();
-  plan.hidden = !service;
-  if (!service) return;
-  const lines = [
-    ["Первый платёж", service.minimum, "При подтверждении даты"],
-    ["Доплата", service.price - service.minimum, service.remainder_due],
-  ];
-  for (const [name, amount, when] of lines) {
-    if (!amount) continue;
-    const li = node("li");
-    li.append(node("span", "pl-what", name), node("span", "pl-sum", rub(amount)), node("span", "pl-when", when));
-    plan.append(li);
-  }
+function planPreview(result) {
+  const name = result?.rules.name || "Клиника";
+  byId("connect-shop-name").textContent = name;
+  byId("connect-clinic").hidden = !result;
+  byId("preview-name").textContent = name;
+  byId("preview-avatar").textContent = name[0].toLocaleUpperCase("ru");
+  byId("connect-empty").hidden = Boolean(result);
+  byId("preview-conversation").hidden = !result;
+  if (!result) return;
+
+  const {greeting, plan} = result.preview;
+  byId("preview-greeting").textContent = greeting;
+  byId("preview-summary").textContent = `${plan.name}, ${rub(plan.total)}.`;
+  const lines = [["Первый платёж", plan.now]];
+  plan.parts.forEach((part, index) => {
+    if (part.remaining) lines.push([index ? `${part.name} · ${part.when}` : part.when, part.remaining]);
+  });
+  byId("preview-plan").replaceChildren(...lines.map(([label, amount]) => {
+    const row = node("li");
+    row.append(node("span", "", label), node("b", "money", rub(amount)));
+    return row;
+  }));
+  byId("preview-button").textContent = `Начать с ${rub(plan.now)}`;
 }
 
 function renderRules(value) {
@@ -182,33 +177,56 @@ function renderRules(value) {
       `Предложение при отказе · ${offerLabel}`,
     ])),
   );
-  planPreview(value);
+}
+
+function draftControls(result) {
+  const checked = Boolean(result);
+  const prices = byId("connect-price-list");
+  fieldset.disabled = checked;
+  review.hidden = !checked;
+  prepareButton.hidden = checked;
+  confirmButton.hidden = !checked;
+  byId("connect-token-status").hidden = !checked;
+  byId("connect-price-status").hidden = !checked;
+  fields.terms.hidden = checked;
+  prices.hidden = !checked;
+  byId("terms-help").hidden = checked;
+  byId("connect-bot-entry").hidden = Boolean(result?.telegram_username);
+  byId("connect-bot-verified").hidden = !result?.telegram_username;
+  byId("connect-first-entry").hidden = checked;
+  byId("connect-first-value").hidden = !checked;
+  if (result) {
+    const count = result.rules.stages.length;
+    byId("connect-price-status").textContent = `✓ Прочитали ${count} ${plural(count, ["услугу", "услуги", "услуг"])}`;
+    prices.replaceChildren(...result.rules.stages.map(stage => {
+      const row = node("li");
+      const total = stage.later.reduce((price, part) => price + part.price, stage.price);
+      row.append(node("span", "", stage.name), node("span", "money", rub(total)));
+      return row;
+    }));
+    byId("connect-bot-name").textContent = result.telegram_username ? `@${result.telegram_username}` : "";
+    byId("connect-first-value").textContent = rub(result.preview.plan.now);
+  }
+  planPreview(result);
 }
 
 function showDraft(result, token) {
   verifiedToken = token;
   draft = result;
   fields.token.value = "";
-  fields.token.placeholder = "Токен проверен";
-  byId("token-help").textContent = "Чтобы заменить проверенный токен, вставьте новый.";
+  fields.token.placeholder = "••••••••••••••••••••";
   byId("draft-identity").textContent = `${result.rules.name} · ${result.rules.kind}`;
   renderRules(result.rules);
-  draftHeading.after(warningsNode, toolsNode);
-  form.hidden = true;
-  empty.hidden = true;
-  review.hidden = false;
-  step(3);
-  draftHeading.focus();
+  byId("connect-other").open = false;
+  draftControls(result);
+  confirmButton.focus({preventScroll: true});
 }
 
 function showEditor() {
   draft = null;
-  review.hidden = true;
-  form.hidden = false;
-  empty.hidden = false;
-  form.after(warningsNode, toolsNode);
+  fields.token.placeholder = "Ключ проверен. Вставьте новый для замены";
   showCapabilities({});
-  planPreview(null);
+  draftControls(null);
   fields.terms.focus();
 }
 
@@ -222,12 +240,30 @@ async function post(path, body, headers = {}) {
   return {ok: response.ok, result};
 }
 
-form.addEventListener("focusin", event => {
-  step(event.target === fields.token ? 1 : 2);
-});
 form.addEventListener("input", () => {
   revision += 1;
   clearFields();
+});
+const priceFile = byId("connect-file");
+byId("connect-attach").addEventListener("click", () => priceFile.click());
+priceFile.addEventListener("change", async () => {
+  const file = priceFile.files[0];
+  priceFile.value = "";
+  if (!file) return;
+  const startRevision = revision;
+  try {
+    if (!/\.(txt|csv)$/i.test(file.name) || file.size > 32_000) throw new Error();
+    const text = new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer());
+    if (!text.trim() || text.length > 8000 || text.includes("\0")) throw new Error();
+    if (revision !== startRevision || fieldset.disabled) return;
+    fields.terms.value = text;
+    fields.terms.dispatchEvent(new Event("input", {bubbles: true}));
+    fields.terms.focus();
+  } catch {
+    if (revision === startRevision && !fieldset.disabled) {
+      showFields({terms: "Выберите файл TXT или CSV в UTF-8, до 8 000 знаков."});
+    }
+  }
 });
 function offerFields() {
   const kind = fields.offer_kind.value;
@@ -238,9 +274,9 @@ function offerFields() {
 fields.offer_kind.addEventListener("change", offerFields);
 form.addEventListener("submit", async event => {
   event.preventDefault();
+  if (draft || prepareButton.disabled) return;
   clearFields();
   showCapabilities({});
-  step(3);
   const startRevision = revision;
   const token = fields.token.value || verifiedToken;
   const kind = fields.offer_kind.value;
@@ -260,6 +296,8 @@ form.addEventListener("submit", async event => {
     payment_subject: "service",
     require_link_approval: fields.require_link_approval.checked,
     require_auto_approval: fields.require_auto_approval.checked,
+    first_payment_rub: fields.first_payment_rub.value === "" && !fields.first_payment_rub.validity.badInput
+      ? null : fields.first_payment_rub.valueAsNumber || 0,
     large_payment_rub: Number(fields.large_payment_rub.value),
     telegram_chat_id: fields.telegram_chat_id.value || null,
     telegram_bot_token: fields.telegram_bot_token.value || null,
@@ -319,7 +357,9 @@ function showReady(result, owner) {
   draft = null;
   form.reset();
   offerFields();
+  form.hidden = true;
   review.hidden = true;
+  showCapabilities({});
   const preview = byId("connect-preview");
   const frame = node("iframe");
   frame.src = result.embed_path;
@@ -328,7 +368,6 @@ function showReady(result, owner) {
   preview.setAttribute("aria-label", "Чат подключённого магазина");
   preview.replaceChildren(frame);
   ready.hidden = false;
-  step(4);
   byId("ready-heading").focus();
 }
 
@@ -338,7 +377,7 @@ confirmButton.addEventListener("click", async () => {
   const edit = byId("edit-draft");
   alert();
   confirmButton.disabled = edit.disabled = true;
-  confirmButton.textContent = "Подключаем магазин…";
+  confirmButton.textContent = "Подключаем клинику…";
   try {
     const {ok, result} = await post(`/api/connect/${encodeURIComponent(id)}/confirm`, {}, {"X-Seller-Key": owner});
     if (ok) showReady(result, owner);
@@ -347,7 +386,7 @@ confirmButton.addEventListener("click", async () => {
     alert("Связь прервалась. Попробуйте ещё раз.");
   } finally {
     confirmButton.disabled = edit.disabled = false;
-    confirmButton.textContent = "Подтвердить правила";
+    confirmButton.textContent = "Включить помощника";
   }
 });
 byId("copy-iframe").addEventListener("click", async () => {
