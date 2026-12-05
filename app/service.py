@@ -325,6 +325,12 @@ class Service:
                 raise ValueError("У каждого исходного и подключённого магазина должны быть свои код и MCP-токен")
             self.shops[row["id"]] = shop_rules(json.loads(row["settings"]))
             self.tokens[row["id"]] = row["token"]
+        clinic_name = os.getenv("PRIMARY_CLINIC_NAME", "").strip()
+        if clinic_name:
+            if self.primary_shop not in self.shops:
+                raise ValueError("Для PRIMARY_CLINIC_NAME нужен подключённый YOOKASSA_MCP_SHOP")
+            settings = self.shops[self.primary_shop].model_dump()
+            self.shops[self.primary_shop] = shop_rules(settings | {"name": clinic_name})
 
     def gateway(self, shop_id):
         primary = shop_id == self.primary_shop
