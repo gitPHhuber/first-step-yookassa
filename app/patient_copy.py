@@ -34,6 +34,12 @@ def date_label(day: str | date) -> str:
     return f"{day.day} {MONTH_NAMES[day.month - 1]}"
 
 
+def decline_summary(patient, treatment, amount, stamp, waiting_for_link):
+    who = (patient or "").strip() or f"Пациент без имени, {treatment or 'лечение'}"
+    text = f"{who}, {rub(amount)}, {date_label(moscow_day(stamp))}: банк отказал"
+    return text + ", ждём оплату по ссылке" if waiting_for_link else text
+
+
 def stage_words(name):
     words = {
         "операция": ("операцию", "перед операцией", "Операция", "закреплена", "подтверждена"),

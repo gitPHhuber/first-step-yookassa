@@ -21,8 +21,9 @@ from pydantic import BaseModel, Field
 from config import Money, Rules, WorkloadMinutes
 from http_policy import demo_view, public_origin, require_admin
 from model import ModelLimit
+from patient_copy import decline_summary
 from plan_media import MEDIA_ERROR, MEDIA_LIMIT, accepts_plan_media, parse_plan_media
-from sales import REASONS, REVIEWABLE, TOOL_INFO
+from sales import BLOCKING, REASONS, REVIEWABLE, TOOL_INFO
 from service import moscow_day, quote
 from telegram_seller import seller_notifications
 from treatment import (
@@ -131,6 +132,8 @@ def log_entry(row) -> dict:
         "label": args.get("label") or label, "why": args.get("why") or why,
         "rule": args.get("rule") or rule, "mandate_id": args.get("mandate_id"),
         "repeats": row["repeats"], "last_at": row["last_at"] or row["created"],
+        "payment_id": result.get("id") if tool in {"create_payment", "get_payment"} else None,
+        "declined_at": row["declined_at"],
         **journal_story(args, result),
     }
 
@@ -159,6 +162,7 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
     order_filter, parameters = scope.filter("o")
     chat_filter, chat_parameters = scope.filter("c", "id")
     issued_filter, issued_parameters = scope.filter("p")
+    blocking = ",".join("?" for _ in BLOCKING)
     shops = {id_: shop.name for id_, shop in service.shops.items() if not scope.shop and id_ != SHOW or id_ == scope.shop}
 
     with service.store.db() as db:
@@ -168,6 +172,11 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
                 i.plan_id,i.seq,i.due,i.service_day,i.stage_index,
                 COALESCE(i.name,json_extract(o.offer,'$.name')) AS name,
                 declined.created AS declined_at,declined_mandate.retry_due,
+                EXISTS(SELECT 1 FROM attempts a WHERE a.order_id=o.id AND a.mode='fallback'
+                       AND a.status='pending' AND a.url IS NOT NULL AND a.expires>?
+                       AND o.verified_at IS NULL AND (SELECT status FROM plans WHERE id=i.plan_id)='active'
+                       AND NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.chat_id=o.chat_id
+                                      AND h.reason IN ({blocking}))) AS waiting_for_link,
                 (SELECT a.mode FROM attempts a WHERE a.order_id=o.id AND a.status='succeeded'
                  ORDER BY a.rowid DESC LIMIT 1) AS paid_mode,
                 EXISTS(SELECT 1 FROM mandates m WHERE m.part_id=o.id AND m.status='active') AS automatic
@@ -177,7 +186,7 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
                     AND a.status='canceled' ORDER BY a.rowid DESC LIMIT 1
                 )
                 LEFT JOIN mandates declined_mandate ON declined_mandate.id=declined.mandate_id
-                WHERE {order_filter} ORDER BY o.created DESC,o.rowid DESC""", parameters
+                WHERE {order_filter} ORDER BY o.created DESC,o.rowid DESC""", (now, *sorted(BLOCKING), *parameters)
         )))
         plans = list(map(dict, db.execute(
             f"""SELECT p.id,o.chat_id,o.shop,o.slot,p.status,p.agreed,p.automatic,
@@ -254,7 +263,9 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
                 WHERE {chat_filter} ORDER BY h.created DESC,h.id DESC""", chat_parameters
         )))
         logs = [log_entry(row) for row in db.execute(
-            f"""SELECT l.* FROM mcp_log l JOIN chats c ON c.id=l.chat_id
+            f"""SELECT l.*,a.created AS declined_at FROM mcp_log l JOIN chats c ON c.id=l.chat_id
+                LEFT JOIN attempts a ON a.order_id=l.order_id AND a.mode IN ('auto','retry') AND a.status='canceled'
+                    AND a.remote_id=CASE WHEN json_valid(l.result) THEN json_extract(l.result,'$.id') END
                 WHERE {chat_filter} ORDER BY l.id DESC""", chat_parameters
         )]
         objections = [
@@ -295,10 +306,28 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
         plan["confirmed_service"] = (
             plan["id"] in booked and plan["status"] == "active" and stages.get(0, False)
         )
+    orders_by_id = {order["id"]: order for order in orders}
+    issued_by_chat = {plan["chat_id"]: plan for plan in issued_plans if plan["chat_id"]}
+    for order in orders:
+        if order["declined_at"] is not None:
+            issued = issued_by_chat.get(order["chat_id"], {})
+            root = orders_by_id.get(order["plan_id"], order)
+            order["decline_summary"] = decline_summary(issued.get("patient"), issued.get("service") or root["name"],
+                                                       order["amount"], order["declined_at"], order["waiting_for_link"])
     for item in handoffs:
         code = item["reason"]
         item["reason"] = REASONS.get(code, "Нужна проверка сотрудника")
         item["reviewable"] = code in REVIEWABLE
+        if code == "card_declined":
+            item["payment_summary"] = orders_by_id.get(item["order_id"], {}).get("decline_summary")
+    for item in logs:
+        stamp = item.pop("declined_at")
+        order = orders_by_id.get(item["order_id"])
+        if order and item["result"] == "canceled" and stamp is not None:
+            issued = issued_by_chat.get(order["chat_id"], {})
+            root = orders_by_id.get(order["plan_id"], order)
+            item["payment_summary"] = decline_summary(issued.get("patient"), issued.get("service") or root["name"],
+                                                      order["amount"], stamp, order["waiting_for_link"])
     refunds = [service.refunds.view(refund) for refund in refunds]
     fulfillable = [stage for plan in plans for stage in service.refunds.fulfillable(plan["id"])]
     for part in installments:

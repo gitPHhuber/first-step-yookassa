@@ -64,11 +64,11 @@ function capitalized(text) { return text.charAt(0).toLocaleUpperCase("ru") + tex
 function counted(value, one, few, many) {
   return price.format(value) + " " + ({one, few}[plurals.select(value)] || many);
 }
-function short(id) { return (id || "").slice(0, 8); }
 function day(value) { return value ? month.format(new Date(value + "T10:00:00+03:00")) : ""; }
 function paidOn(value) { return month.format(value * 1000); }
 function at(value) { return value == null ? "" : instant.format(value * 1000) + " МСК"; }
 function shopName(data, id) { return data.shops[id] || id || "Магазин"; }
+function patientName(plan) { return plan?.patient?.trim() || "Пациент без имени"; }
 
 function details(title, description) {
   const node = el("span");
@@ -274,12 +274,12 @@ function refundTask(data, item, secondary) {
   form.dataset.keep = "true";
   const paid = item.paid_cents || item.amount;
   const used = item.used_cents || 0;
-  let text = `Платёж № ${short(item.order_id)} · Оплачено ${rub(paid / 100)}.`;
+  let text = `Оплачено ${rub(paid / 100)}.`;
   if (used) text += ` Уже возвращено или в обработке ${rub(used / 100)}.`;
   const order = data.orders.find(order => order.id === item.order_id);
-  const patient = data.issued_plans.find(plan => plan.chat_id === order?.chat_id)?.patient;
-  const description = details("Возврат · " + (patient || shopName(data, item.shop)),
-    [item.explanation, text].filter(Boolean).join(" "));
+  const plan = data.issued_plans.find(plan => plan.chat_id === order?.chat_id);
+  const description = details("Возврат · " + patientName(plan),
+    [plan?.service || order?.name, item.explanation, text].filter(Boolean).join(" "));
   const inputs = el("div", "", "seller-refund-inputs");
   const fields = (item.expenses || []).map(expense => {
     const [label, input] = field(`${expense.name}. Фактические расходы, до ${rub(expense.limit_cents / 100)}`, "number", "0");
@@ -321,26 +321,27 @@ function refundTask(data, item, secondary) {
 function renderQueue(data) {
   const refunds = data.refunds.filter(item => item.status === "proposed");
   const handoffs = data.handoffs.filter(row => row.reviewable && row.reviewed_at == null);
-  const count = refunds.length + data.approvals.length + handoffs.length;
+  const waiting = data.orders.filter(order => order.waiting_for_link && order.decline_summary);
+  const count = refunds.length + data.approvals.length + handoffs.length + waiting.length;
   get("queue-count").textContent = price.format(count);
   update("queue", [refunds, data.approvals, handoffs, data.shops, data.issued_plans, data.orders], () => {
     const rows = refunds.map((item, index) => refundTask(data, item, index > 0));
     for (const item of data.approvals) {
       const row = el("li", "", "acts");
       const [category, label] = labels[item.kind];
+      const order = data.orders.find(order => order.id === item.id);
+      const plan = data.issued_plans.find(plan => plan.chat_id === order?.chat_id);
+      const treatment = plan?.service || data.orders.find(order => order.id === item.plan_id)?.name || "Лечение";
       let description;
       if (item.kind === "stage") {
-        const order = data.orders.find(order => order.id === item.id);
-        const plan = data.issued_plans.find(plan => plan.chat_id === order?.chat_id);
-        const treatment = plan?.service || data.orders.find(order => order.id === item.plan_id)?.name || "Лечение";
         const stage = item.name.replace(/^Остаток за этап «(.+)»$/u, "$1");
         const date = day(item.service_day);
         const time = item.service_time ? ` в ${item.service_time}` : "";
-        description = details(`${plan?.patient || "Пациент"}, ${treatment}: ${stage} ${date}${time}.`,
+        description = details(`${patientName(plan)}, ${treatment}: ${stage} ${date}${time}.`,
           "Подтвердите, что приём состоится");
       } else {
-        const text = [shopName(data, item.shop), category, at(item.due)];
-        description = details(capitalized(item.name), text.filter(Boolean).join(" · "));
+        const text = [treatment, category, at(item.due)];
+        description = details(patientName(plan), text.filter(Boolean).join(" · "));
       }
       row.append(description, amount(item.amount, "seller-amount"),
         button(label, "/approvals/" + item.id + scope, {kind: item.kind}, "Подтверждение сохранено.", rows.length > 0));
@@ -348,11 +349,15 @@ function renderQueue(data) {
     }
     for (const item of handoffs) {
       const row = el("li", "", "acts");
-      const reference = item.order_id ? "Платёж " + short(item.order_id) : "Чат " + short(item.chat_id);
-      row.append(details(item.reason, [item.detail || reference, at(item.created)].join(" · ")),
+      const plan = data.issued_plans.find(plan => plan.chat_id === item.chat_id);
+      const order = data.orders.find(order => order.id === item.order_id);
+      const description = [plan?.service || order?.name, order ? rub(order.amount) : "", at(item.created),
+        item.reason, item.detail].filter(Boolean).join(" · ");
+      row.append(details(patientName(plan), description),
         el("span"), button("Отметить проверенным", "/handoffs/" + item.id + "/review" + scope, {}, "Отмечено проверенным.", rows.length > 0));
       rows.push(row);
     }
+    for (const order of waiting) rows.push(el("li", order.decline_summary));
     if (rows.length) return rows;
     return [el("li", "Сейчас действий нет", "muted")];
   });
@@ -453,7 +458,7 @@ function renderPlans(data) {
       } else if (declined) {
         label = "Банк отказал";
         tone = "bad";
-        nextText = "Ждём повторной оплаты";
+        nextText = next.waiting_for_link ? "Ждём оплату по ссылке" : "Проверка сотрудником";
       } else if (next?.status === "canceled" || next?.status === "stopped") {
         label = next.status === "canceled" ? "Платёж отменён" : "Оплата приостановлена";
         tone = next.status === "canceled" ? "bad" : "wait";
@@ -485,7 +490,7 @@ function renderPlans(data) {
         actions.append(done);
       }
       return [first.created, planRow({
-        patient: info?.patient || "План № " + short(plan.id),
+        patient: patientName(info),
         doctor: info?.doctor ? "врач " + info.doctor : shopName(data, plan.shop),
         service: info?.service || first.name || "План оплаты",
         total: related.reduce((sum, order) => sum + order.amount, 0), stages, label, tone,
@@ -498,7 +503,7 @@ function renderPlans(data) {
       const expired = plan.expires <= data.now;
       const closed = expired || plan.stopped;
       rows.push([plan.created, planRow({
-        patient: plan.patient || "План лечения",
+        patient: patientName(plan),
         doctor: plan.doctor ? "врач " + plan.doctor : shopName(data, plan.shop),
         service: plan.service || "План лечения", total: plan.total ?? 0,
         stages: Array(plan.stages ?? 0).fill(false), label: closed ? "Закрыт" : "Ждём ответа", tone: "wait",
@@ -542,12 +547,19 @@ function renderLog(data) {
     for (const item of data.mcp_log) {
       const row = body.insertRow();
       const last = item.repeats > 1 ? `×${item.repeats}, последний вызов в ${clock.format(item.last_at * 1000)}` : "";
-      const details = item.chain || [item.label, item.why, item.rule,
-        item.mandate_id ? "По полномочию №" + item.mandate_id : "", short(item.order_id || item.chat_id)]
+      const story = item.chain || [item.label, item.why, item.rule,
+        item.mandate_id ? "По полномочию №" + item.mandate_id : ""]
         .filter(Boolean).join(" · ");
-      const reason = [item.source, item.method, details].filter(Boolean).join(" · ");
+      const reason = [item.source, item.method, story].filter(Boolean).join(" · ");
+      const context = el("td", item.payment_summary || reason);
+      if (item.payment_id) {
+        const extra = el("details");
+        extra.append(el("summary", "Подробности"), el("span", "Номер платежа " + item.payment_id, "sub"));
+        if (item.payment_summary && reason) extra.append(el("span", reason, "sub"));
+        context.append(extra);
+      }
       row.append(el("td", clock.format(item.created * 1000), "muted"), el("td", item.tool || "решение", "mono"),
-        el("td", reason), el("td", [results[item.result] || item.result, last].filter(Boolean).join(" · "), "r"));
+        context, el("td", [results[item.result] || item.result, last].filter(Boolean).join(" · "), "r"));
     }
     wrapper.append(table);
     return [note, wrapper];
@@ -634,7 +646,8 @@ function renderSecondary(data) {
       `${shopName(data, item.shop)} · ${rub(item.amount / 100)} · ${refundStates[item.status] || "На проверке"}`,
       item.explanation || "Расчёт возврата"));
     const handoffs = data.handoffs.filter(item => !item.reviewable || item.reviewed_at != null).map(item =>
-      details(item.reason, [item.detail, at(item.created), item.reviewed_at != null ? "Проверено" : ""].filter(Boolean).join(" · ")));
+      details(item.payment_summary || item.reason,
+        [item.detail, at(item.created), item.reviewed_at != null ? "Проверено" : ""].filter(Boolean).join(" · ")));
     return [list([...refunds, ...handoffs])];
   });
   update("objections", data.objections, () => {
@@ -655,13 +668,15 @@ function renderSecondary(data) {
   const available = new Set(data.installments.map(part => part.plan_id));
   const plans = data.plans.filter(plan => available.has(plan.id));
   const chosen = get("demo-controls").querySelector("input:checked")?.value;
-  update("demo-controls", [Math.floor(data.now / 60), plans, data.shops], () => {
+  update("demo-controls", [Math.floor(data.now / 60), plans, data.issued_plans, data.orders], () => {
     const now = el("p", at(data.now), "muted small");
     const options = el("fieldset");
     options.append(el("legend", "План для перемотки"));
     for (const plan of [null, ...plans]) {
       const id = plan?.id || "";
-      const label = plan ? `${shopName(data, plan.shop)} · ${day(plan.slot)} · № ${plan.id.slice(0, 6)}` : "Ближайшая доплата";
+      const issued = data.issued_plans.find(item => item.chat_id === plan?.chat_id);
+      const treatment = issued?.service || data.orders.find(item => item.id === id)?.name || "Лечение";
+      const label = plan ? `${patientName(issued)} · ${treatment} · ${day(plan.slot)}` : "Ближайшая доплата";
       const row = el("label", "", "seller-stage");
       const input = el("input");
       input.type = "radio";

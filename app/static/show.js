@@ -183,9 +183,10 @@ function renderOpening(plan) {
   section.hidden = !plan;
   if (!plan) return;
   const stages = plan.stages.map(stage => stage.name + " " + formatDay(stage.date));
-  $("plan-source").textContent = plan.source || [plan.patient, plan.service + " " + showAmount(plan.total),
+  const patient = plan.patient?.trim() || "Пациент без имени";
+  $("plan-source").textContent = plan.source || [patient, plan.service + " " + showAmount(plan.total),
     ...stages, "врач " + plan.doctor].join(", ");
-  const rows = [["Пациент", plan.patient], ["Врач", plan.doctor], ["Услуга", plan.service],
+  const rows = [["Пациент", patient], ["Врач", plan.doctor], ["Услуга", plan.service],
     ["Сумма", showAmount(plan.total)], ["Этапы", stages.join(", ")]];
   $("plan-fields").replaceChildren(...rows.flatMap(([label, value]) => [el("dt", "", label), el("dd", "", value)]));
 }
@@ -423,14 +424,25 @@ function renderEvents() {
   for (const element of [...target.children]) if (!ids.has(element.dataset.event)) element.remove();
   for (const [index, event] of events.entries()) {
     let item = [...target.children].find(node => node.dataset.event === String(event.id));
+    const summary = event.payment_summary || "";
+    if (item && item.dataset.summary !== summary) {
+      item.remove();
+      item = null;
+    }
     if (!item) {
       item = el("tr", ["error", "canceled"].includes(event.result) ? "is-error" : "");
       item.dataset.event = event.id;
-      const body = el("td", "", eventLabel(event));
+      item.dataset.summary = summary;
+      const body = el("td", "", summary || eventLabel(event));
       const reason = el("span", "event-reason", [event.source, event.method,
         event.chain || event.reason || event.why || event.rule].filter(Boolean).join(" · "));
       reason.title = reason.textContent;
       body.append(reason);
+      if (event.payment_id) {
+        const extra = el("details");
+        extra.append(el("summary", "", "Подробности"), el("span", "sub", "Номер платежа " + event.payment_id));
+        body.append(extra);
+      }
       const result = el("td", "", event.tool ? (event.result || "") : "Решение");
       if (event.tool) result.prepend(el("code", "", event.tool));
       if (event.tokens != null) {
@@ -447,11 +459,14 @@ function renderEvents() {
 function renderOperations() {
   $("operation-list").replaceChildren(...(scene.payments || []).map(payment => {
     const row = el("li");
-    const text = el("span", "", paymentModes[payment.mode] || "Оплата");
-    text.append(el("span", "sub", "№ " + payment.id.slice(0, 8)));
-    const amount = el("span", "amount", showAmount(payment.amount));
-    const ok = payment.status === "succeeded";
-    amount.append(el("span", "sub", ok ? "Оплачено" : "Отказ банка"));
+    const patient = scene.patient?.trim() || `Пациент без имени, ${scene.treatment || "лечение"}`;
+    const text = el("span", "", payment.summary || paymentModes[payment.mode] || "Оплата");
+    const amount = el("span", "amount");
+    if (!payment.summary) {
+      text.append(el("span", "sub", `${patient} · ${formatDay(payment.created)}`));
+      amount.textContent = showAmount(payment.amount);
+      amount.append(el("span", "sub", "Оплачено"));
+    }
     row.append(icon("card"), text, amount);
     return row;
   }));

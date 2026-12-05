@@ -117,6 +117,16 @@ class ShowroomTests(unittest.TestCase):
             self.assertEqual(refused["date"], "2027-03-07")
             self.assertEqual([(row["mode"], row["status"]) for row in refused["payments"]],
                              [("first_save", "succeeded"), ("auto", "canceled")])
+            summary = "Анна Соколова, 100 000 ₽, 7 марта: банк отказал, ждём оплату по ссылке"
+            decline = refused["payments"][-1]
+            self.assertEqual(decline["summary"], summary)
+            self.assertTrue(any(event.get("payment_id") == decline["id"] and event.get("payment_summary") == summary
+                                for event in refused["events"]))
+            office = stand.client.get(f"/api/seller?chat={chat}", auth=AUTH).json()
+            self.assertTrue(any(order.get("waiting_for_link") and order.get("decline_summary") == summary
+                                for order in office["orders"]))
+            self.assertTrue(any(event.get("payment_id") == decline["id"] and event.get("payment_summary") == summary
+                                for event in office["mcp_log"]))
             self.pay(stand, self.view(stand, chat), "4444", False, shop="show-room")
             reconciled = self.action(stand, "verify", chat)
             recovered = self.view(stand, chat)
@@ -125,6 +135,7 @@ class ShowroomTests(unittest.TestCase):
             self.assertTrue(any(row["status"] == "paused" for row in recovered["mandates"]))
             self.assertTrue(all("\n" not in row["reason"] for row in reconciled["events"]))
             self.assertEqual(reconciled["payments"][-1]["mode"], "fallback")
+            self.assertEqual(reconciled["payments"][1]["summary"], "Анна Соколова, 100 000 ₽, 7 марта: банк отказал")
             ordinary = stand.client.get("/api/seller", auth=AUTH).json()
             seller = stand.client.get(f"/api/seller?embed=1&chat={chat}", auth=AUTH).json()
             self.assertEqual(ordinary["money"]["received"], 15_294)

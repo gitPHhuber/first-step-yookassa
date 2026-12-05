@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dialog import Turn
 from http_policy import demo_view, require_admin
+from patient_copy import decline_summary
 from payments import LIVE_NAMES, Gateway
 from service import DAY, HERE, Service, add_months, at_ten, iso, moscow_day, rub
 from treatment import PlanDraft, issue_plan
@@ -384,6 +385,11 @@ class Showroom:
         if not chat:
             return result
         details = dialog.get(chat)
+        issued = details.get("issued_plan") or {}
+        result.update(
+            patient=issued.get("patient"),
+            treatment=issued.get("service") or (details.get("plan") or {}).get("name"),
+        )
         result["plan_total"] = details["plan"]["total"] if details.get("plan") else None
         if follow:
             result["view"] = details
@@ -413,15 +419,24 @@ class Showroom:
                 }
             rows = db.execute(
                 "SELECT CASE WHEN a.mode='invoice' THEN o.payment_id ELSE a.remote_id END id, "
-                "o.amount,a.status,a.mode FROM attempts a JOIN orders o ON o.id=a.order_id "
+                "o.id AS order_id,o.amount,a.created,a.status,a.mode FROM attempts a JOIN orders o ON o.id=a.order_id "
                 "WHERE o.chat_id=? AND o.shop=? AND a.remote_id IS NOT NULL AND "
                 "(a.status='canceled' AND a.mode<>'invoice' OR a.status='succeeded' AND o.verified_at IS NOT NULL) "
                 "ORDER BY a.rowid", (chat, shop_id),
             )
+            declines = {}
             for row in rows:
-                result["payments"].append({
+                payment = {
                     "id": row["id"], "amount": row["amount"], "mode": row["mode"], "status": row["status"],
-                })
+                    "created": iso(row["created"]),
+                }
+                if row["status"] == "canceled":
+                    waiting = (row["mode"] in {"auto", "retry"}
+                               and (details.get("payment_part") or {}).get("id") == row["order_id"])
+                    payment["summary"] = declines[row["id"]] = decline_summary(
+                        result["patient"], result["treatment"], row["amount"], row["created"], waiting,
+                    )
+                result["payments"].append(payment)
             rows = db.execute(
                 "SELECT * FROM mcp_log WHERE id IN (SELECT MIN(id) FROM mcp_log WHERE chat_id=? "
                 "AND result<>'started' GROUP BY order_id,tool,result,arguments) ORDER BY id DESC LIMIT 30", (chat,),
@@ -440,10 +455,12 @@ class Showroom:
                           if row["tool"] == "create_payment" and mandate else why)
                 from agent import journal_story
                 tool = None if row["tool"] in {"decision", "agent_turn"} else row["tool"]
+                payment_id = values.get("id") if tool in {"create_payment", "get_payment"} else None
                 result["events"].append({
                     "id": row["id"], "tool": LIVE_NAMES.get(tool, tool) if self.live else tool, "result": summary,
                     "created": iso(row["created"]), "label": args.get("label", "Проверка"), "why": why,
                     "rule": args.get("rule", ""), "mandate_id": mandate, "reason": " ".join(reason.split()),
+                    "payment_id": payment_id, "payment_summary": declines.get(payment_id) if summary == "canceled" else None,
                     **journal_story(args, values),
                 })
         model = getattr(service, "model", None)
