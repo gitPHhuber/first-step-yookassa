@@ -7,7 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from demo import Demo, router
@@ -117,6 +117,15 @@ def app_factory(*, interval: float = 5) -> FastAPI:
                 if error["loc"][-1:] == ("text",) and error["type"] == "string_too_long":
                     fields["message"] = "Сообщение длиннее 1200 знаков. Сократите его."
         return JSONResponse({"detail": "Проверьте заполненные поля", "fields": fields}, status_code=422)
+
+    @app.get("/", include_in_schema=False)
+    @app.get("/embed", include_in_schema=False)
+    def buyer_page():
+        return FileResponse(HERE / "static" / "index.html", media_type="text/html")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        return Response(status_code=204)
 
     @app.get("/health")
     def health() -> dict[str, bool]:

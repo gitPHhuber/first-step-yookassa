@@ -335,13 +335,17 @@ def router(demo: Demo) -> APIRouter:
         status = operation["status"]
         if status == "pending":
             save = {
-                "optional": '<label><input type="checkbox" name="save" value="1"> Сохранить карту для следующих оплат</label>',
+                "optional": '<label class="check-line"><input type="checkbox" name="save" value="1"> '
+                            'Сохранить карту для следующих оплат</label>',
                 "required": "<p>Тестовая карта сохранится.</p>",
             }.get(operation["save_payment_method"], "")
-            body = ('<form method="post"><fieldset><legend>Тестовая карта</legend>'
-                    '<label><input type="radio" name="card" value="4444" checked> 5555 5555 5555 4444</label><br>'
-                    '<label><input type="radio" name="card" value="4642"> 5555 5555 5555 4642</label>'
-                    f'</fieldset>{save}<p><button type="submit">Оплатить</button></p></form>')
+            body = ('<form method="post"><fieldset><legend class="label">Тестовая карта</legend>'
+                    '<label class="check-line"><input type="radio" name="card" value="4444" checked> '
+                    '5555 5555 5555 4444</label>'
+                    '<label class="check-line"><input type="radio" name="card" value="4642"> '
+                    '5555 5555 5555 4642</label>'
+                    f'</fieldset>{save}<p><button class="btn wide" type="submit">Оплатить</button></p></form>'
+                    '<p role="status" data-checkout-status></p>')
         elif status == "succeeded":
             body = "<p>Деньги получены. Чек появится в чате.</p>"
         else:
@@ -349,10 +353,17 @@ def router(demo: Demo) -> APIRouter:
         amount, _ = parse_amount(operation["amount"])
         title = "Учебная оплата"
         return HTMLResponse(
-            '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-            f'<title>{title} · Первый шаг</title><main data-status="{status}">'
-            f'<p>Первый шаг · Тестовый магазин</p><h1>{title}</h1><p>{rub(amount)}</p>{body}'
-            f'<footer><a href="{html.escape(back)}">Вернуться в чат</a></footer></main></html>'
+            '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{title} · Первый шаг</title>'
+            '<link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/buyer.css">'
+            '<script defer src="/static/checkout.js"></script></head><body>'
+            f'<main class="checkout-app" data-status="{status}">'
+            '<p class="brand"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#plan"/></svg>'
+            'Первый шаг · Тестовый магазин</p>'
+            f'<h1 class="h2">{title}</h1><p class="num">{rub(amount)}</p>{body}'
+            f'<footer><a class="link" data-checkout-return href="{html.escape(back)}">Вернуться в чат</a></footer>'
+            '</main></body></html>'
         )
 
     @routes.post("/demo/checkout/{id_}")

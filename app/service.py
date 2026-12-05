@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def rub(amount: int) -> str:
-    return f"{amount:,}".replace(",", " ") + " ₽"
+    return f"{amount:,.2f}".replace(",", " ").removesuffix(".00").replace(".", ",") + " ₽"
 
 
 def iso(stamp: float) -> str:

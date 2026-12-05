@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Первый шаг · Чат по оплате</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/buyer.css">
+  <script src="/static/buyer.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="bar" id="site-nav" hidden>
+        <a class="brand" href="/">
+          <svg viewBox="0 0 26 14" aria-hidden="true"><circle cx="3" cy="11" r="2"/><path d="M5 11h6c4 0 3-8 8-8"/><circle cx="22" cy="3" r="2.4"/></svg>
+          Первый шаг
+        </a>
+        <nav aria-label="Для магазина">
+          <details class="seller-nav">
+            <summary class="link small">Магазину</summary>
+            <ul>
+              <li id="show-nav" hidden><a href="/show">Режим показа</a></li>
+              <li><a href="/seller">Кабинет продавца</a></li>
+              <li><a href="/connect">Подключить магазин</a></li>
+            </ul>
+          </details>
+        </nav>
+      </div>
+      <div class="shop">
+        <div class="shop-identity">
+          <span class="shop-mark" id="shop-mark" aria-hidden="true">
+            <svg class="ico" viewBox="0 0 24 24"><use href="/static/icons.svg#shop"/></svg>
+          </span>
+          <button class="shop-mark" type="button" id="open-shops" aria-label="Выбрать продавца" hidden>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons.svg#shop"/></svg>
+          </button>
+          <div class="shop-name">
+            <h1 class="h2" id="shop-name">Чат по оплате</h1>
+            <p class="muted small" id="shop-status" role="status">Открываем чат</p>
+          </div>
+        </div>
+        <button class="btn ghost s" id="open-plan" type="button" disabled>
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons.svg#plan"/></svg>
+          План
+        </button>
+      </div>
+    </header>
+
+    <main class="chat" id="chat" aria-label="История чата" tabindex="0">
+      <ol class="chat-history" id="messages" aria-label="Сообщения" aria-live="polite" aria-relevant="additions text"></ol>
+      <p class="err" role="alert" id="boot-error" hidden></p>
+      <button class="btn ghost" type="button" id="retry-chat" hidden>Открыть чат ещё раз</button>
+    </main>
+
+    <footer>
+      <div class="quick chips" id="quick" role="group" aria-label="Быстрые ответы"></div>
+      <p class="composer-note muted small" id="chat-closed" hidden>Разговор завершён</p>
+      <p class="composer-note err" id="message-error" role="alert" hidden></p>
+      <form class="composer" id="composer" hidden>
+        <input class="field" id="message" aria-label="Сообщение помощнику" aria-describedby="message-error"
+               placeholder="Напишите сообщение" autocomplete="off">
+        <button class="send" id="send" type="submit" aria-label="Отправить сообщение" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons.svg#arrow"/></svg>
+        </button>
+      </form>
+    </footer>
+  </div>
+
+  <dialog class="sheet" id="plan" aria-labelledby="plan-title">
+    <div class="sheet-head">
+      <h2 class="h2" id="plan-title">План оплаты</h2>
+      <button class="x" type="button" aria-label="Закрыть план" id="close-plan" autofocus>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons.svg#close"/></svg>
+      </button>
+    </div>
+    <div id="shop-options" hidden></div>
+    <div id="plan-content">
+      <p class="err" id="plan-error" role="alert" hidden></p>
+      <div id="plan-total"></div>
+      <section class="sect" id="selection" aria-labelledby="selection-title" hidden>
+        <h3 class="h3" id="selection-title">Что и когда оплачиваете</h3>
+        <div id="service-options"></div>
+        <div id="date-options"></div>
+      </section>
+      <form class="sect" id="confirmation" hidden>
+        <h3 class="h3" id="confirmation-title" tabindex="-1">Как оплатить</h3>
+        <div class="chips" id="payment-options" role="group" aria-label="Способ оплаты"></div>
+        <label class="label" for="email">Почта для чека</label>
+        <input class="field" id="email" name="email" type="email" maxlength="254" required
+               autocomplete="email" placeholder="name@example.ru" aria-describedby="email-error">
+        <p class="err" id="email-error" role="alert" hidden></p>
+        <p id="consent-text"></p>
+        <label class="check-line"><input id="consent" type="checkbox" required>
+          Подтверждаю сумму, дату и способ оплаты
+        </label>
+      </form>
+      <section class="sect" id="mandates" aria-labelledby="mandates-title" hidden>
+        <h3 class="h3" id="mandates-title" tabindex="-1">Разрешения на списание</h3>
+        <p id="mandate-note" class="notice small" role="status" hidden></p>
+        <div id="mandate-documents"></div>
+        <div class="chips" id="mandate-actions"></div>
+      </section>
+      <section class="sect" id="plan-controls" aria-labelledby="controls-title">
+        <h3 class="h3" id="controls-title">Управление планом</h3>
+        <div class="chips" id="plan-actions"></div>
+        <details class="fold" id="decision-details">
+          <summary>Что сделал помощник</summary>
+          <div id="decisions"></div>
+        </details>
+      </section>
+      <div class="sheet-foot" id="plan-footer" hidden>
+        <button class="btn wide" id="confirm" form="confirmation" type="submit" data-command>Получить ссылку</button>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>

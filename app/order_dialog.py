@@ -186,7 +186,8 @@ class OrderDialog:
             view.update(plan=offer, slot=root["slot"], offer_id=None, consent=None, suggest_dates=False, schedule=[
                 {"id": p["id"], "name": p["name"], "amount": p["amount"], "due": moscow_day(p["due"]).isoformat(),
                  "due_at": iso(p["due"]), "status": p["status"], "moved": bool(p["moved"]),
-                 "approved": bool(p["stage_confirmed"])} for p in parts
+                 "approved": bool(p["stage_confirmed"]), "stage_index": p["stage_index"],
+                 "service_day": p["slot"]} for p in parts
             ])
         view["receipts"] = [{k: row[k] for k in ("id", "status", "number", "refund_id")} for row in receipts]
         actual_payment_receipts = {row["order_id"] for row in receipts if not row["refund_id"]}
