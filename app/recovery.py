@@ -1,10 +1,11 @@
 import json
 import math
+import re
 from datetime import date, datetime
 
-from mandates import DAY_SECONDS, AutoWorker, details_match
+from mandates import DAY_SECONDS, LIVE_CARD, AutoWorker, details_match
 from payments import money
-from sales import date_label, receipt
+from sales import date_label, dump, receipt
 from service import MOSCOW, moscow_day
 
 
@@ -128,13 +129,54 @@ class RecoveryWorker(AutoWorker):
             self._clear_auto_approvals(db, root_id)
 
     def restore_declines(self):
-        with self.store.lock, self.store.db(write=True) as db:
-            rejected = db.execute(
-                "SELECT DISTINCT i.plan_id,m.method_id FROM attempts a JOIN mandates m ON m.id=a.mandate_id "
-                "JOIN installments i ON i.id=a.order_id WHERE a.mode IN ('auto','retry') AND a.status='canceled'"
+        with self.store.lock:
+            with self.store.db(write=True) as db:
+                cleaned = self._remove_legacy_real_masks(db)
+                rejected = db.execute(
+                    "SELECT DISTINCT i.plan_id,m.method_id FROM attempts a JOIN mandates m ON m.id=a.mandate_id "
+                    "JOIN installments i ON i.id=a.order_id WHERE a.mode IN ('auto','retry') AND a.status='canceled'"
+                ).fetchall()
+                for row in rejected:
+                    self._pause_card(db, row["plan_id"], row["method_id"])
+            if cleaned:
+                with self.store.db() as db:
+                    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def _remove_legacy_real_masks(self, db):
+        numeric = "[0-9][0-9][0-9][0-9]"
+        records = db.execute(
+            "SELECT p.id,o.chat_id,p.card_last4 FROM plans p JOIN orders o ON o.id=p.id "
+            "WHERE NOT EXISTS (SELECT 1 FROM demo_operations d WHERE d.id=o.payment_id AND d.kind='payment') "
+            "AND (p.card_last4 GLOB ? OR EXISTS (SELECT 1 FROM mandates m "
+            "JOIN installments i ON i.id=m.part_id WHERE i.plan_id=p.id AND m.card_last4 GLOB ?))",
+            (numeric, numeric),
+        ).fetchall()
+        if records:
+            db.execute("PRAGMA secure_delete=ON")
+        for plan in records:
+            mandates = db.execute(
+                "SELECT m.* FROM mandates m JOIN installments i ON i.id=m.part_id "
+                "WHERE i.plan_id=? AND m.card_last4 GLOB ?", (plan["id"], numeric),
             ).fetchall()
-            for row in rejected:
-                self._pause_card(db, row["plan_id"], row["method_id"])
+            digits = {mandate["card_last4"] for mandate in mandates}
+            if plan["card_last4"] and re.fullmatch(r"[0-9]{4}", plan["card_last4"]):
+                digits.add(plan["card_last4"])
+                db.execute("UPDATE plans SET method_id=NULL,card_last4=NULL,automatic=0 WHERE id=?", (plan["id"],))
+                self._clear_auto_approvals(db, plan["id"])
+            known = re.compile(r"с карты [*•](" + "|".join(sorted(digits)) + r")(?![0-9])", re.IGNORECASE)
+            for mandate in mandates:
+                text = known.sub("с сохранённой карты", mandate["consent_text"]) if mandate["consent_text"] else None
+                db.execute(
+                    "UPDATE mandates SET card_last4=?,consent_text=?,"
+                    "status=CASE WHEN status IN ('pending','active') THEN 'revoked' ELSE status END WHERE id=?",
+                    (LIVE_CARD, text, mandate["id"]),
+                )
+            row = db.execute("SELECT state FROM chats WHERE id=?", (plan["chat_id"],)).fetchone()
+            state = json.loads(row["state"])
+            for item in state.get("history", []):
+                item["text"] = known.sub("с сохранённой карты", item["text"])
+            db.execute("UPDATE chats SET state=? WHERE id=?", (dump(state), plan["chat_id"]))
+        return bool(records)
 
     def _apply(self, order, plan, attempt, operation):
         result = super()._apply(order, plan, attempt, operation)

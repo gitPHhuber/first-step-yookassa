@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Подключить магазин · Первый шаг</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/connect.css">
+  <script src="/static/qrcodegen.js" defer></script>
+  <script src="/static/connect.js" defer></script>
+</head>
+<body>
+  <div class="page connect-page">
+    <header class="top">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 26 14" aria-hidden="true"><circle cx="3" cy="11" r="2" fill="currentColor" stroke="none"/><path d="M5 11h6c4 0 3-8 8-8"/><circle cx="22" cy="3" r="2.4"/></svg>
+        Первый шаг
+      </a>
+      <a class="link small" href="/seller">Кабинет продавца</a>
+    </header>
+
+    <header class="hero connect-hero">
+      <div>
+        <h1 class="h1">Подключить магазин</h1>
+        <p class="muted">Добавьте прайс. Мы подготовим правила оплаты и ссылку для покупателей.</p>
+      </div>
+    </header>
+
+    <ol class="steps" id="connect-steps" aria-label="Шаги подключения">
+      <li class="now" aria-current="step">Токен</li>
+      <li>Прайс</li>
+      <li>Проверка правил</li>
+    </ol>
+
+    <main>
+      <div id="connect-layout" class="split">
+        <div>
+          <form id="connect-form" novalidate>
+            <div class="connect-group">
+              <h2 class="h3">Токен магазина</h2>
+              <label class="label" for="connect-token">MCP-токен магазина</label>
+              <input id="connect-token" class="field" name="token" type="password" maxlength="4096" autocomplete="off" spellcheck="false"
+                     placeholder="Вставьте MCP-токен" aria-describedby="token-help connect-token-error">
+              <p class="muted small" id="token-help">Возьмите токен тестового магазина ЮKassa для хакатона.</p>
+              <p class="err" id="connect-token-error" hidden></p>
+            </div>
+            <div class="connect-group">
+              <h2 class="h3">Прайс и условия</h2>
+              <label class="label" for="connect-terms">Услуги и условия оплаты</label>
+              <textarea id="connect-terms" class="field" name="terms" minlength="20" maxlength="8000" required
+                        placeholder="Услуги, цены, авансы, свободные даты и сроки оплаты"
+                        aria-describedby="terms-help connect-terms-error"></textarea>
+              <p class="muted small" id="terms-help">Для отмены укажите виды расходов и лимиты. Например, заказанные материалы до 2 000 ₽.</p>
+              <p class="err" id="connect-terms-error" hidden></p>
+            </div>
+            <div class="connect-group">
+              <h2 class="h3">Данные для чека</h2>
+              <div class="connect-pair">
+                <div>
+                  <label class="label" for="connect-tax">Налогообложение</label>
+                  <select id="connect-tax" name="tax_system_code" class="field" aria-describedby="connect-tax_system_code-error">
+                    <option value="">Выберите систему</option>
+                    <option value="1">Общая</option>
+                    <option value="2">УСН, доходы</option>
+                    <option value="3">УСН, доходы минус расходы</option>
+                    <option value="4">ЕНВД (исторический код)</option>
+                    <option value="5">Сельскохозяйственный налог</option>
+                    <option value="6">Патент</option>
+                  </select>
+                  <p class="err" id="connect-tax_system_code-error" hidden></p>
+                </div>
+                <div>
+                  <label class="label" for="connect-vat">Ставка НДС</label>
+                  <select id="connect-vat" name="vat_code" class="field" aria-describedby="connect-vat_code-error">
+                    <option value="">Выберите ставку</option>
+                    <option value="1">Без НДС</option>
+                    <option value="2">0%</option>
+                    <option value="7">5%</option>
+                    <option value="8">7%</option>
+                    <option value="3">10%</option>
+                    <option value="4">20%</option>
+                    <option value="11">22%</option>
+                    <option value="9">5/105</option>
+                    <option value="10">7/107</option>
+                    <option value="5">10/110</option>
+                    <option value="6">20/120</option>
+                    <option value="12">22/122</option>
+                  </select>
+                  <p class="err" id="connect-vat_code-error" hidden></p>
+                </div>
+              </div>
+              <a class="link small" href="https://yookassa.ru/developers/payment-acceptance/receipts/54fz/other-services/parameters-values">Подсказка ЮKassa по чекам</a>
+            </div>
+            <details class="fold connect-group">
+              <summary>Подтверждения и уведомления</summary>
+              <div class="connect-options">
+                <label><input type="checkbox" name="require_link_approval"> Подтверждать каждую ссылку</label>
+                <label><input type="checkbox" name="require_auto_approval"> Подтверждать каждое списание</label>
+                <p class="muted small">Возврат всегда подтверждает менеджер.</p>
+                <label class="label" for="connect-threshold">Доплата, для которой спрашивать покупателя, ₽</label>
+                <input id="connect-threshold" class="field" name="large_payment_rub" type="number" step="1" min="1" max="1000000000"
+                       value="100000" aria-describedby="connect-large_payment_rub-error">
+                <p class="err" id="connect-large_payment_rub-error" hidden></p>
+                <label class="label" for="connect-telegram">Номер чата в Telegram (если подключён бот)</label>
+                <input id="connect-telegram" class="field" name="telegram_chat_id" pattern="-?[0-9]+" maxlength="24" autocomplete="off"
+                       aria-describedby="connect-telegram_chat_id-error">
+                <p class="err" id="connect-telegram_chat_id-error" hidden></p>
+              </div>
+            </details>
+            <button type="submit" class="btn" id="prepare-rules">Подготовить правила</button>
+          </form>
+
+          <p class="err" id="connect-error" role="alert" hidden></p>
+          <div id="draft-review" hidden>
+            <div class="connect-overview">
+              <div>
+                <span class="state ok">Токен проверен</span>
+                <span class="state ok">Прайс подготовлен</span>
+                <p class="muted" id="draft-identity"></p>
+              </div>
+              <button class="link" id="edit-draft" type="button">Изменить данные</button>
+            </div>
+            <h2 class="h2" id="draft-heading" tabindex="-1">Проверка правил</h2>
+            <div id="connect-rules"></div>
+            <button class="btn" id="confirm-rules" type="button">Подтвердить правила</button>
+          </div>
+
+          <ul class="connect-warnings" id="connect-warnings" aria-label="Предупреждения" hidden></ul>
+          <details class="fold connect-tools" id="connect-tools" hidden>
+            <summary>Возможности тестового магазина</summary>
+            <ul class="rows plain bare"></ul>
+          </details>
+
+          <section id="connect-ready" hidden>
+            <h2 class="h2" id="ready-heading" tabindex="-1">Магазин подключён</h2>
+            <div class="connect-share">
+              <div>
+                <h3 class="h3">Ссылка на чат</h3>
+                <a class="link" id="ready-chat" href="/"></a>
+                <p class="muted">Отправьте покупателю ссылку или предложите навести камеру на QR-код.</p>
+                <p class="err" id="qr-error" hidden>QR-код не удалось подготовить. Ссылка на чат готова.</p>
+              </div>
+              <div id="ready-qr"></div>
+            </div>
+            <div class="sect">
+              <label class="h3" for="ready-iframe">Код для вставки на сайт</label>
+              <div class="connect-copy">
+                <input id="ready-iframe" class="field" readonly>
+                <button type="button" class="btn ghost" id="copy-iframe">Скопировать</button>
+              </div>
+              <p class="small muted" id="copy-status" role="status"></p>
+            </div>
+            <details class="fold">
+              <summary>Код доступа к кабинету</summary>
+              <label class="label" for="ready-owner">Сохраните код для следующего входа.</label>
+              <input id="ready-owner" class="field" readonly>
+            </details>
+            <a class="link" id="ready-seller" href="/seller">Открыть кабинет</a>
+          </section>
+
+        </div>
+        <div>
+          <section aria-labelledby="connect-empty-title" id="connect-empty">
+            <h2 class="h2" id="connect-empty-title">Проверка правил</h2>
+            <h3 class="h3">Здесь появится черновик</h3>
+            <p class="muted">По вашему прайсу соберём список услуг, суммы оплат, даты и условия возврата.</p>
+          </section>
+          <aside class="phone" id="connect-preview" aria-label="Образец чата покупателя">
+            <div class="screen connect-preview">
+              <p class="small muted">Первый шаг</p>
+              <h3 class="h2" id="preview-name">Оплата по этапам</h3>
+              <p class="msg me">С какой суммы можно начать?</p>
+              <div class="msg rich">
+                <p id="preview-summary">Покажем аванс и срок доплаты.</p>
+                <ol class="pline" id="preview-plan" hidden></ol>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+
+      <details class="fold connect-explainer">
+        <summary>Как проходят платежи</summary>
+        <p class="muted">В версии для хакатона автоплатежи, чеки и возвраты работают через MCP. В рабочем магазине эти операции идут через API ЮKassa. Подключение оформляет менеджер ЮKassa.</p>
+      </details>
+    </main>
+  </div>
+</body>
+</html>

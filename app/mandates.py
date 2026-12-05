@@ -13,6 +13,7 @@ REVIEW = "Ответьте «да», и я покажу разрешение н�
 RECONFIRM = "Нажмите кнопку с суммой и датой, чтобы подтвердить списание. Если напишете «да», я покажу разрешение."
 MOVE_NOTICE = "Дату можно перенести один раз кнопкой «Перенести списание»."
 DAY_SECONDS = 60 * 60 * 24
+LIVE_CARD = "saved"
 
 
 def deadline(shop, part):
@@ -26,6 +27,10 @@ def when_text(stamp, minutes):
     return f"{date_label(day.date())} {day.year} г."
 
 
+def card_reference(key, mask):
+    return "с сохранённой карты" if key == LIVE_CARD else f"с карты {mask}{key}"
+
+
 def document(mandate, shop):
     if mandate["consent_text"]:
         return mandate["consent_text"]
@@ -33,8 +38,8 @@ def document(mandate, shop):
     name = service_name(mandate["name"])
     amount = rub(mandate["amount"])
     return (
-        f"Разрешаю списать {amount} {when_text(mandate['due'], shop.demo_minutes)} с карты "
-        f"*{mandate['card_last4']} за «{name}», дата услуги {date_label(service)} {service.year} г. "
+        f"Разрешаю списать {amount} {when_text(mandate['due'], shop.demo_minutes)} "
+        f"{card_reference(mandate['card_last4'], '*')} за «{name}», дата услуги {date_label(service)} {service.year} г. "
         "Больше ничего. Списание только перед этапом, который ещё не оказан. "
         "При перевыпуске карты банк может провести его с новой карты. "
         "Отказаться можно в любой момент словом «стоп» в чате. "
@@ -52,8 +57,8 @@ def reconfirm_label(mandate):
 
 
 def summary(mandate):
-    return (f"{rub(mandate['amount'])} за «{service_name(mandate['name'])}» с карты •"
-            f"{mandate['card_last4']} {date_label(moscow_day(mandate['due']))}")
+    return (f"{rub(mandate['amount'])} за «{service_name(mandate['name'])}» "
+            f"{card_reference(mandate['card_last4'], '•')} {date_label(moscow_day(mandate['due']))}")
 
 
 def details_match(mandate, part, order, plan):
@@ -96,7 +101,8 @@ class AutoWorker(Worker):
         return [{
             "id": row["id"], "text": document(row, shop), "status": row["status"],
             "part": row["part_id"], "name": row["name"], "amount": row["amount"],
-            "card_last4": row["card_last4"], "due": iso(row["due"]), "service_day": row["service_day"],
+            "card_last4": row["card_last4"] if self.service.demo and row["card_last4"] != LIVE_CARD else None,
+            "due": iso(row["due"]), "service_day": row["service_day"],
             "retry_due": iso(row["retry_due"]) if row["retry_due"] else None,
             "requires_reply": row["amount"] >= shop.large_payment_rub and row["reconfirmed"] is None,
             "reminded": row["status"] == "active" and bool(row["reminded"]) and row["due"] > now,
@@ -197,16 +203,20 @@ class AutoWorker(Worker):
             )
 
     def _apply(self, order, plan, attempt, operation):
-        if (plan and plan["status"] == "active" and plan["automatic"] and not plan["auto_disabled"]
-                and attempt and attempt["mode"] == "first_save"
-                and operation.status == "succeeded" and operation.method_id and not operation.card_last4):
-            data = self.service.gateway(order["shop"]).rest_details(operation.id, "succeeded")
-            method = data.get("payment_method") if isinstance(data, dict) else None
-            if isinstance(method, dict) and method.get("saved") is True and method.get("id") == operation.method_id:
-                card = method.get("card")
-                last4 = card.get("last4") if isinstance(card, dict) else None
-                if isinstance(last4, str) and re.fullmatch(r"[0-9]{4}", last4):
-                    operation = replace(operation, card_last4=last4)
+        if not self.service.demo and attempt and attempt["mode"] in {"first_save", "fallback"}:
+            card_key = None
+            if (plan and plan["status"] == "active" and plan["first_mode"] == "first_save"
+                    and (plan["automatic"] or attempt["mode"] == "fallback") and not plan["auto_disabled"]
+                    and operation.status == "succeeded" and operation.method_id):
+                # Attest the provider's method, retaining one conservative limit key for all real cards.
+                data = self.service.gateway(order["shop"]).rest_details(operation.id, "succeeded")
+                method = data.get("payment_method") if isinstance(data, dict) else None
+                if isinstance(method, dict) and method.get("saved") is True and method.get("id") == operation.method_id:
+                    card = method.get("card")
+                    digits = card.get("last4") if isinstance(card, dict) else None
+                    if isinstance(digits, str) and re.fullmatch(r"[0-9]{4}", digits):
+                        card_key = LIVE_CARD
+            operation = replace(operation, card_last4=card_key)
         if attempt and attempt["mode"] in {"auto", "retry"} and operation.url:
             operation = replace(operation, url=None)
         return super()._apply(order, plan, attempt, operation)
@@ -232,9 +242,9 @@ class AutoWorker(Worker):
             rows = db.execute(
                 "SELECT a.created,o.amount FROM attempts a JOIN mandates m ON m.id=a.mandate_id "
                 "JOIN orders o ON o.id=a.order_id WHERE m.card_last4=? AND a.mode IN ('auto','retry') "
-                "AND a.status!='canceled' AND ((?='show-room' AND o.shop='show-room' AND o.chat_id=?) "
+                "AND a.status!='canceled' AND (?=0 OR (?='show-room' AND o.shop='show-room' AND o.chat_id=?) "
                 "OR (?!='show-room' AND o.shop!='show-room'))",
-                (mandate["card_last4"], order["shop"], order["chat_id"], order["shop"]),
+                (mandate["card_last4"], int(self.service.demo), order["shop"], order["chat_id"], order["shop"]),
             ).fetchall()
         in_day = in_month = order["amount"]
         for row in rows:
@@ -249,6 +259,7 @@ class AutoWorker(Worker):
         if (not mandate or mandate["status"] != "active" or not plan["automatic"] or plan["auto_disabled"]
                 or plan["status"] != "active" or not self._booked(plan["id"]) or self._blocked(order["chat_id"])
                 or not self.terms_match(plan, shop) or order["status"] != "scheduled"
+                or not self.service.demo and mandate["card_last4"] != LIVE_CARD
                 or order["verified_at"] is not None or not details_match(mandate, part, order, plan)):
             return False
         due = part["due"]

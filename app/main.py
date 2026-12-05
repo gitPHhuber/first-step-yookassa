@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from connect import connect_router
 from demo import Demo, router
 from demo_admin import demo_admin_router
 from dialog import Dialog, chat_router
@@ -81,6 +82,7 @@ def app_factory(*, interval: float = 5) -> FastAPI:
 
     app.state.public_base_url = origin
     app.include_router(seller_router(service, worker, worker, app.state.model, password))
+    app.include_router(connect_router(service, app.state.model, password, public_origin))
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
     @app.middleware("http")
