@@ -271,14 +271,17 @@ function renderPlan() {
     return extra?.declined && !extra.verified_at;
   });
   const recovered = scene.payments?.some(payment => payment.mode === "fallback" && payment.status === "succeeded");
+  const returned = Object.values(scene.parts || {}).reduce((sum, part) => sum + (part.returned || 0), 0);
   $("stage").classList.toggle("is-declined", Boolean(failed));
-  $("headline").textContent = failed ? "Банк отказал в списании" : recovered ? "Доплата пришла с другой карты"
+  $("headline").textContent = view?.plan_status === "cancel_requested" ? "Продавец проверяет возврат"
+    : view?.plan_status === "canceled" ? (returned ? "Возврат проведён" : "План отменён")
+    : failed ? "Банк отказал в списании" : recovered ? "Доплата пришла с другой карты"
     : view?.received ? "Аванс оплачен" : ready ? "Оплата по этапам" : "Покупатель взял паузу";
   $("received").textContent = numbers.format(view?.received || 0);
   $("plan-empty").hidden = ready;
   $("plan-details").hidden = !ready;
   $("plan-status").textContent = ready
-    ? "Получено из " + showAmount(view.plan.total) + " · " + stageStatus()
+    ? "Получено из " + showAmount(view.plan.total) + " · " + (returned ? "Возвращено " + showAmount(returned) : stageStatus())
     : "Помощник предложит сумму первого платежа и даты остальных частей";
   if (ready) {
     const data = scene.parts || {};
@@ -323,7 +326,7 @@ function eventLabel(event) {
 
 function renderEvents() {
   const events = (scene.events || []).filter(event =>
-    !(event.tool === "get_refunds_list" && /: 0$/.test(event.result)));
+    !(["get_refunds_list", "get_refunds"].includes(event.tool) && /: 0$/.test(event.result)));
   const headlineEvent = events[0];
   $("latest-action").textContent = headlineEvent ? eventLabel(headlineEvent) : "Ожидает расчёта";
   const recent = [...new Set(events.filter(event => event.tool).slice(0, 3).map(event => event.tool))].slice(0, 2);

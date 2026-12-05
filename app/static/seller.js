@@ -175,16 +175,18 @@ function refundTask(data, item) {
   const send = el("button", "", "btn s");
   send.type = "submit";
   const cents = () => Object.fromEntries(fields.map(([name, input]) => [name, Math.round(input.valueAsNumber * 100) || 0]));
+  const refundCents = expenses => Math.max(0, paid - used - Object.values(expenses).reduce((a, b) => a + b, 0));
   const recompute = () => {
-    const total = Math.max(0, paid - used - Object.values(cents()).reduce((a, b) => a + b, 0));
+    const total = refundCents(cents());
     sum.textContent = "К возврату " + rub(total / 100);
     send.textContent = total ? "Подтвердить возврат" : "Подтвердить расчёт";
   };
   form.addEventListener("input", recompute);
   form.addEventListener("submit", event => {
     event.preventDefault();
+    const expenses = cents();
     act(send, "/refunds/" + item.id + "/approve" + scope, {
-      cents: item.amount, expenses: fields.length ? cents() : null
+      cents: refundCents(expenses), expenses: fields.length ? expenses : null
     }, ({status}) => ({
       succeeded: "Возврат проведён.", no_refund: "Расходы подтверждены. К возврату 0 ₽."
     }[status] || "Расчёт подтверждён."));
