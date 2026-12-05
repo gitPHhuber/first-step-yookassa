@@ -154,6 +154,7 @@ table.t { width: 100%; border-collapse: collapse; }
 .h2 { font-size: 22px; }
 .num, .num.xl, .money, .pl-sum, .num .cur, .cur { font-weight: 700; letter-spacing: normal; }
 .num .cur, .cur { opacity: 1; }
+.mono { font-family: var(--text); font-size: 14px; }
 .field { border-radius: var(--r); }
 .field:focus { box-shadow: none; }
 .btn:hover { background: var(--soft); border-color: var(--green); color: var(--ink); }
