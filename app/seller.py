@@ -298,7 +298,18 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
     @routes.get("/api/seller")
     def seller(request: Request):
         scope = authorize(request, password, service)
+        if scope.chat:
+            with store.lock:
+                scene = scene_worker(scope)
+                return seller_view(scene.service, scene, model, scope)
         return seller_view(service, worker, model, scope)
+
+    def scene_worker(scope):
+        if not scope.chat:
+            return worker
+        if scope.chat != service.showroom.chat_id:
+            raise HTTPException(404, "Показ не найден")
+        return service.showroom.worker
 
     @routes.post("/api/seller/handoffs/{id_}/review")
     def review(id_: int, request: Request):
@@ -310,7 +321,7 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             ).fetchone()
             if not row or not scope.permits(row["shop"], row["chat_id"]) or row["reason"] not in REVIEWABLE:
                 raise HTTPException(404, "Спорная операция не найдена")
-            now = service.now_for(SHOW) if scope.chat and hasattr(service, "now_for") else service.now()
+            now = scene_worker(scope).service.now()
             db.execute("UPDATE handoffs SET reviewed_at=COALESCE(reviewed_at,?) WHERE id=?", (now, id_))
         return {"ok": True}
 
@@ -334,13 +345,14 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
                 ).fetchone()
             if row is None or not scope.permits(row["shop"], row["chat_id"]):
                 raise HTTPException(404, "Возврат не найден")
-            return {"status": service.refunds.approve(id_, data.cents, data.expenses, shop=row["shop"])}
+            return {"status": scene_worker(scope).service.refunds.approve(id_, data.cents, data.expenses, shop=row["shop"])}
 
     @routes.post("/api/seller/approvals/{id_}")
     def approve(id_: str, data: ApprovalInput, request: Request):
         scope = authorize(request, password, service)
         kind = data.kind
         with store.lock:
+            active = scene_worker(scope)
             with store.db(write=True) as db:
                 row = order_in_scope(db, id_, scope)
                 if kind in {"stage", "auto"} and not row["plan_id"]:
@@ -351,14 +363,14 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
                     if row["plan_status"] != "active" or row["verified_at"] is not None:
                         raise HTTPException(404, "Подтверждение не найдено")
                     db.execute("INSERT OR IGNORE INTO payment_approvals(order_id,kind) VALUES(?,?)", (id_, kind))
-            if kind == "stage" and not worker.confirm_stage(id_):
+            if kind == "stage" and not active.confirm_stage(id_):
                 raise HTTPException(404, "Подтверждение не найдено")
             if kind == "fulfilled":
-                service.refunds.fulfill(id_)
+                active.service.refunds.fulfill(id_)
             elif kind == "link" and not row["plan_id"]:
-                sales.request_payment(id_)
+                (active if scope.chat else sales).request_payment(id_)
             else:
-                worker.tick(chat_id=row["chat_id"])
+                active.tick(chat_id=row["chat_id"])
         return {"ok": True}
 
     @routes.post("/api/seller/installments/{id_}/amend")
@@ -369,7 +381,7 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
                 row = order_in_scope(db, id_, scope)
                 if not row["plan_id"]:
                     raise HTTPException(404, "Часть плана не найдена")
-            edit = getattr(worker, "amend", None)
+            edit = getattr(scene_worker(scope), "amend", None)
             if edit is None or not edit(id_, data.amount, data.due, data.service_day):
                 raise HTTPException(409, "Сейчас нельзя изменить эту часть. Проверьте сумму, даты и состояние оплаты.")
         return {"ok": True}

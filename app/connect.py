@@ -113,6 +113,9 @@ def connect_router(service, model, password, public_origin):
     router = APIRouter()
 
     def is_token_used(db, token, exclude=None):
+        from showroom import SHOW_TOKEN
+        if service.demo and token == SHOW_TOKEN:
+            return True
         if any(id_ != exclude and value == token for id_, value in service.tokens.items()):
             return True
         return db.execute(

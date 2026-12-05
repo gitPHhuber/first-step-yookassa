@@ -5,7 +5,7 @@ from datetime import date
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from model import ModelLimit
@@ -491,13 +491,26 @@ class Dialog:
                 db.execute("INSERT OR IGNORE INTO objections VALUES(?,?)", (chat_id, reason))
 
 
-def chat_router(dialog):
+def chat_router(dialog, showroom=None, password=''):
     routes = APIRouter(prefix="/api")
     service = dialog.service
 
+    def dialog_for(request, chat_id):
+        if showroom and showroom.is_scene_chat(chat_id):
+            showroom.require_current(request, password, chat_id)
+            return showroom.dialog
+        return dialog
+
     @routes.get("/shops")
-    def shops(shop: str | None = None):
-        return {"demo": service.demo, "show": False, "shops": [
+    def shops(request: Request, shop: str | None = None):
+        if shop == "show-room":
+            if not showroom or not showroom.enabled:
+                raise HTTPException(404, "Показ не найден")
+            from http_policy import require_admin
+            require_admin(request, password)
+            selected = showroom.scene_service.shops[shop]
+            return {"demo": True, "show": True, "shops": [showroom.dialog.shop_view(selected)]}
+        return {"demo": service.demo, "show": bool(showroom and showroom.enabled), "shops": [
             dialog.shop_view(item) for item in service.shops.values() if item.id != "show-room"
         ]}
 
@@ -506,11 +519,13 @@ def chat_router(dialog):
         return dialog.new(data.shop)
 
     @routes.get("/chats/{id_}")
-    def get(id_: str):
-        return dialog.get(id_)
+    def get(id_: str, request: Request):
+        with service.store.lock:
+            return dialog_for(request, id_).get(id_)
 
     @routes.post("/chats/{id_}/messages")
-    def send(id_: str, data: Turn):
-        return dialog.turn(id_, data)
+    def send(id_: str, data: Turn, request: Request):
+        with service.store.lock:
+            return dialog_for(request, id_).turn(id_, data)
 
     return routes

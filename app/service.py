@@ -182,6 +182,11 @@ class Service:
         self.shops = load_shops(HERE / "shops")
         self.elapsed_since = time.monotonic() - time.time()
 
+    @property
+    def show_chat(self):
+        showroom = getattr(self, "showroom", None)
+        return showroom.chat_id if showroom else None
+
     def now(self) -> float:
         current = time.monotonic() - self.elapsed_since
         if self.demo:

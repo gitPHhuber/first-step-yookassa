@@ -27,7 +27,7 @@
 .seller-stage {display:block;margin-top:8px}
 @media (max-width:560px) {
   .seller .top {height:56px}
-  .seller .fig .num {font-size:36px}
+  .seller:not(.seller-embed) .fig .num {font-size:36px}
   .seller .rows>li.acts {gap:10px;grid-template-columns:minmax(0,1fr) auto}
   .seller .rows>li.acts .btn {grid-column:1/-1;justify-self:start}
   .seller .plans>li .sum {grid-column:2;grid-row:1}

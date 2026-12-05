@@ -2,6 +2,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -54,6 +55,7 @@ class SellerTests(unittest.TestCase):
         self.service.initialize()
         self.service.refunds = Refunds(self.service, RecoveryWorker(self.service))
         self.worker = RecordedWorkflow(self.store)
+        self.worker.service = self.service
         self.model = Model(self.store, ModelSettings())
         self.app = FastAPI()
         self.app.state.public_base_url = ""
@@ -62,7 +64,7 @@ class SellerTests(unittest.TestCase):
         self.addCleanup(self.client.close)
         now = self.service.now()
         real_now = self.model.clock()
-        self.service.show_chat = "scene-chat"
+        self.service.showroom = SimpleNamespace(chat_id="scene-chat", worker=self.worker)
 
         with self.store.db(write=True) as db:
             for shop, key in [("quiet", QUIET_KEY), ("warm", WARM_KEY)]:

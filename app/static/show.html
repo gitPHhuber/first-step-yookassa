@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Режим показа · Первый шаг</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/show.css">
+  <script defer src="/static/show.js"></script>
+</head>
+<body class="show">
+  <div id="loading" class="show-loading" role="status">
+    <h1 class="h1">Готовим сцену</h1>
+    <p>Загружаем учебный магазин</p>
+  </div>
+  <div id="unavailable" class="show-loading" hidden>
+    <h1 id="error-title" class="h1"></h1>
+    <p id="error-help"></p>
+    <a class="source" href="/">Вернуться к чату</a>
+  </div>
+  <main id="stage" class="photo-stage" hidden>
+    <section id="screen" aria-label="Телефон покупателя">
+      <iframe id="buyer" title="Чат покупателя"></iframe>
+      <iframe id="checkout-frame" title="Учебная оплата" hidden></iframe>
+      <button id="checkout-close" class="x" type="button" aria-label="Закрыть учебную оплату" hidden>
+        <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#close"/></svg>
+      </button>
+    </section>
+    <img class="stage-photo" src="/static/img/hand-phone.jpg" alt="">
+    <div class="stage-veil" aria-hidden="true"></div>
+    <header class="show-header">
+      <div class="show-title">
+        <b>Первый шаг</b>
+        <span>клиника «Тихий берег»</span>
+      </div>
+      <time id="today" aria-label="Дата сервиса"></time>
+      <span class="show-environment">Учебный стенд</span>
+      <div class="show-actions" role="group" aria-label="Управление показом">
+        <button type="button" class="btn ghost s" data-action="stage">Этап подтверждён продавцом</button>
+        <button type="button" class="btn ghost s" data-action="tomorrow">Завтра</button>
+        <button type="button" class="btn ghost s" data-action="due">День списания</button>
+        <button type="button" class="btn ghost s" data-action="drop" aria-pressed="false">Обрыв связи</button>
+        <button type="button" class="btn ghost s" data-action="decline" aria-pressed="false">Карта откажет</button>
+        <button type="button" class="btn ghost s" data-action="reset" title="Начать заново (R)">Начать заново</button>
+      </div>
+      <div class="show-utilities">
+        <button type="button" id="open-payments" class="btn ghost s">Платежи</button>
+        <button type="button" id="open-seller" class="btn ghost s" title="Кабинет продавца (K)">Кабинет продавца</button>
+      </div>
+    </header>
+    <section class="tell" aria-label="Состояние оплаты">
+      <p id="action-error" class="show-error" role="alert" hidden></p>
+      <h1 id="headline" class="headline"></h1>
+      <p class="show-sum"><span id="received">0</span><span class="cur">&nbsp;₽</span></p>
+      <p id="plan-status" class="show-caption"></p>
+      <button id="open-feed" type="button" class="action-line" title="Лента решений (L)" aria-label="Открыть ленту решений">
+        <span id="latest-action"></span>
+        <span id="latest-tools"></span>
+      </button>
+      <div class="quote-action" id="plan-empty">
+        <button type="button" class="btn" data-action="quote">Рассчитать план</button>
+      </div>
+      <p id="mandate" class="show-mandate" hidden></p>
+    </section>
+    <div id="plan-details" class="money-path" aria-label="План оплаты" hidden>
+      <svg class="route" viewBox="0 0 1600 900" aria-hidden="true">
+        <path class="route-base" id="route-base"></path>
+        <path class="route-paid" id="route-paid"></path>
+        <path class="route-failed" id="route-failed"></path>
+        <path id="route-measure" visibility="hidden"></path>
+        <g id="route-nodes"></g>
+        <circle id="route-point" class="route-point" cx="500" cy="418" r="4" hidden></circle>
+      </svg>
+      <ol id="parts" class="route-stops"></ol>
+    </div>
+    <p class="study"><span class="study-number">29%</span><span>ждут зарплату или перевод<br>
+      <a class="source" href="https://yoomoney.ru/document/pochemu-pokupateli-brosayut-korzini-v-internet-magazinax-issledovanie"
+         target="_blank" rel="noopener noreferrer">Среди финансовых причин отказа · ЮKassa и RetailCRM, 2024</a></span></p>
+  </main>
+  <dialog id="panel" class="show-panel" aria-labelledby="panel-title">
+    <header><h2 id="panel-title" class="h2"></h2><button class="x" id="panel-close" aria-label="Закрыть" type="button">
+      <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#close"/></svg>
+    </button></header>
+    <iframe id="panel-frame" title="Кабинет продавца" hidden></iframe>
+    <div id="feed" hidden>
+      <p id="feed-empty">Ожидает расчёта. Здесь появятся решения по плану и ответы ЮKassa.</p>
+      <table class="t" id="feed-table" hidden>
+        <thead><tr><th>Действие и основание</th><th>Инструмент и результат</th></tr></thead>
+        <tbody id="events"></tbody>
+      </table>
+    </div>
+    <div id="operations" hidden>
+      <h3 class="h3">Учебный журнал операций ЮKassa</h3>
+      <ol class="rows" id="operation-list"></ol>
+    </div>
+  </dialog>
+</body>
+</html>

@@ -14,13 +14,14 @@ from connect import connect_router
 from demo import Demo, router
 from demo_admin import demo_admin_router
 from dialog import Dialog, chat_router
-from model import Model
 from http_policy import public_origin, validate_origin
+from model import Model
 from order_dialog import OrderDialog
 from recovery import RecoveryWorker
 from refunds import Refunds
 from seller import seller_router
 from service import HERE, Service, Store
+from showroom import Showroom, show_router
 
 
 async def run_worker(worker, stop, interval):
@@ -46,16 +47,33 @@ def app_factory(*, interval: float = 5) -> FastAPI:
         raise ValueError("Укажите пароль кабинета и положительный лимит реплик")
     path = Path(os.getenv("DATABASE_PATH") or "data/first-step.sqlite3")
     store = Store(HERE / path)
-    origin = validate_origin(os.getenv('PUBLIC_BASE_URL', ''))
+    origin = validate_origin(os.getenv("PUBLIC_BASE_URL", ""))
     service = Service(store, os.getenv("YOOKASSA_DEMO") == "1", os.getenv("DEMO_START_DATE", ""))
 
     worker = RecoveryWorker(service)
     service.refunds = Refunds(service, worker)
 
+    def scene_worker(scene_service):
+        scene = type(worker)(scene_service)
+        scene_service.refunds = Refunds(scene_service, scene)
+        return scene
+
+    def scene_dialog(scene_service):
+        dialog = Dialog(scene_service, 35)
+        dialog.orders = OrderDialog(showroom.worker)
+        return dialog
+
+    demo = Demo(service) if service.demo else None
+    showroom = Showroom(service, demo, service.mcp_url, scene_worker, scene_dialog)
+    service.showroom = showroom
+    if demo is not None:
+        demo.showroom = showroom
+
     @asynccontextmanager
     async def lifespan(app):
         with store.ownership():
             service.initialize()
+            showroom.initialize()
             worker.restore_declines()
             stop = asyncio.Event()
             task = asyncio.create_task(run_worker(worker, stop, interval)) if interval > 0 else None
@@ -72,9 +90,11 @@ def app_factory(*, interval: float = 5) -> FastAPI:
     app.state.dialog = Dialog(service, limit)
     app.state.sales = worker
     app.state.dialog.orders = OrderDialog(app.state.sales)
-    app.include_router(chat_router(app.state.dialog))
+    app.state.showroom = showroom
+    app.include_router(chat_router(app.state.dialog, showroom, password))
+    app.include_router(show_router(showroom, password))
     if service.demo:
-        app.state.demo = Demo(service)
+        app.state.demo = demo
         app.include_router(router(app.state.demo))
         app.include_router(demo_admin_router(service, worker, app.state.demo, password))
     app.state.chat_max_messages = limit
@@ -97,8 +117,12 @@ def app_factory(*, interval: float = 5) -> FastAPI:
                 return JSONResponse({"detail": "Запрос получен с другого сайта"}, status_code=403)
         response = await call_next(request)
         path = request.url.path
-        frame = "https: http:" if path == "/embed" else (
-            "'self'" if path.startswith("/demo/checkout/") else "'none'"
+        query = request.query_params
+        seller_embed = (path == "/seller" and response.status_code == 200 and query.get("embed") == "1"
+                        and bool(query.get("chat")) and query.get("chat") == showroom.chat_id)
+        scene_embed = path == "/embed" and query.get("shop") == "show-room"
+        frame = "https: http:" if path == "/embed" and not scene_embed else (
+            "'self'" if path.startswith("/demo/checkout/") or seller_embed or scene_embed else "'none'"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"

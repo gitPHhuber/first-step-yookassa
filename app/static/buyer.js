@@ -544,10 +544,12 @@ function renderHistory() {
   const mandates = view.mandates || [];
   const permissions = historyBlock("history-mandates");
   permissions.hidden = !mandates.length;
-  replaceWhenChanged(permissions, mandates, () => {
+  const nextPart = (view.schedule || []).find(part => !["succeeded", "stopped"].includes(part.status))?.id;
+  replaceWhenChanged(permissions, [mandates, nextPart], () => {
     if (!mandates.length) return [];
     const key = mandates.find(item => item.status === "pending") ||
-      mandates.find(item => item.status === "active") || mandates[0];
+      mandates.find(item => item.status === "active") ||
+      mandates.find(item => item.part === nextPart && item.status === "paused") || mandates[0];
     const button = chip("", () => openSheet("mandates-title"), {command: false});
     button.className = "rowi";
     rowWithIcon(button, "mandate", mandates.length > 1 ? "Полномочия" : "Полномочие №" + key.id,

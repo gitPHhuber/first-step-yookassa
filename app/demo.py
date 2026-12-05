@@ -68,6 +68,7 @@ class DropResponse(Exception):
 class Demo:
     def __init__(self, service):
         self.service = service
+        self.showroom = None
         self.store = service.store
         self.fail_once = None
         self.page_size = 100
@@ -168,8 +169,20 @@ class Demo:
         return self.insert(db, kind, tenant, args, now, expires, status, saved=method, card=last4)
 
     def is_scene(self, tenant):
-        token = self.service.tokens.get("show-room")
-        return bool(token and hashlib.sha256(token.encode()).hexdigest() == tenant)
+        return bool(self.showroom is not None and self.showroom.enabled and self.showroom.tenant == tenant)
+
+    def now(self, tenant):
+        if self.is_scene(tenant):
+            return self.showroom.scene_service.now()
+        return self.service.now()
+
+    def authorize_checkout(self, request, id_):
+        if self.showroom is None:
+            return None
+        row = self.showroom.checkout_chat(id_)
+        if row is not None:
+            self.showroom.require_current(request, request.app.state.seller_password, row["chat_id"])
+        return row
 
     def list(self, db, name, args, tenant, now):
         receipt = name == "get_receipts"
@@ -224,7 +237,7 @@ class Demo:
     def call(self, name, args, tenant):
         if not valid_args(name, args):
             raise ValueError
-        now = self.service.now()
+        now = self.now(tenant)
         create = name.startswith("create_")
         is_payment = name == "create_payment"
         auto = is_payment and "payment_method_id" in args
@@ -243,10 +256,14 @@ class Demo:
             raise DropResponse
         return result
 
-    def checkout(self, id_, card=None, save=False, decline=False):
-        now = self.service.now()
+    def checkout(self, id_, card=None, save=False, decline=False, *, scene_chat=None):
         with self.store.db(write=card is not None) as db:
             row = self.find(db, id_)
+            if self.is_scene(row["tenant"]):
+                current = db.execute("SELECT id FROM chats WHERE shop='show-room' ORDER BY rowid DESC LIMIT 1").fetchone()
+                if not current or scene_chat != current["id"]:
+                    raise ValueError
+            now = self.now(row["tenant"])
             args = json.loads(row["args"])
             if row["kind"] not in {"payment", "invoice"} or args.get("payment_method_id"):
                 raise ValueError
@@ -324,9 +341,10 @@ def router(demo: Demo) -> APIRouter:
             return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Ошибка запроса"}}
 
     @routes.get("/demo/checkout/{id_}")
-    def checkout(id_: str, request: Request, surface: str = ""):
+    def checkout(id_: str, request: Request, surface: str = "", presentation: str = ""):
+        scene = demo.authorize_checkout(request, id_)
         try:
-            operation = demo.checkout(id_)
+            operation = demo.checkout(id_, scene_chat=scene["chat_id"] if scene else None)
         except ValueError:
             raise HTTPException(404, "Платёж не найден") from None
         back = demo.back_link(id_, surface)
@@ -334,15 +352,19 @@ def router(demo: Demo) -> APIRouter:
             return JSONResponse(dict(operation, back=back))
         status = operation["status"]
         if status == "pending":
+            training_save = bool(scene and scene["mode"] == "first_save" and presentation == "1")
+            save_checked = " checked" if training_save else ""
+            card_4444 = "" if training_save else " checked"
+            card_4642 = " checked" if training_save else ""
             save = {
-                "optional": '<label class="check-line"><input type="checkbox" name="save" value="1"> '
+                "optional": f'<label class="check-line"><input type="checkbox" name="save" value="1"{save_checked}> '
                             'Сохранить карту для следующих оплат</label>',
                 "required": "<p>Тестовая карта сохранится.</p>",
             }.get(operation["save_payment_method"], "")
             body = ('<form method="post"><fieldset><legend class="label">Тестовая карта</legend>'
-                    '<label class="check-line"><input type="radio" name="card" value="4444" checked> '
+                    f'<label class="check-line"><input type="radio" name="card" value="4444"{card_4444}> '
                     '5555 5555 5555 4444</label>'
-                    '<label class="check-line"><input type="radio" name="card" value="4642"> '
+                    f'<label class="check-line"><input type="radio" name="card" value="4642"{card_4642}> '
                     '5555 5555 5555 4642</label>'
                     f'</fieldset>{save}<p><button class="btn wide" type="submit">Оплатить</button></p></form>'
                     '<p role="status" data-checkout-status></p>')
@@ -367,7 +389,7 @@ def router(demo: Demo) -> APIRouter:
         )
 
     @routes.post("/demo/checkout/{id_}")
-    async def checkout_post(id_: str, request: Request, surface: str = ""):
+    async def checkout_post(id_: str, request: Request, surface: str = "", presentation: str = ""):
         try:
             raw = await request.body()
             if len(raw) > 1024:
@@ -378,11 +400,15 @@ def router(demo: Demo) -> APIRouter:
                 raise ValueError
         except ValueError:
             raise HTTPException(400, "Выберите тестовую карту") from None
+        scene = demo.authorize_checkout(request, id_)
         try:
-            demo.checkout(id_, card, values.get("save") == ["1"])
+            demo.checkout(id_, card, values.get("save") == ["1"], scene_chat=scene["chat_id"] if scene else None)
         except ValueError:
             raise HTTPException(404, "Платёж не найден") from None
-        suffix = "?surface=embed" if surface == "embed" else ""
+        query = {"surface": "embed"} if surface == "embed" else {}
+        if scene and presentation == "1":
+            query["presentation"] = "1"
+        suffix = "?" + urlencode(query) if query else ""
         return RedirectResponse(f"/demo/checkout/{id_}{suffix}", status_code=303)
 
     @routes.post("/demo/payments/{id_}/{action}")
@@ -391,8 +417,10 @@ def router(demo: Demo) -> APIRouter:
             raise HTTPException(404)
         if card not in CARDS:
             raise HTTPException(400, "Выберите тестовую карту")
+        scene = demo.authorize_checkout(request, id_)
         try:
-            return demo.checkout(id_, card, save, decline=action == "decline")
+            return demo.checkout(id_, card, save, decline=action == "decline",
+                                 scene_chat=scene["chat_id"] if scene else None)
         except ValueError:
             raise HTTPException(404, "Платёж не найден") from None
 
