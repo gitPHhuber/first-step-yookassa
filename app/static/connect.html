@@ -19,7 +19,7 @@
     </a>
     <nav class="nav" aria-label="Клиника">
       <a href="/seller/plan">Выдать план</a>
-      <a href="/seller">Кабинет</a>
+      <a href="/seller" aria-label="Кабинет клиники">Кабинет</a>
       <a class="on" href="/connect" aria-current="page">Подключение</a>
     </nav>
     <div class="top-right" id="connect-clinic" hidden><span id="connect-shop-name"></span></div>
@@ -71,7 +71,7 @@
             <section class="box connect-group">
               <h2>Подключите бот клиники</h2>
               <div id="connect-bot-entry">
-                <label class="label" for="connect-bot-token">Токен бота в Telegram</label>
+                <label class="label" for="connect-bot-token">Токен бота для пациентов</label>
                 <input id="connect-bot-token" class="field" name="telegram_bot_token" type="password" placeholder="Если есть бот клиники"
                        maxlength="256" autocomplete="new-password" aria-describedby="connect-telegram_bot_token-error">
               </div>
@@ -154,7 +154,7 @@
                       <label><input type="checkbox" name="require_link_approval"> Подтверждать каждую ссылку</label>
                       <label><input type="checkbox" name="require_auto_approval"> Подтверждать каждое списание</label>
                       <p class="muted small">Возврат всегда подтверждает менеджер.</p>
-                      <label class="label" for="connect-threshold">Доплата, для которой спрашивать покупателя, ₽</label>
+                      <label class="label" for="connect-threshold">Доплата, для которой спрашивать пациента, ₽</label>
                       <input id="connect-threshold" class="field" name="large_payment_rub" type="number" step="1" min="1" max="1000000000"
                              value="100000" aria-describedby="connect-large_payment_rub-error">
                       <p class="err" id="connect-large_payment_rub-error" hidden></p>
@@ -270,7 +270,7 @@
             <div>
               <h3 class="h3">Ссылка на чат</h3>
               <a class="link" id="ready-chat" href="/"></a>
-              <p class="muted">Отправьте покупателю ссылку или предложите навести камеру на QR-код.</p>
+              <p class="muted">Отправьте пациенту ссылку или предложите навести камеру на QR-код.</p>
               <p class="err" id="qr-error" hidden>QR-код не удалось подготовить. Ссылка на чат готова.</p>
             </div>
             <div id="ready-qr"></div>
@@ -316,6 +316,16 @@
         </div>
       </aside>
     </div>
+
+    <details class="fold connect-explainer">
+      <summary>Кому подходит</summary>
+      <div class="connect-options">
+        <p>Стоматология и ортодонтия, лазерная коррекция зрения, косметология, пластическая хирургия, ЭКО, реабилитация.</p>
+        <h2>Примеры планов клиник</h2>
+        <p class="small"><strong>Центр ортодонтии доктора Ильиной</strong> · Элайнеры за <span class="money">280 000 ₽</span>. Первый платёж <span class="money">30 000 ₽</span>, <span class="money">125 000 ₽</span> перед изготовлением и <span class="money">125 000 ₽</span> перед вторым набором.</p>
+        <p class="small"><strong>Клиника зрения доктора Орлова</strong> · Лазерная коррекция за <span class="money">130 000 ₽</span>. Первый платёж <span class="money">10 000 ₽</span> за диагностику и дату, <span class="money">120 000 ₽</span> перед операцией.</p>
+      </div>
+    </details>
 
     <details class="fold connect-explainer">
       <summary>Как проходят платежи</summary>

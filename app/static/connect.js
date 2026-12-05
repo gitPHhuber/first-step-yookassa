@@ -365,7 +365,7 @@ function showReady(result, owner) {
   frame.src = result.embed_path;
   frame.title = "Чат пациента";
   frame.loading = "lazy";
-  preview.setAttribute("aria-label", "Чат подключённого магазина");
+  preview.setAttribute("aria-label", "Чат подключённой клиники");
   preview.replaceChildren(frame);
   ready.hidden = false;
   byId("ready-heading").focus();
