@@ -21,9 +21,12 @@ const resultLabel = {
   error: "Ошибка связи", ok: "Выполнено", pending: "В обработке", succeeded: "Подтверждено",
   canceled: "Отменено", empty: "Совпадений нет", found: "Платёж найден",
 };
-const embedded = location.pathname === "/embed";
+const miniApp = location.pathname === "/tg";
+const webApp = miniApp ? window.Telegram?.WebApp : null;
+const telegram = webApp && (webApp.initData || webApp.platform !== "unknown") ? webApp : null;
+const embedded = location.pathname === "/embed" || miniApp;
 const framed = self !== top;
-const presentation = embedded && new URLSearchParams(location.search).get("presentation") === "1";
+const presentation = !miniApp && embedded && new URLSearchParams(location.search).get("presentation") === "1";
 const consentYes = /^(да|согласен|согласна|подтверждаю|да\s*,\s*(согласен|согласна|плачу|подтверждаю))[.!]*$/iu;
 const networkError = "Связь прервалась. Проверьте интернет и повторите.";
 const sheet = $("plan");
@@ -44,6 +47,8 @@ let confirmationKey = "";
 let viewedMandates = "";
 let firstChatWasExplicit = false;
 let retryWithNewChat = false;
+let telegramLinked = false;
+let paymentOpened = false;
 
 document.body.classList.toggle("is-embed", embedded);
 document.body.classList.toggle("is-presentation", presentation);
@@ -236,7 +241,11 @@ function setMerchant(shop) {
 }
 
 function install(data, shop, {newConversation = false, rememberHistory = false, explicitShop = null} = {}) {
-  if (rememberHistory && view && merchant) {
+  if (telegramLinked) {
+    const url = new URL(location.href);
+    url.searchParams.delete("chat");
+    history.replaceState(null, "", url);
+  } else if (rememberHistory && view && merchant) {
     history.replaceState(null, "", urlFor(view.id, merchant.id));
     history.pushState(null, "", urlFor(data.id, shop.id));
   } else {
@@ -250,7 +259,7 @@ function install(data, shop, {newConversation = false, rememberHistory = false, 
     viewedMandates = "";
     for (const row of messageRows.splice(0)) row.node.remove();
   }
-  if (shop.id !== "show-room") storage(shop.id, data.id);
+  if (!telegramLinked && shop.id !== "show-room") storage(shop.id, data.id);
   setMerchant(shop);
   apply(data, true);
 }
@@ -261,7 +270,7 @@ async function boot({newChat = false} = {}) {
   showText("boot-error", "");
   $("retry-chat").hidden = true;
   const params = new URLSearchParams(location.search);
-  const desired = params.get("shop");
+  const desired = params.get("shop") || (miniApp ? "quiet" : null);
   const explicit = newChat ? null : params.get("chat");
   firstChatWasExplicit = Boolean(explicit);
   retryWithNewChat = false;
@@ -271,7 +280,12 @@ async function boot({newChat = false} = {}) {
     shops = catalog.shops;
     $("show-nav").hidden = !catalog.show;
     let data = null;
-    if (explicit) {
+    if (miniApp) {
+      const session = await request("/api/tg/chat", {shop: desired, init_data: telegram?.initData || ""});
+      telegramLinked = session.linked;
+      data = session.chat || null;
+    }
+    if (explicit && !telegramLinked) {
       try {
         data = await request(chatPath(explicit));
       } catch (error) {
@@ -478,7 +492,13 @@ function paymentRow(link) {
     item.target = "_blank";
     item.rel = "noopener noreferrer";
   }
-  if (link.local && presentation && framed) {
+  if (telegram) {
+    item.addEventListener("click", event => {
+      event.preventDefault();
+      paymentOpened = true;
+      telegram.openLink(link.url.href);
+    });
+  } else if (link.local && presentation && framed) {
     item.addEventListener("click", event => {
       event.preventDefault();
       notifyParent("buyer:checkout", {url: link.url.pathname + link.url.search});
@@ -640,7 +660,7 @@ function renderQuick() {
     view.invoice_requested, view.suggest_stages, view.suggest_dates, view.slot, free, view.order_id,
     view.messages?.length === 1, view.payment_status, Boolean(view.payment_url), view.handoffs,
     movable], () => {
-    if (view.closed) return [chip("Начать заново", () => restart())];
+    if (view.closed) return telegramLinked ? [] : [chip("Начать заново", () => restart())];
     const buttons = [];
     if (items.length) {
       if (reminder) {
@@ -818,7 +838,7 @@ function renderControls() {
         return sendText("Хочу отменить план");
       }));
     }
-    if (!view.closed && merchant.id !== "show-room") buttons.push(chip("Новый чат", () => restart()));
+    if (!telegramLinked && !view.closed && merchant.id !== "show-room") buttons.push(chip("Новый чат", () => restart()));
     return buttons;
   });
   const log = view.log || [];
@@ -932,6 +952,26 @@ window.addEventListener("popstate", () => {
 window.addEventListener("message", event => {
   if (presentation && event.source === parent && event.origin === location.origin && event.data?.type === "buyer:refresh") refresh();
 });
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+function resumeChat() {
+  if (document.hidden) return;
+  if (paymentOpened && view && !busy) {
+    paymentOpened = false;
+    run({op: "check"});
+  } else {
+    refresh();
+  }
+}
+
+if (telegram) {
+  const paper = getComputedStyle(document.documentElement).getPropertyValue("--paper").trim();
+  if (telegram.isVersionAtLeast?.("6.9") !== false) telegram.setHeaderColor(paper);
+  telegram.setBackgroundColor(paper);
+  telegram.ready();
+  telegram.expand();
+  telegram.onEvent("activated", resumeChat);
+  window.addEventListener("focus", resumeChat);
+}
+
+document.addEventListener("visibilitychange", resumeChat);
 setInterval(refresh, 4000);
 boot();

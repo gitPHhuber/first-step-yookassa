@@ -69,40 +69,14 @@ def message_chunks(text):
         yield text
 
 
-class TelegramBuyer:
-    def __init__(self, dialog, shop_id, origin, transport):
+class TelegramDialog:
+    def __init__(self, dialog, shop_id, origin):
         self.dialog = dialog
         self.store = dialog.store
         self.shop = shop_id
         self.origin = origin
-        self.transport = transport
-        self.stopping = Event()
 
-    def initialize(self):
-        with self.store.db() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS buyer_tg_chats (
-                    shop TEXT NOT NULL, telegram_chat INTEGER NOT NULL,
-                    chat_id TEXT NOT NULL UNIQUE REFERENCES chats(id), email TEXT,
-                    PRIMARY KEY (shop, telegram_chat)
-                );
-                CREATE TABLE IF NOT EXISTS buyer_tg_callbacks (
-                    code TEXT PRIMARY KEY, shop TEXT NOT NULL, telegram_chat INTEGER NOT NULL,
-                    message_id INTEGER, turn TEXT NOT NULL,
-                    FOREIGN KEY (shop, telegram_chat) REFERENCES buyer_tg_chats(shop, telegram_chat)
-                );
-                CREATE INDEX IF NOT EXISTS buyer_tg_callback_scope ON buyer_tg_callbacks (shop, telegram_chat);
-                CREATE TABLE IF NOT EXISTS buyer_tg_offsets (
-                    shop TEXT PRIMARY KEY, offset INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS buyer_tg_outbox (
-                    shop TEXT NOT NULL, update_id INTEGER NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
-                    PRIMARY KEY (shop, update_id, seq)
-                );
-            """)
-            db.execute("INSERT OR IGNORE INTO buyer_tg_offsets VALUES (?,0)", (self.shop,))
-
-    def _link_chat(self, chat):
+    def link_chat(self, chat):
         with self.store.db() as db:
             row = db.execute(
                 "SELECT chat_id,email FROM buyer_tg_chats WHERE shop=? AND telegram_chat=?", (self.shop, chat),
@@ -114,7 +88,7 @@ class TelegramBuyer:
             db.execute("INSERT INTO buyer_tg_chats VALUES(?,?,?,NULL)", (self.shop, chat, chat_id))
         return chat_id, None
 
-    def _messages(self, view, chat, email):
+    def _messages(self, view, email):
         texts = []
         for message in reversed(view["messages"]):
             if message["role"] == "user":
@@ -127,7 +101,7 @@ class TelegramBuyer:
         def button(label, **turn):
             code = uuid4().hex
             actions.append((code, json.dumps(turn, ensure_ascii=False)))
-            keys.append([{"text": label[:60], "callback_data": code}])
+            keys.append([{"text": label[:60], "callback": code}])
 
         if not view["closed"]:
             if view["plan"] and (view["suggest_dates"] or view["offer_id"] or view["order_id"]):
@@ -173,21 +147,15 @@ class TelegramBuyer:
         receipts = [row["number"] for row in view["receipts"] if row["status"] == "succeeded" and row["number"]]
         if receipts:
             texts.append("Чеки: " + ", ".join(receipts))
-        payloads = [{"chat_id": chat, "text": part} for part in message_chunks("\n\n".join(filter(None, texts)))]
+        payloads = [{"text": part} for part in message_chunks("\n\n".join(filter(None, texts)))]
         if keys:
-            payloads[-1]["reply_markup"] = {"inline_keyboard": keys}
+            payloads[-1]["buttons"] = keys
         return payloads, actions
 
-    def _respond(self, message):
-        if not isinstance(message, dict) or not isinstance(message.get("text"), str):
-            return None
-        chat = private_chat(message.get("chat"))
-        text = message["text"].strip()
-        if chat is None or not text:
-            return None
-        chat_id, email = self._link_chat(chat)
+    def respond(self, chat, text):
+        chat_id, email = self.link_chat(chat)
         if len(text) > 1200:
-            return chat, [{"chat_id": chat, "text": "Сообщение длиннее 1200 знаков. Сократите его."}], []
+            return chat, [{"text": "Сообщение длиннее 1200 знаков. Сократите его."}], []
         if len(text) <= 254 and re.fullmatch(EMAIL, text):
             state = self.dialog.get(chat_id)
             if state["offer_id"]:
@@ -204,28 +172,18 @@ class TelegramBuyer:
         if view["closed"]:
             self._clear_email(chat)
             email = None
-        payloads, actions = self._messages(view, chat, email)
+        payloads, actions = self._messages(view, email)
         return chat, payloads, actions
 
     def _clear_email(self, chat):
         with self.store.db(write=True) as db:
             db.execute("UPDATE buyer_tg_chats SET email=NULL WHERE shop=? AND telegram_chat=?", (self.shop, chat))
 
-    def _click(self, query):
-        message = query.get("message")
-        if not isinstance(message, dict):
-            return None
-        chat = private_chat(message.get("chat"))
-        sender = query.get("from")
-        message_id, code = message.get("message_id"), query.get("data")
-        if (chat is None or not isinstance(sender, dict) or type(sender.get("id")) is not int
-                or sender["id"] != chat or type(message_id) is not int or message_id <= 0
-                or not isinstance(code, str) or not re.fullmatch(r"[a-f0-9]{32}", code)):
-            return None
+    def click(self, chat, code, message_id=None):
         with self.store.db() as db:
             row = db.execute(
                 """SELECT c.chat_id,c.email,b.turn FROM buyer_tg_callbacks b JOIN buyer_tg_chats c
-                   USING(shop,telegram_chat) WHERE b.code=? AND b.shop=? AND b.telegram_chat=? AND b.message_id=?""",
+                   USING(shop,telegram_chat) WHERE b.code=? AND b.shop=? AND b.telegram_chat=? AND b.message_id IS ?""",
                 (code, self.shop, chat, message_id),
             ).fetchone()
         if row is None:
@@ -240,8 +198,53 @@ class TelegramBuyer:
         if view["order_id"] and data["op"] == "confirm":
             self._clear_email(chat)
             email = None
-        payloads, actions = self._messages(view, chat, email)
+        payloads, actions = self._messages(view, email)
         return chat, payloads, actions
+
+    def save_buttons(self, db, chat, actions):
+        db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=?", (self.shop, chat))
+        db.executemany(
+            "INSERT INTO buyer_tg_callbacks(code,shop,telegram_chat,turn) VALUES(?,?,?,?)",
+            [(code, self.shop, chat, turn) for code, turn in actions],
+        )
+
+
+def inline_keyboard(buttons):
+    return [[{"text": button["text"], "callback_data": button["callback"]} if "callback" in button else button
+             for button in row] for row in buttons]
+
+
+class TelegramBuyer(TelegramDialog):
+    def __init__(self, dialog, shop_id, origin, transport):
+        super().__init__(dialog, shop_id, origin)
+        self.transport = transport
+        self.stopping = Event()
+
+    def initialize(self):
+        with self.store.db(write=True) as db:
+            db.execute("INSERT OR IGNORE INTO buyer_tg_offsets VALUES (?,0)", (self.shop,))
+
+    def _respond(self, message):
+        if not isinstance(message, dict) or not isinstance(message.get("text"), str):
+            return None
+        chat = private_chat(message.get("chat"))
+        text = message["text"].strip()
+        if chat is None or not text:
+            return None
+        return self.respond(chat, text)
+
+    def _click(self, query):
+        message = query.get("message")
+        if not isinstance(message, dict):
+            return None
+        chat = private_chat(message.get("chat"))
+        sender = query.get("from")
+        message_id, code = message.get("message_id"), query.get("data")
+        if (chat is None or not isinstance(sender, dict) or type(sender.get("id")) is not int
+                or sender["id"] != chat or type(message_id) is not int or message_id <= 0
+                or not isinstance(code, str) or not re.fullmatch(r"[a-f0-9]{32}", code)):
+            return None
+        return self.click(chat, code, message_id)
 
     def _flush(self):
         while not self.stopping.is_set():
@@ -277,15 +280,13 @@ class TelegramBuyer:
             with self.store.db(write=True) as db:
                 if reply:
                     chat, messages, actions = reply
-                    db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=?", (self.shop, chat))
-                    db.executemany(
-                        "INSERT INTO buyer_tg_callbacks(code,shop,telegram_chat,turn) VALUES(?,?,?,?)",
-                        [(code, self.shop, chat, turn) for code, turn in actions],
-                    )
-                    db.executemany("INSERT INTO buyer_tg_outbox VALUES(?,?,?,?)", [
-                        (self.shop, update_id, seq, json.dumps(message, ensure_ascii=False))
-                        for seq, message in enumerate(messages)
-                    ])
+                    self.save_buttons(db, chat, actions)
+                    for seq, message in enumerate(messages):
+                        payload = {"chat_id": chat, "text": message["text"]}
+                        if message.get("buttons"):
+                            payload["reply_markup"] = {"inline_keyboard": inline_keyboard(message["buttons"])}
+                        db.execute("INSERT INTO buyer_tg_outbox VALUES(?,?,?,?)",
+                                   (self.shop, update_id, seq, json.dumps(payload, ensure_ascii=False)))
                 db.execute("UPDATE buyer_tg_offsets SET offset=max(offset,?) WHERE shop=?", (update_id + 1, self.shop))
         if callback:
             payload = {"callback_query_id": query["id"]}

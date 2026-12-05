@@ -84,7 +84,42 @@ cd app
 2. Проверьте токен и вставьте прайс. Пример для «Формы» — занятие 12 000 ₽, аванс от 3 000 ₽, даты 20 и 22 марта 2027, доплата за три дня, перенос и повтор на день, срок ссылки 30 минут. Укажите систему налогообложения и НДС. Проверьте предупреждения и подтвердите правила.
 3. Откройте выданную ссылку, проверьте QR и сохраните код кабинета. Для сайта скопируйте код iframe. Подтверждённый магазин появится в списке чата. Ссылка, QR и iframe открывают его напрямую.
 
+4. Для Telegram откройте [«Встроить в бот клиники за пять минут»](#встроить-в-бот-клиники-за-пять-минут).
+
 ![Проверка правил магазина «Форма» перед подтверждением](app/docs/connect-rules.png)
+## Встроить в бот клиники за пять минут
+
+1. **Кнопка в меню.** В блоке «Встроить в Telegram-бот» в `/connect` или кабинете скопируйте HTTPS-ссылку на `/tg?shop=…`. В BotFather выберите своего бота и задайте ссылку в **Bot Settings → Menu Button**. Для привязки чата к пользователю Telegram передайте в окружении сервиса `TELEGRAM_WEB_APP_TOKENS` как JSON-словарь «код магазина → токен». Без токена откроется обычный веб-чат. С токеном откройте приложение из бота, чтобы Telegram передал подписанные данные. [Документация Telegram Mini Apps](https://core.telegram.org/bots/webapps)
+2. **Вызов из кода клиники.** Сохраните ключ, который увидите при первом подтверждении магазина или выпуске в кабинете. Отправляйте `POST /api/bot/turn` с `Authorization: Bearer <ключ>` и телом `{"chat_id":"42","text":"Сколько стоит операция?"}`. При нажатии кнопки передайте `callback` вместо `text`. Ответ содержит `messages` с текстом и рядами кнопок `buttons`, у кнопки есть `url` или `callback`. Используйте стабильный идентификатор личного чата Telegram, он совпадает с идентификатором пользователя. Лимит — 30 запросов в минуту на ключ. Новый ключ сразу отзывает старый.
+3. **Бот под нашим управлением.** Добавьте токен отдельного бота при подключении магазина в `/connect` или в кабинете. Для встроенного «Тихого берега» задайте `BUYER_TG_BOT_TOKEN` и HTTPS в `PUBLIC_BASE_URL`. Сервис сам получает обновления этого бота через `getUpdates`. Выберите кнопку или API для бота, обновления которого уже обрабатывает сервер клиники.
+
+Пример отдельного бота клиники — [examples/clinic_bot.py](examples/clinic_bot.py). Из корня репозитория запустите `app/.venv/bin/python examples/clinic_bot.py`. Передайте `CLINIC_SERVICE_URL` и `CLINIC_SHOP_KEY` через окружение. Токен бот читает из `CLINIC_BOT_TOKEN` или `~/yk-tg-bot-token.txt`. Если API работает на локальном стенде, задайте публичную HTTPS-ссылку через `CLINIC_MINI_APP_URL`. Параметр `--set-menu` одновременно устанавливает ссылку в меню бота. Для учебного прогона включите `YOOKASSA_DEMO=1`.
+
+Обработчики для существующего бота на aiogram. Здесь `router` — его Router, `http` — `httpx.AsyncClient` с адресом сервиса и заголовком Authorization из окружения. Подключите обработчик текста после маршрутов меню клиники.
+
+```python
+from aiogram import F
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+async def turn(message, **action):
+    response = await http.post("/api/bot/turn", json={"chat_id": str(message.chat.id), **action})
+    if response.is_error:
+        return await message.answer(response.json().get("detail", "Повторите запрос."))
+    for item in response.json()["messages"]:
+        rows = [[InlineKeyboardButton(text=b["text"], url=b.get("url"),
+                  callback_data="ps:" + b["callback"] if "callback" in b else None)
+                 for b in row] for row in item.get("buttons", [])]
+        await message.answer(item["text"], reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+
+@router.message(F.text, F.chat.type == "private")
+async def clinic_text(message): await turn(message, text=message.text)
+
+@router.callback_query(F.data.startswith("ps:"), F.message.chat.type == "private")
+async def clinic_click(query):
+    await query.answer()
+    await turn(query.message, callback=query.data[3:])
+```
+
 ## Сценарий для жюри
 
 На учебном стенде откройте `/show` и войдите как `seller` с паролем из окружения. «Дальше», → и пробел выполняют следующий ход ведущего. Телефон остаётся доступен, пока сцена ждёт хода покупателя. Клавиша L открывает ленту решений, K — кабинет продавца, M — меню «Ещё», R — новый прогон.

@@ -204,10 +204,10 @@ function buyerQuote() {
       "Согласен с этапом, датой и суммой", "Проверьте оплату"].includes(item.text)));
   if (!message) return "";
   const text = Array.from(message.text.replace(/\s+/gu, " ").trim());
-  if (text.length <= 38) return "«" + text.join("") + "»";
+  if (text.length <= 38) return "«" + text.join("").replace(/(?<!\.)\.$/u, "") + "»";
   const excerpt = text.slice(0, 37).join("").replace(/\s+\S*$/u, "");
   const sentence = excerpt.match(/^.*[.!?](?=\s|$)/u)?.[0];
-  return "«" + (sentence || excerpt + "…") + "»";
+  return "«" + (sentence || excerpt + "…").replace(/(?<!\.)\.$/u, "") + "»";
 }
 
 function partStatus(part, extra, index) {
@@ -347,9 +347,13 @@ function renderEvents() {
   const events = (scene.events || []).filter(event =>
     !(["get_refunds_list", "get_refunds"].includes(event.tool) && /: 0$/.test(event.result)));
   const headlineEvent = events[0];
-  const action = buyerWait[nextStep()] || (headlineEvent ? eventLabel(headlineEvent) : "Ожидает расчёта");
-  if ($("latest-action").textContent !== action) $("latest-action").textContent = action;
   const recent = [...new Set(events.filter(event => event.tool).slice(0, 3).map(event => event.tool))].slice(0, 2);
+  const paidAndReceipt = recent.includes("get_payment") && recent.includes("get_receipts") &&
+    events.find(event => event.tool === "get_payment")?.result === "succeeded" &&
+    /: [1-9]\d*$/.test(events.find(event => event.tool === "get_receipts")?.result || "");
+  const action = paidAndReceipt ? "Проверил оплату и получил чек"
+    : buyerWait[nextStep()] || (headlineEvent ? eventLabel(headlineEvent) : "Ожидает расчёта");
+  if ($("latest-action").textContent !== action) $("latest-action").textContent = action;
   if ($("latest-tools").textContent !== recent.join("")) {
     $("latest-tools").replaceChildren(...recent.map(name => el("code", "", name)));
   }

@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/connect.css">
   <script src="/static/qrcodegen.js" defer></script>
+  <script src="/static/telegram-integration.js" defer></script>
   <script src="/static/connect.js" defer></script>
 </head>
 <body>
@@ -105,6 +106,11 @@
                 <input id="connect-telegram" class="field" name="telegram_chat_id" pattern="-?[0-9]+" maxlength="24" autocomplete="off"
                        aria-describedby="connect-telegram_chat_id-error">
                 <p class="err" id="connect-telegram_chat_id-error" hidden></p>
+              </div>
+            </details>
+            <details class="fold connect-group">
+              <summary>Отдельный бот Telegram</summary>
+              <div class="connect-options">
                 <label class="label" for="connect-bot-token">Токен бота Telegram для покупателей</label>
                 <input id="connect-bot-token" class="field" name="telegram_bot_token" type="password"
                        maxlength="256" autocomplete="new-password" aria-describedby="connect-telegram_bot_token-error">
@@ -160,6 +166,7 @@
               <label class="label" for="ready-owner">Сохраните код для следующего входа.</label>
               <input id="ready-owner" class="field" readonly>
             </details>
+            <section id="connect-telegram-integration" class="sect" hidden></section>
             <a class="link" id="ready-seller" href="/seller">Открыть кабинет</a>
           </section>
 

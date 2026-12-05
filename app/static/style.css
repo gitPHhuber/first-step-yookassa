@@ -281,3 +281,14 @@ table.t td.r,table.t th.r{text-align:right;padding-right:0}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
+
+.telegram-rows > li {grid-template-columns: minmax(0, 1fr) auto}
+.telegram-rows .field {width: 100%; margin-top: 6px}
+.telegram-rows > li > .btn {align-self: start}
+.telegram-details {margin-top: 6px}
+.telegram-key {margin-block: 8px}
+.telegram-details .btn {margin: 6px 6px 0 0}
+@media (max-width: 520px) {
+  .telegram-rows > li {grid-template-columns: minmax(0, 1fr); gap: 8px}
+  .telegram-rows > li > .btn {justify-self: start}
+}

@@ -7,9 +7,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from bot_api import bot_router
 from config import env_dict
 from connect import connect_router
 from demo import Demo, router
@@ -158,6 +159,10 @@ def app_factory(*, interval: float = 5) -> FastAPI:
     app.state.dialog.orders = OrderDialog(app.state.sales)
     app.state.showroom = showroom
     app.include_router(chat_router(app.state.dialog, showroom, password))
+    web_app_tokens = env_dict("TELEGRAM_WEB_APP_TOKENS")
+    if buyer_tg_token:
+        web_app_tokens["quiet"] = buyer_tg_token
+    app.include_router(bot_router(app.state.dialog, web_app_tokens))
     app.include_router(show_router(showroom, password))
     if service.demo:
         app.state.demo = demo
@@ -190,12 +195,16 @@ def app_factory(*, interval: float = 5) -> FastAPI:
         frame = "https: http:" if path == "/embed" and not scene_embed else (
             "'self'" if path.startswith("/demo/checkout/") or seller_embed or scene_embed else "'none'"
         )
+        scripts = ""
+        if path == "/tg":
+            frame = "https://web.telegram.org"
+            scripts = "; script-src 'self' https://telegram.org/js/telegram-web-app.js"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = (
-            f"default-src 'self'; base-uri 'none'; frame-ancestors {frame}; form-action 'self'; object-src 'none'"
+            f"default-src 'self'; base-uri 'none'; frame-ancestors {frame}; form-action 'self'; object-src 'none'{scripts}"
         )
-        if path.startswith(("/api/", "/seller", "/connect", "/demo/checkout", "/show")):
+        if path.startswith(("/api/", "/seller", "/connect", "/demo/checkout", "/show", "/tg")):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -208,12 +217,21 @@ def app_factory(*, interval: float = 5) -> FastAPI:
                     fields["email"] = "Укажите адрес почты для чека, например name@example.ru."
                 if error["loc"][-1:] == ("text",) and error["type"] == "string_too_long":
                     fields["message"] = "Сообщение длиннее 1200 знаков. Сократите его."
+        if request.url.path == "/api/bot/turn":
+            return JSONResponse({"detail": "Передайте chat_id и ровно одно поле: text до 1200 знаков или callback."},
+                                status_code=422)
         return JSONResponse({"detail": "Проверьте заполненные поля", "fields": fields}, status_code=422)
 
     @app.get("/", include_in_schema=False)
     @app.get("/embed", include_in_schema=False)
     def buyer_page():
         return FileResponse(HERE / "static" / "index.html", media_type="text/html")
+
+    @app.get("/tg", include_in_schema=False)
+    def mini_app():
+        page = (HERE / "static" / "index.html").read_text(encoding="utf-8")
+        sdk = '<script src="https://telegram.org/js/telegram-web-app.js?65" defer></script>'
+        return HTMLResponse(page.replace('<script src="/static/buyer.js"', sdk + '\n  <script src="/static/buyer.js"', 1))
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon():

@@ -308,6 +308,8 @@ function showReady(result, owner) {
   if (result.telegram_url) botLink.href = result.telegram_url;
   else botLink.removeAttribute("href");
   botLink.hidden = !result.telegram_url;
+  showTelegramIntegration(byId("connect-telegram-integration"), {...result, managed_configurable: true});
+  fields.telegram_bot_token.value = "";
   renderQr(chat.href);
   verifiedToken = "";
   draft = null;

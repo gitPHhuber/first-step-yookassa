@@ -89,3 +89,27 @@ CREATE TABLE IF NOT EXISTS buyer_tg_bots (
     shop TEXT PRIMARY KEY REFERENCES merchants(id), token TEXT NOT NULL, username TEXT NOT NULL,
     origin TEXT
 );
+
+CREATE TABLE IF NOT EXISTS buyer_tg_chats (
+    shop TEXT NOT NULL, telegram_chat INTEGER NOT NULL,
+    chat_id TEXT NOT NULL UNIQUE REFERENCES chats(id), email TEXT,
+    PRIMARY KEY (shop, telegram_chat)
+);
+CREATE TABLE IF NOT EXISTS buyer_tg_callbacks (
+    code TEXT PRIMARY KEY, shop TEXT NOT NULL, telegram_chat INTEGER NOT NULL,
+    message_id INTEGER, turn TEXT NOT NULL,
+    FOREIGN KEY (shop, telegram_chat) REFERENCES buyer_tg_chats(shop, telegram_chat)
+);
+CREATE INDEX IF NOT EXISTS buyer_tg_callback_scope ON buyer_tg_callbacks (shop, telegram_chat);
+CREATE TABLE IF NOT EXISTS buyer_tg_offsets (
+    shop TEXT PRIMARY KEY, offset INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS buyer_tg_outbox (
+    shop TEXT NOT NULL, update_id INTEGER NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY (shop, update_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS bot_keys (
+    shop TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE,
+    window INTEGER NOT NULL DEFAULT 0, requests INTEGER NOT NULL DEFAULT 0
+);

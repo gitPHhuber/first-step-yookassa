@@ -414,7 +414,13 @@ function render(data) {
   renderMoney(data);
   renderQueue(data);
   renderPlans(data);
-  if (!embedded) renderSecondary(data);
+  if (!embedded) {
+    renderSecondary(data);
+    const telegramSection = get("telegram");
+    if (!chat && telegramSection.hidden && Object.keys(data.shops).length) {
+      showTelegramIntegration(telegramSection, null, data.shops);
+    }
+  }
   get("dashboard").hidden = false;
 }
 

@@ -9,10 +9,11 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from bot_api import issue_bot_key
 from config import Shop, shop_rules
 from model import ModelLimit
 from payments import TOOLS, Gateway, MCPError
-from seller import owner_digest, require_basic, set_seller_cookie
+from seller import authorize, owner_digest, require_basic, set_seller_cookie
 from service import CARD_DAY, moscow_day, rub
 from telegram_seller import TelegramError, TelegramTransport
 
@@ -30,6 +31,23 @@ PERCENT_REFUND = re.compile(r"(?:возврат|отмен|удерж)[^.!?\n]{0
 TOOL_NAME = re.compile(r"[a-zA-Z0-9_-]{1,100}")
 
 
+BotToken = Annotated[str, StringConstraints(min_length=12, max_length=256, pattern=r"^[0-9]+:[a-zA-Z0-9_-]+$")]
+
+
+class ManagedBot(BaseModel):
+    token: BotToken
+
+
+def bot_profile(token):
+    profile = TelegramTransport(token)("getMe", {})
+    if not isinstance(profile, dict) or profile.get("is_bot") is not True:
+        raise TelegramError(BOT_BAD)
+    username = profile.get("username")
+    if not isinstance(username, str) or not re.fullmatch(r"[a-zA-Z0-9_]{5,32}", username):
+        raise TelegramError(BOT_BAD)
+    return username
+
+
 class Draft(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -41,9 +59,7 @@ class Draft(BaseModel):
     require_link_approval: bool = False
     require_auto_approval: bool = False
     large_payment_rub: Annotated[int, Field(strict=True, ge=1, le=1_000_000_000)] = 100_000
-    telegram_bot_token: Annotated[
-        str, StringConstraints(min_length=12, max_length=256, pattern=r"^[0-9]+:[a-zA-Z0-9_-]+$")
-    ] | None = None
+    telegram_bot_token: BotToken | None = None
     telegram_chat_id: Annotated[str, StringConstraints(pattern=r"^-?[1-9][0-9]{0,15}$")] | None = None
 
 
@@ -183,12 +199,7 @@ def connect_router(service, model, password, public_origin):
                 if bot_used(db, form.telegram_bot_token):
                     return JSONResponse({"fields": {BOT_FIELD: BOT_BUSY}}, status_code=409)
             try:
-                profile = TelegramTransport(form.telegram_bot_token)("getMe", {})
-                if not isinstance(profile, dict) or profile.get("is_bot") is not True:
-                    raise TelegramError(BOT_BAD)
-                bot_username = profile.get("username")
-                if not isinstance(bot_username, str) or not re.fullmatch(r"[a-zA-Z0-9_]{5,32}", bot_username):
-                    raise TelegramError(BOT_BAD)
+                bot_username = bot_profile(form.telegram_bot_token)
             except TelegramError:
                 return JSONResponse({"fields": {BOT_FIELD: BOT_BAD}}, status_code=422)
 
@@ -298,6 +309,7 @@ def connect_router(service, model, password, public_origin):
                 if bot and bot_used(db, bot["token"], exclude=id_):
                     raise HTTPException(409, BOT_BUSY)
                 db.execute("UPDATE merchants SET enabled=1 WHERE id=?", (id_,))
+                bot_key = issue_bot_key(db, id_) if not row["enabled"] else None
             service.tokens[id_] = row["token"]
             service.shops[id_] = shop
 
@@ -309,10 +321,55 @@ def connect_router(service, model, password, public_origin):
                 start_bot(id_, bot["token"], bot["origin"])
         response = JSONResponse({
             **({"telegram_url": f"https://t.me/{bot['username']}"} if bot else {}),
+            **({"bot_key": bot_key} if bot_key else {}),
+            "tg_url": f"{origin}/tg?shop={id_}", "shop": id_,
             "chat_path": chat_path, "embed_path": embed_path, "seller_path": "/seller",
             "chat_url": origin + chat_path, "embed_url": origin + embed_path,
         })
         set_seller_cookie(response, key, request)
         return response
+
+    def permitted_shop(request, shop):
+        scope = authorize(request, password, service)
+        if scope.chat or (scope.shop and scope.shop != shop) or shop == "show-room" or shop not in service.shops:
+            raise HTTPException(404, "Магазин не найден")
+
+    @router.get("/api/seller/telegram/{shop}")
+    def telegram_settings(shop: str, request: Request):
+        permitted_shop(request, shop)
+        with service.store.db() as db:
+            merchant = db.execute("SELECT id FROM merchants WHERE id=? AND enabled=1", (shop,)).fetchone()
+            bot = db.execute("SELECT username FROM buyer_tg_bots WHERE shop=?", (shop,)).fetchone()
+        return {
+            "shop": shop, "tg_url": f"{public_origin(request)}/tg?shop={shop}", "managed_configurable": bool(merchant),
+            "telegram_url": f"https://t.me/{bot['username']}" if bot else None,
+        }
+
+    @router.post("/api/seller/telegram/{shop}/key")
+    def rotate_key(shop: str, request: Request):
+        permitted_shop(request, shop)
+        with service.store.lock, service.store.db(write=True) as db:
+            return {"bot_key": issue_bot_key(db, shop)}
+
+    @router.post("/api/seller/telegram/{shop}/managed")
+    def managed_bot(shop: str, data: ManagedBot, request: Request):
+        permitted_shop(request, shop)
+        base = public_origin(request)
+        if not base.startswith("https://"):
+            raise HTTPException(422, BOT_HTTPS)
+        try:
+            username = bot_profile(data.token)
+        except TelegramError:
+            raise HTTPException(422, BOT_BAD) from None
+        with service.store.lock, service.store.db(write=True) as db:
+            if not db.execute("SELECT 1 FROM merchants WHERE id=? AND enabled=1", (shop,)).fetchone():
+                raise HTTPException(409, "Для встроенного магазина используйте BUYER_TG_BOT_TOKEN.")
+            if bot_used(db, data.token) or db.execute("SELECT 1 FROM buyer_tg_bots WHERE shop=?", (shop,)).fetchone():
+                raise HTTPException(409, BOT_BUSY)
+            db.execute("INSERT INTO buyer_tg_bots(shop,token,username,origin) VALUES(?,?,?,?)",
+                       (shop, data.token, username, base))
+        if service.start_buyer_bot:
+            service.start_buyer_bot(shop, data.token, base)
+        return {"telegram_url": f"https://t.me/{username}"}
 
     return router

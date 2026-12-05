@@ -6,6 +6,7 @@
   <title>Кабинет продавца · Первый шаг</title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/seller.css">
+  <script src="/static/telegram-integration.js" defer></script>
   <script src="/static/seller.js" defer></script>
 </head>
 <body class="seller">
@@ -56,6 +57,7 @@
       <div class="block-head"><h2 class="h2" id="seller-plans-title">Планы покупателей</h2><span class="count" id="seller-plans-count"></span></div>
       <ul class="plans big" id="seller-plans"></ul>
     </section>
+    <section class="block" id="seller-telegram" hidden></section>
     <section class="block seller-secondary" aria-label="Детали работы магазина">
       <details class="fold"><summary>Журнал вызовов MCP</summary><div id="seller-log"></div></details>
       <details class="fold"><summary>Доплаты и даты этапов</summary><div id="seller-parts"></div></details>
