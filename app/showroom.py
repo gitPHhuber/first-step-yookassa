@@ -15,7 +15,7 @@ from http_policy import require_admin
 from payments import LIVE_NAMES, Gateway
 from service import DAY, HERE, Service, add_months, at_ten, iso, moscow_day, rub
 from treatment import PlanDraft, issue_plan
-from workload import workload_report
+from workload import plan_value, workload_report
 
 SHOW = "show-room"
 SHOW_TOKEN = "first-step-show-room"
@@ -370,7 +370,7 @@ class Showroom:
         with self.store.db() as db:
             result["workload"] = workload_report(
                 db, service.shops[shop_id], chat_id=chat, settings_shop="quiet",
-            )
+            ) | plan_value(db, shop_id, service.now(), chat_id=chat)
             rows = db.execute(
                 "SELECT o.id,o.created,o.verified_at,i.seq,i.reminded,i.stage_confirmed,i.due,"
                 "(SELECT mode FROM attempts WHERE order_id=o.id AND status='succeeded' ORDER BY rowid DESC LIMIT 1) paid_with,"

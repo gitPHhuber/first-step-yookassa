@@ -1,9 +1,11 @@
 import json
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from unittest.mock import patch
 
 from dialog import Turn
+from seller import owner_digest
 from service import MOSCOW
 from tests.showcase import checkout
 from tests.stand import Stand
@@ -25,6 +27,56 @@ class Extraction:
 class TreatmentTests(unittest.TestCase):
     def issue(self, stand):
         return issue_plan(stand.service, "quiet", PlanDraft.model_validate(DRAFT))
+
+    def test_clinic_api_accepts_only_its_store_and_retries_one_issue(self):
+        with Stand(consultation=True) as stand:
+            client = stand.client
+            key, other_key = "clinic-store-quiet-example", "clinic-store-warm-example"
+            with stand.store.db(write=True) as db:
+                db.executemany("INSERT INTO merchants VALUES(?, '{}', ?, ?, 1)", [
+                    ("quiet", "quiet-token", owner_digest(key)), ("warm", "warm-token", owner_digest(other_key)),
+                ])
+            headers = {"X-Seller-Key": key}
+            self.assertEqual(client.post("/api/plan", json=DRAFT).status_code, 401)
+            self.assertEqual(client.post("/api/plan", json=DRAFT | {"doctor": ""}, headers=headers).status_code, 422)
+            self.assertEqual(client.post("/api/plan", json=DRAFT | {
+                "stages": [{"name": "Операция"}],
+            }, headers=headers).status_code, 422)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda _: client.post("/api/plan", json=DRAFT, headers=headers), range(2)))
+            self.assertEqual([r.status_code for r in results], [201, 201])
+            plan, duplicate = [r.json() for r in results]
+            self.assertEqual(plan, duplicate)
+            self.assertTrue(plan["confirmed"])
+            self.assertEqual(client.get(plan["qr_url"]).status_code, 200)
+            self.assertEqual(client.get(plan["status_url"]).status_code, 401)
+            self.assertEqual(client.get(plan["status_url"], headers={"X-Seller-Key": other_key}).status_code, 404)
+            self.assertFalse(client.get(plan["status_url"], headers=headers).json()["opened"])
+            opened = client.post("/api/chats", json={"shop": "quiet", "start": plan["id"]}).json()
+            self.assertEqual([p["amount"] for p in opened["issued_plan"]["stages"]], [100000, 220000])
+            self.assertTrue(client.get(plan["status_url"], headers=headers).json()["opened"])
+            path = f"/api/chats/{opened['id']}/messages"
+            quote = client.post(path, json={"op": "action", "text": "Начать с 20 000 ₽"}).json()
+            pending = client.post(path, json={
+                "op": "confirm", "offer_id": quote["offer_id"], "mode": "link", "email": "buyer@example.test",
+            }).json()
+            self.assertEqual(client.post(pending["payment_url"], data={"card": "4444"}).status_code, 303)
+            client.post(path, json={"op": "check"}).raise_for_status()
+            self.assertEqual(client.get(plan["status_url"], headers=headers).json()["paid"], 20_000)
+            with stand.store.db() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM treatment_plans").fetchone()[0], 1)
+
+    def test_clinic_api_accepts_full_stage_amounts_and_preserves_clinic_advance(self):
+        with Stand(consultation=True) as stand:
+            key = "clinic-stage-amounts-example"
+            with stand.store.db(write=True) as db:
+                db.execute("INSERT INTO merchants VALUES('quiet','{}','quiet-test',?,1)", (owner_digest(key),))
+            stages = [dict(stage, amount=amount) for stage, amount in zip(DRAFT["stages"], (130000, 210000))]
+            response = stand.client.post("/api/plan", json=DRAFT | {"stages": stages}, headers={"X-Seller-Key": key})
+            response.raise_for_status()
+            plan, = list_plans(stand.service, "quiet")
+            self.assertEqual(plan["advance"], 20000)
+            self.assertEqual([p["amount"] for p in plan["stages"]], [110000, 210000])
 
     def test_extract_only_stated_amount_and_stage_date(self):
         shop = "quiet"

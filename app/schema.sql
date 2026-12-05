@@ -7,6 +7,10 @@ CREATE TABLE IF NOT EXISTS treatment_plans (
     follow_at REAL NOT NULL, follow_sent REAL, offer_at REAL, offer_sent REAL, offer_until REAL,
     offer_rule TEXT, accepted REAL, stopped INTEGER NOT NULL DEFAULT 0, telegram_queued REAL
 );
+CREATE TABLE IF NOT EXISTS clinic_plan_requests (
+    shop TEXT NOT NULL, digest TEXT NOT NULL, code TEXT NOT NULL REFERENCES treatment_plans(code) ON DELETE CASCADE,
+    PRIMARY KEY (shop, digest)
+);
 CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), shop TEXT NOT NULL,
     offer TEXT NOT NULL, slot TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL,

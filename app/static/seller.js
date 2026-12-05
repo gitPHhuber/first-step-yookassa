@@ -8,7 +8,6 @@ const scope = chat ? "?" + new URLSearchParams({chat}) : "";
 const endpoint = "/api/seller";
 const isLogin = location.pathname === "/seller/login";
 const price = new Intl.NumberFormat("ru", {maximumFractionDigits: 2});
-const hourWord = new Intl.PluralRules("ru", {maximumFractionDigits: 2});
 const month = new Intl.DateTimeFormat("ru", {day: "numeric", month: "long", timeZone: "Europe/Moscow"});
 const clock = new Intl.DateTimeFormat("ru", {hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Europe/Moscow"});
 const instant = new Intl.DateTimeFormat("ru", {day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow"});
@@ -176,12 +175,9 @@ function renderWorkload(data) {
       item.append(el("dt", label), el("dd", price.format(report.counts[key])));
       return item;
     }));
-    const hours = report.estimated_minutes / 60;
-    const word = {one: "час", few: "часа", many: "часов", other: "часа"}[hourWord.select(hours)];
-    update("workload-estimate", hours, () => [
-      el("span", `≈ ${price.format(hours)} ${word} работы администратора`),
-      el("span", "Оценка по вашим минутам", "muted small"),
-    ]);
+    get("workload-value").textContent =
+      `Вернулись после «подумаю»: ${price.format(report.returned_patients)} пациентов, оплачено ${rub(report.returned_paid)} · Ждём по планам: ${rub(report.waiting)}`;
+    get("workload-total").textContent = `Сделано без администратора: ${price.format(report.automatic_actions)} действий`;
     update("workload-fields", [select.value, report.minutes], () => Object.entries(report.minutes).map(([key, value]) => {
       const [wrapper, input] = field(workloadActions[key][1], "number", value);
       input.name = key;

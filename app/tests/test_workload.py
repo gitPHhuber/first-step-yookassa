@@ -88,11 +88,16 @@ class WorkloadTests(unittest.TestCase):
             with store.db(write=True) as db:
                 db.execute("INSERT INTO merchants VALUES('warm','{}','workload-test',?,1)", (owner_digest(key),))
                 first_issued = db.execute("SELECT issued_at FROM receipts").fetchone()[0]
+                db.execute("INSERT INTO objections VALUES(?, 'Нужно подумать')", (chat,))
+                db.execute("INSERT INTO objections VALUES(?, 'Цена')", (chat,))
             self.assertIsNotNone(first_issued)
             headers = {"X-Seller-Key": key}
             before = client.get("/api/seller", headers=headers).json()["workload"]
             self.assertEqual(set(before), {"warm"})
             self.assertEqual(before["warm"]["estimated_minutes"], 8)
+            self.assertEqual(before["warm"]["automatic_actions"], 3)
+            self.assertEqual(before["warm"]["returned_patients"], 1)
+            self.assertEqual(before["warm"]["returned_paid"], offer["plan"]["now"])
             self.assertEqual(tuple(before["warm"]["counts"][action] for action in
                                    ("links", "reconciliations", "receipts")), (1, 1, 1))
 

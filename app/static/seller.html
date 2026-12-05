@@ -50,12 +50,16 @@
 
   <div id="seller-dashboard" hidden>
     <section class="block seller-workload" id="seller-workload" aria-labelledby="seller-workload-title" hidden>
-      <div class="block-head"><h2 class="h2" id="seller-workload-title">Сделано без администратора</h2><span class="muted small">За 30 дней</span></div>
+      <div class="block-head"><h2 class="h2" id="seller-workload-title">Оплата по планам</h2><span class="muted small">За 30 дней</span></div>
       <label id="seller-workload-picker" hidden>Магазин
         <select class="seller-input" id="seller-workload-shop"></select>
       </label>
-      <dl class="seller-workload-counts" id="seller-workload-counts"></dl>
-      <p class="note" id="seller-workload-estimate"></p>
+      <p id="seller-workload-value"></p>
+      <p class="muted small" id="seller-workload-total"></p>
+      <details class="fold">
+        <summary>Действия по типам</summary>
+        <dl class="seller-workload-counts" id="seller-workload-counts"></dl>
+      </details>
       <details class="fold" id="seller-workload-edit">
         <summary>Минуты на действие</summary>
         <form class="seller-edit" id="seller-workload-form" data-keep>

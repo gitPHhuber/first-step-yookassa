@@ -2,6 +2,7 @@
 .shop{align-items:center;padding-top:12px}
 .shop-identity{display:flex;align-items:center;gap:12px;min-width:0}
 .shop-name{min-width:0;overflow-wrap:anywhere}
+@media(max-width:600px){#shop-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 .shop-name p{margin:3px 0 0}
 .shop-mark{display:grid;place-items:center;flex:none;width:46px;height:46px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
 button.shop-mark{cursor:pointer}

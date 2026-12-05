@@ -71,7 +71,35 @@ def save_minutes(db, shop_id, minutes: WorkloadMinutes):
 def workload_report(db, shop, *, since=None, until=None, chat_id=None, settings_shop=None) -> dict:
     counts = count_actions(db, shop.id, since=since, until=until, chat_id=chat_id)
     minutes = read_minutes(db, shop, settings_shop)
-    return {"counts": counts, "minutes": minutes.model_dump(), "estimated_minutes": estimate_minutes(counts, minutes)}
+    return {"counts": counts, "minutes": minutes.model_dump(), "estimated_minutes": estimate_minutes(counts, minutes),
+            "automatic_actions": sum(count for kind, count in counts.items() if kind != "handoffs")}
+
+
+def plan_value(db, shop, now, *, chat_id=None):
+    period = 30 * 86_400
+    params = dict(shop=shop, chat=chat_id, since=now - period, now=now, until=now + period)
+    returned = db.execute("""
+        WITH first_paid AS (
+            SELECT o.chat_id, MIN(o.verified_at) AS paid_at
+            FROM orders o JOIN objections b ON b.chat_id=o.chat_id AND b.reason='Нужно подумать'
+            WHERE o.shop=:shop AND o.verified_at IS NOT NULL AND (:chat IS NULL OR o.chat_id=:chat)
+            GROUP BY o.chat_id
+        )
+        SELECT COUNT(DISTINCT first_paid.chat_id), COALESCE(SUM(o.amount),0)
+        FROM first_paid JOIN orders o ON o.chat_id=first_paid.chat_id AND o.shop=:shop
+        WHERE first_paid.paid_at BETWEEN :since AND :now AND o.verified_at BETWEEN :since AND :now
+        """, params).fetchone()
+    waiting = db.execute("""
+        SELECT COALESCE(SUM(o.amount),0) FROM installments i
+        JOIN orders o ON o.id=i.id JOIN plans p ON p.id=i.plan_id JOIN bookings b ON b.order_id=p.id
+        WHERE o.shop=:shop AND (:chat IS NULL OR o.chat_id=:chat)
+          AND p.status='active' AND o.verified_at IS NULL AND i.due BETWEEN :now AND :until
+          AND NOT EXISTS (
+              SELECT 1 FROM handoffs h WHERE h.chat_id=o.chat_id
+              AND h.reason IN ('busy','mismatch','payment_error','dispute','retry_failed','pending_expired')
+          )
+        """, params).fetchone()[0]
+    return {"returned_patients": returned[0], "returned_paid": returned[1], "waiting": waiting}
 
 
 def monthly_projection(estimated_minutes: int, measured_plans: int, monthly_plans: int) -> dict:

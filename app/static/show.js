@@ -386,14 +386,9 @@ function renderWorkload(report) {
   const line = $("plan-workload");
   line.hidden = !report;
   if (!report) return;
-  const c = report.counts;
-  $("plan-workload-counts").textContent = [
-    `После визита ${c.followup}`, `Ссылок ${c.links}`, `Сверок ${c.reconciliations}`,
-    `Чеков ${c.receipts}`, `Напоминаний ${c.reminders}`, `Списаний ${c.charges}`,
-    `Разборов моделью ${c.money_questions}`, `Передач человеку ${c.handoffs}`,
-  ].join(" · ");
-  $("plan-workload-estimate").textContent =
-    `≈ ${numbers.format(report.estimated_minutes / 60)} ч работы администратора · оценка по вашим минутам`;
+  $("plan-workload-value").textContent =
+    `Вернулись после «подумаю»: ${numbers.format(report.returned_patients)} пациентов, оплачено ${numbers.format(report.returned_paid)} ₽ · Ждём по планам: ${numbers.format(report.waiting)} ₽`;
+  $("plan-workload-total").textContent = `Сделано без администратора: ${numbers.format(report.automatic_actions)} действий`;
 }
 
 function eventLabel(event) {

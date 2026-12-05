@@ -208,7 +208,7 @@ def validate_draft(shop, draft, now):
         raise ValueError(plan["reason"])
 
 
-def issue_plan(service, shop_id, draft, *, code=None, telegram_chat=None, demo=False):
+def issue_plan(service, shop_id, draft, *, code=None, telegram_chat=None, demo=False, request_digest=None):
     shop = service.shops[shop_id]
     now = service.now()
     data = draft.model_dump(mode="json", exclude={"usage_ref"}, exclude_none=True)
@@ -219,6 +219,11 @@ def issue_plan(service, shop_id, draft, *, code=None, telegram_chat=None, demo=F
     elif not re.fullmatch(PLAN_CODE, code):
         raise ValueError("Код подтверждения недоступен.")
     with service.store.db(write=True) as db:
+        if request_digest is not None:
+            existing = db.execute("SELECT code FROM clinic_plan_requests WHERE shop=? AND digest=?",
+                                  (shop_id, request_digest)).fetchone()
+            if existing:
+                code = existing["code"]
         row = db.execute("SELECT * FROM treatment_plans WHERE code=?", (code,)).fetchone()
         if row:
             if (row["shop"] != shop.id or json.loads(row["draft"]) != data
@@ -232,6 +237,8 @@ def issue_plan(service, shop_id, draft, *, code=None, telegram_chat=None, demo=F
                 (code, shop.id, json.dumps(data, ensure_ascii=False), draft.usage_ref, now,
                  now + 14 * 86400, next_day(now, shop.followup_hour), telegram_chat),
             )
+            if request_digest is not None:
+                db.execute("INSERT INTO clinic_plan_requests VALUES(?,?,?)", (shop_id, request_digest, code))
             row = db.execute("SELECT * FROM treatment_plans WHERE code=?", (code,)).fetchone()
     return plan_view(row, shop, now, seller=True)
 

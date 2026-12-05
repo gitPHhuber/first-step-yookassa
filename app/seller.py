@@ -15,20 +15,21 @@ from fastapi.responses import FileResponse
 from agent import journal_story
 from pydantic import BaseModel, Field
 
-from config import Rules, WorkloadMinutes
+from config import Money, Rules, WorkloadMinutes
 from http_policy import public_origin, require_admin
 from model import ModelLimit
 from plan_media import MEDIA_ERROR, MEDIA_LIMIT, accepts_plan_media, parse_plan_media
 from sales import REASONS, REVIEWABLE, TOOL_INFO
-from service import moscow_day
+from service import moscow_day, quote
 from telegram_seller import seller_notifications
-from treatment import PLAN_CODE, PlanDraft, draft_preview, issue_plan, known_patient, list_plans, parse_plan
-from workload import save_minutes, workload_report
+from treatment import (
+    PLAN_CODE, PlanDraft, draft_preview, issue_plan, known_patient, list_plans, parse_plan,
+)
+from workload import plan_value, save_minutes, workload_report
 
 COOKIE = "first_step_seller"
 SHOW = "show-room"
 PERIOD = 30 * 86_400
-WAIT_BLOCKS = {"busy", "mismatch", "payment_error", "dispute", "retry_failed", "pending_expired"}
 SELLER_PAGE = Path(__file__).with_name("static") / "seller.html"
 PLAN_PAGE = SELLER_PAGE.with_name("seller-plan.html")
 
@@ -227,16 +228,13 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
         workload = {
             shop_id: workload_report(db, service.shops[shop_id], since=now - PERIOD, until=now,
                                      chat_id=scope.chat, settings_shop="quiet" if scope.chat else None)
+            | plan_value(db, shop_id, now, chat_id=scope.chat)
             for shop_id in shops
         }
 
-    blocked = {item["chat_id"] for item in handoffs if item["reason"] in WAIT_BLOCKS}
     received = sum(order["amount"] for order in orders if order["verified_at"] is not None)
     returned = sum(refund["amount"] for refund in refunds if refund["status"] == "succeeded") / 100
-    waiting = sum(
-        part["amount"] for part in installments
-        if now <= part["due"] <= now + PERIOD and part["chat_id"] not in blocked
-    )
+    waiting = sum(report["waiting"] for report in workload.values())
     recent = [row for row in orders if row["verified_at"] is not None and row["verified_at"] >= now - PERIOD]
     paid_plans = {row["plan_id"] or row["id"] for row in recent}
     booked = {item["order_id"] for item in bookings}
@@ -306,6 +304,22 @@ class TreatmentPatient(BaseModel):
 class TreatmentIssue(PlanDraft):
     code: Annotated[str, Field(pattern=PLAN_CODE)] | None = None
     contact: Annotated[str, Field(pattern=PLAN_CODE)] | None = None
+
+
+class ClinicStage(Rules):
+    name: str = Field(min_length=1, max_length=100)
+    date: date
+    amount: Annotated[int, Field(strict=True, ge=0, le=1_000_000_000)] | None = None
+
+
+class ClinicPlan(Rules):
+    patient: str = Field(min_length=1, max_length=100)
+    doctor: str = Field(min_length=1, max_length=100)
+    service: str = Field(min_length=1, max_length=100)
+    total: Money
+    advance: Money | None = None
+    stages: list[ClinicStage] = Field(min_length=1, max_length=7)
+    external_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class TreatmentSend(BaseModel):
@@ -394,6 +408,57 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             "telegram_url": f"https://t.me/{username}?{urlencode({'start': plan['code']})}" if active and username else None,
             "can_send": bool(active and username and plan["telegram_chat"]),
         }
+
+    def clinic_shop(request):
+        shop_id = shop_for_key(service, request.headers.get("X-Seller-Key", ""))
+        if shop_id not in service.shops:
+            raise HTTPException(401, "Укажите действующий код магазина в X-Seller-Key")
+        return service.shops[shop_id]
+
+    @routes.post("/api/plan", status_code=201)
+    def clinic_issue(data: ClinicPlan, request: Request):
+        shop = clinic_shop(request)
+        payload = data.model_dump(mode="json", exclude={"external_id"})
+        # The external reference participates in deduplication without exposing the private link.
+        digest = hashlib.sha256(data.model_dump_json().encode()).hexdigest()
+        draft = PlanDraft.model_validate(payload)
+        if draft.advance is None and all(stage.amount is not None for stage in draft.stages):
+            standard = quote(shop, shop.default_stage)
+            advance = max(1, (draft.total * standard["minimum"] + standard["total"] // 2) // standard["total"])
+            amounts = sum(stage.amount for stage in draft.stages)
+            if amounts != draft.total or draft.stages[0].amount < advance:
+                raise HTTPException(422, "Суммы этапов должны давать итог и покрывать аванс на первом этапе.")
+            draft.advance = advance
+            draft.stages[0].amount -= advance
+        try:
+            origin = public_origin(request)
+            plan = issue_plan(service, shop.id, draft, request_digest=digest)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        links = treatment_links(plan, request)
+        url = links["telegram_url"] or links["web_url"]
+        query = urlencode({"shop": shop.id, "start": plan["code"], "tg": service.buyer_username(shop.id) or ""})
+        return {
+            "id": plan["code"], "confirmed": True, "url": url,
+            "qr_url": f"{origin}/static/plan-qr.html?{query}" if links["web_url"] else None,
+            "status_url": f"{origin}/api/plan/{plan['code']}",
+        }
+
+    @routes.get("/api/plan/{code}")
+    def clinic_status(code: Annotated[str, Field(pattern=PLAN_CODE)], request: Request):
+        shop = clinic_shop(request)
+        with store.db() as db:
+            row = db.execute(
+                """SELECT p.chat_id, p.expires, COALESCE(SUM(o.amount),0) AS paid
+                   FROM treatment_plans p
+                   LEFT JOIN orders o ON o.chat_id=p.chat_id AND o.shop=p.shop AND o.verified_at IS NOT NULL
+                   WHERE p.code=? AND p.shop=? GROUP BY p.code""",
+                (code, shop.id),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(404, "План не найден")
+        return {"id": code, "confirmed": True, "opened": row["chat_id"] is not None,
+                "paid": row["paid"], "currency": "RUB", "expires": row["expires"]}
 
     @routes.get("/api/seller/treatment")
     def treatment_settings(request: Request):
