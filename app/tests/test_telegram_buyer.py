@@ -212,7 +212,7 @@ class BuyerTelegramTests(unittest.TestCase):
             fake.click(get_plan, message_id=welcome_id)
             bot.poll_once()
             self.assertNotEqual(first["id"], self.view(stand)["id"])
-            for _ in range(2):
+            for surface in ("telegram", "web"):
                 fake.click(self.button(fake, "Начать с 20 000 ₽"))
                 bot.poll_once()
                 self.assertIn("Учебная оплата, деньги не списываются: карта 5555 5555 5555 4642", fake.sent[-1]["text"])
@@ -223,8 +223,15 @@ class BuyerTelegramTests(unittest.TestCase):
                 stand.app.state.sales.tick(view["id"])
                 bot.notify(view["id"])
                 self.assertEqual(self.view(stand)["booking"], "2027-03-15")
-                fake.click(self.button(fake, "Буду платить по ссылке"))
-                bot.poll_once()
+                if surface == "telegram":
+                    fake.click(self.button(fake, "Буду платить по ссылке"))
+                    bot.poll_once()
+                else:
+                    response = stand.client.post(f"/api/chats/{view['id']}/messages",
+                                                 json={"op": "action", "text": "Буду платить по ссылке"})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertFalse(response.json()["closed"])
+                    self.assertTrue(all(m["status"] == "revoked" for m in response.json()["mandates"]))
                 self.assertTrue(all(m["status"] != "active" for m in self.view(stand)["mandates"]))
                 fake.click(get_plan, message_id=welcome_id)
                 bot.poll_once()

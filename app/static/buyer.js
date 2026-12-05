@@ -739,7 +739,7 @@ function renderQuick() {
       buttons.push(
         node("p", "", "Списывать следующие платежи с этой карты по плану? Напомним за день до списания."),
         chip("Проверить и согласиться", () => openSheet("mandates-title"), {command: false}),
-        chip("Отключить списания и завершить чат", stopPayments),
+        chip("Буду платить по ссылке", () => sendAction("Буду платить по ссылке")),
       );
     } else if (items.length) {
       if (reminder) {

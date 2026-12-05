@@ -63,8 +63,9 @@ FULL = "Оплатить всё сразу"
 LATER = "Пока думаю"
 ACCEPT_OFFER = "Принять предложение"
 STAGES = "По этапам"
+PAY_BY_LINK = "Буду платить по ссылке"
 REPLACEMENT = "Подготовить новую ссылку"
-BUTTON_TEXT = {CONSULT, DOCTOR, FULL, LATER, ACCEPT_OFFER, STAGES, REPLACEMENT,
+BUTTON_TEXT = {CONSULT, DOCTOR, FULL, LATER, ACCEPT_OFFER, STAGES, REPLACEMENT, PAY_BY_LINK,
                "Перенесите списание", "Посчитайте оплату", "да", "стоп", "Хочу отменить план", "Пришлите счёт"}
 
 
@@ -520,6 +521,8 @@ class Dialog:
         chat_id = chat["id"]
         stage_name = turn.stage or state.get("stage")
         root = self.orders.sales.root(chat_id) if self.orders else None
+        if button and turn.text == PAY_BY_LINK and self.orders:
+            return self.orders.sales.disable(chat_id)
         with self.store.db() as db:
             treatment = db.execute("SELECT * FROM treatment_plans WHERE chat_id=?", (chat_id,)).fetchone()
         issued = treatment is not None and not state.get("training")
