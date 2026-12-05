@@ -47,8 +47,8 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.model.steps, [])
         return view["messages"][-1]["text"], view
 
-    def pay(self, *, status="succeeded", reconcile=True, mode="link"):
-        draft = turn(self.stand, self.chat, "Начать с 20 000 ₽", op="action")
+    def pay(self, *, status="succeeded", reconcile=True, mode="link", full=False):
+        draft = turn(self.stand, self.chat, "Оплатить всё сразу" if full else "Начать с 20 000 ₽", op="action")
         view = turn(self.stand, self.chat, op="confirm", offer_id=draft["offer_id"], email="own@example.com",
                     mode=mode)
         root = self.sales.root(self.chat)
@@ -57,6 +57,15 @@ class AgentTests(unittest.TestCase):
         with self.stand.store.db(write=True) as db:
             db.execute("UPDATE demo_operations SET status=? WHERE id=?", (status, view["payment_id"]))
         return self.sales.check(root["id"]) if reconcile else root
+
+    def pay_next_part(self, root):
+        part = next(p for p in self.sales.parts(root["id"]) if p["verified_at"] is None)
+        self.assertTrue(self.sales.confirm_stage(part["id"]))
+        self.sales.move_time("due", root["id"])
+        order = self.sales.request_payment(part["id"], "link")
+        self.assertEqual(self.stand.client.post(self.sales.payment_url(order["id"]),
+                                               data={"card": "4444"}).status_code, 303)
+        return self.sales.check(part["id"])
 
     def rows(self, sql, *args):
         with self.stand.store.db() as db:
@@ -85,6 +94,8 @@ class AgentTests(unittest.TestCase):
             lines = reply.splitlines()
             self.assertEqual(len(lines), 3)
             self.assertRegex(lines[0], r"ЮKassa.*20 000 ₽.*1 марта.*чек №")
+            self.assertIn("аванс", lines[0])
+            self.assertIn("имплантация", lines[0])
             self.assertIn("100 000 ₽ до 7 марта", lines[1])
             self.assertEqual(lines[2], "Сегодня платить ничего не нужно.")
             tool_result = self.model.requests[-1][1][-1]["content"]
@@ -303,6 +314,201 @@ class AgentTests(unittest.TestCase):
                 reply, _ = self.read("Сверьте документы для моего платежа", ("finish", {"intent": intent}))
                 self.assertIn(expected, reply)
         self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
+
+    def test_paid_dispute_names_the_approved_service_and_advance_on_repeated_requests(self):
+        self.pay()
+        for _ in range(2):
+            reply, view = self.read("За что с меня вчера списали деньги?",
+                                    ("finish", {"intent": "paid_dispute", "topic": "payment"}))
+            self.assertIn("20 000 ₽", reply)
+            self.assertIn("аванс", reply.lower())
+            self.assertIn("имплантация", reply)
+            self.assertIn("Операция", reply)
+            self.assertNotIn("Коронки", reply)
+            self.assertNotIn("вчера", reply.lower())
+            self.assertIsNone(view["offer_id"])
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
+        self.assertEqual(self.rows("SELECT id FROM refunds"), [])
+
+    def test_payment_lookup_names_the_paid_stage_not_the_advance(self):
+        part = self.pay_next_part(self.pay())
+        with self.stand.store.db(write=True) as db:
+            db.execute("UPDATE installments SET stage_index=NULL WHERE id=?", (part["id"],))
+        reply, _ = self.read("За что списали 100 тысяч?",
+                             ("get_payment", {"id": part["payment_id"]}),
+                             ("finish", {"intent": "check", "topic": "payment"}))
+        self.assertIn("100 000 ₽", reply)
+        self.assertIn("Операция", reply)
+        self.assertIn("имплантация", reply)
+        self.assertNotIn("аванс", reply.lower())
+        self.assertNotIn("Коронки", reply)
+        self.assertNotIn("20 000 ₽", reply)
+
+    def test_several_paid_stages_are_not_misattributed_to_yesterdays_charge(self):
+        self.pay_next_part(self.pay())
+        reply, _ = self.read("За что с меня вчера списали деньги?",
+                             ("finish", {"intent": "paid_dispute", "topic": "payment"}))
+        self.assertIn("несколько", reply.lower())
+        self.assertRegex(reply, r"20 000 ₽[^\n]*[Аа]ванс[^\n]*имплантация")
+        self.assertRegex(reply, r"100 000 ₽[^\n]*Операция[^\n]*имплантация")
+        self.assertIn("Уточните", reply)
+        self.assertNotIn("вчера", reply.lower())
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 2)
+
+    def test_paid_dispute_selects_one_payment_by_the_explicit_ruble_amount(self):
+        self.pay_next_part(self.pay())
+        for text in ("За что списали 100 тысяч?", "За что списали 100 000 ₽?"):
+            with self.subTest(text=text):
+                reply, _ = self.read(text, ("finish", {"intent": "paid_dispute"}))
+                self.assertIn("100 000 ₽", reply)
+                self.assertIn("Операция", reply)
+                self.assertIn("имплантация", reply)
+                self.assertNotIn("20 000 ₽", reply)
+                self.assertNotIn("Уточните", reply)
+
+    def test_equal_payment_amounts_still_require_clarification(self):
+        draft = DRAFT | {"advance": 20000, "stages": [
+            DRAFT["stages"][0] | {"amount": 20000}, DRAFT["stages"][1] | {"amount": 300000},
+        ]}
+        self.chat = self.dialog.open_plan("quiet", issue_plan(
+            self.service, "quiet", PlanDraft.model_validate(draft),
+        )["code"])["id"]
+        self.pay_next_part(self.pay())
+        reply, _ = self.read("За что списали 20 тысяч?", ("finish", {"intent": "paid_dispute"}))
+        self.assertIn("Уточните", reply)
+        self.assertIn("аванс", reply)
+        self.assertIn("Операция", reply)
+        self.assertEqual(reply.count("20 000 ₽"), 2)
+        with patch.object(self.model, "configured", False), patch.object(
+            self.service, "gateway", side_effect=AssertionError("Offline reply must not call MCP"),
+        ):
+            reply, _ = self.read("За что списали 20 тысяч?")
+        self.assertIn("Уточните дату", reply)
+        self.assertIn("аванс", reply)
+        self.assertIn("Операция", reply)
+        self.assertEqual(reply.count("20 000 ₽"), 2)
+
+    def test_payment_amount_must_be_unambiguous_and_confirmed(self):
+        self.pay_next_part(self.pay())
+        for text in ("За что списали около 100 тысяч?", "За что списали 20 тысяч и 100 тысяч?"):
+            with self.subTest(text=text):
+                reply, _ = self.read(text, ("finish", {"intent": "paid_dispute"}))
+                self.assertIn("20 000 ₽", reply)
+                self.assertIn("100 000 ₽", reply)
+                self.assertIn("Уточните", reply)
+        reply, _ = self.read("За что списали 50 тысяч?", ("finish", {"intent": "paid_dispute"}))
+        self.assertIn("Нужна дополнительная сверка", reply)
+        self.assertNotIn("Назначение:", reply)
+
+    def test_reminder_after_two_payments_explains_the_next_due_stage(self):
+        self.pay_next_part(self.pay())
+        reply, _ = self.read("Я уже платил, зачем опять напоминать?",
+                             ("finish", {"intent": "paid_dispute"}))
+        self.assertIn("20 000 ₽", reply)
+        self.assertIn("100 000 ₽", reply)
+        self.assertIn("220 000 ₽ до 7 июня", reply)
+        self.assertIn("Сегодня платить ничего не нужно", reply)
+        self.assertNotIn("Уточните", reply)
+
+    def test_offline_payment_purpose_uses_only_the_saved_confirmation(self):
+        self.pay()
+        with patch.object(self.model, "configured", False), patch.object(
+            self.service, "gateway", side_effect=AssertionError("Offline reply must not call MCP"),
+        ):
+            reply, _ = self.read("За что с меня вчера списали деньги?")
+        self.assertIn("По сохранённой проверке", reply)
+        self.assertIn("20 000 ₽", reply)
+        self.assertIn("аванс", reply)
+        self.assertIn("имплантация", reply)
+        self.assertIn("Операция", reply)
+        self.assertNotIn("Коронки", reply)
+        self.assertIn("Чек", reply)
+        self.assertIn("Текущий статус в ЮKassa требует отдельной сверки", reply)
+
+    def test_offline_payment_purpose_selects_a_unique_amount_without_mcp(self):
+        self.pay_next_part(self.pay())
+        with patch.object(self.model, "configured", False), patch.object(
+            self.service, "gateway", side_effect=AssertionError("Offline reply must not call MCP"),
+        ):
+            for text in ("За что у меня списали деньги?", "За что списали 100 тысяч?"):
+                with self.subTest(text=text):
+                    reply, _ = self.read(text)
+                    self.assertIn("100 000 ₽", reply)
+                    self.assertIn("Операция", reply)
+                    self.assertIn("имплантация", reply)
+                    if "100" in text:
+                        self.assertNotIn("20 000 ₽", reply)
+                        self.assertNotIn("Уточните", reply)
+                    else:
+                        self.assertIn("20 000 ₽", reply)
+                        self.assertIn("Уточните", reply)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 2)
+
+    def test_offline_unverified_payment_requires_a_check(self):
+        self.pay(reconcile=False)
+        with patch.object(self.model, "configured", False), patch.object(
+            self.service, "gateway", side_effect=AssertionError("Offline reply must not call MCP"),
+        ):
+            reply, _ = self.read("За что списали деньги?")
+        self.assertIn("Нужна сверка", reply)
+        self.assertNotIn("подтверждена", reply)
+        self.assertIsNone(self.sales.root(self.chat)["verified_at"])
+
+    def test_one_off_consultation_is_not_called_a_treatment_plan(self):
+        shop = self.service.shops["quiet"]
+        consultation = shop.stages[0].model_copy(update={
+            "id": "consultation", "name": "Консультация", "minimum": 2000, "price": 2000, "later": [],
+        })
+        self.service.shops["quiet"] = shop.model_copy(update={
+            "stages": [*shop.stages, consultation], "consultation_stage": consultation.id,
+        })
+        self.chat = self.dialog.new("quiet")["id"]
+        draft = turn(self.stand, self.chat, op="quote", stage="consultation", slot="2027-03-10")
+        paid = turn(self.stand, self.chat, op="confirm", mode="link", offer_id=draft["offer_id"],
+                    email="own@example.com")
+        self.assertEqual(self.stand.client.post(paid["payment_url"], data={"card": "4444"}).status_code, 303)
+        self.sales.check(self.sales.root(self.chat)["id"])
+        reply, _ = self.read("За что списали деньги?", ("get_payment", {"id": "first"}),
+                             ("finish", {"intent": "check", "topic": "payment"}))
+        self.assertIn("2 000 ₽", reply)
+        self.assertIn("Консультация", reply)
+        self.assertNotIn("план", reply)
+        self.assertNotIn("этап", reply)
+
+    def test_fully_paid_plan_is_not_called_an_advance(self):
+        self.pay(full=True)
+        reply, _ = self.read("За что списали деньги?",
+                             ("finish", {"intent": "paid_dispute", "topic": "payment"}))
+        self.assertIn("340 000 ₽", reply)
+        self.assertIn("полная оплата", reply.lower())
+        self.assertIn("имплантация", reply)
+        self.assertIn("Операция", reply)
+        self.assertIn("Коронки", reply)
+        self.assertNotIn("аванс", reply.lower())
+
+    def test_legacy_payment_without_an_issued_plan_keeps_its_saved_stage_name(self):
+        self.pay()
+        with self.stand.store.db(write=True) as db:
+            db.execute("DELETE FROM treatment_plans WHERE chat_id=?", (self.chat,))
+            db.execute("UPDATE orders SET offer=json_remove(offer,'$.treatment') WHERE chat_id=?", (self.chat,))
+        reply, _ = self.read("За что списали деньги?", ("get_payment", {"id": "first"}),
+                             ("finish", {"intent": "check", "topic": "payment"}))
+        self.assertIn("20 000 ₽", reply)
+        self.assertIn("Операция", reply)
+        self.assertNotIn("имплантация", reply)
+
+    def test_full_payment_without_service_name_covers_all_paid_stages(self):
+        self.pay(full=True)
+        with self.stand.store.db(write=True) as db:
+            db.execute("UPDATE treatment_plans SET draft=json_remove(draft,'$.service') WHERE chat_id=?", (self.chat,))
+        reply, _ = self.read("За что списали деньги?",
+                             ("finish", {"intent": "paid_dispute", "topic": "payment"}))
+        self.assertIn("340 000 ₽", reply)
+        self.assertIn("полная оплата", reply)
+        self.assertIn("Операция", reply)
+        self.assertIn("Коронки", reply)
+        self.assertNotIn("аванс", reply.lower())
+        self.assertNotIn("имплантация", reply)
 
     def test_denied_read_does_not_prevent_lookup_of_the_patients_own_receipt(self):
         self.pay()

@@ -9,7 +9,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from agent import SELLER_AUDIT_PREFIX, Agent, event, journal_story, redact, unsafe_money_request
+from agent import SELLER_AUDIT_PREFIX, Agent, event, journal_story, local_payment_answer, redact, unsafe_money_request
 from patient_copy import (
     LINK_ONLY, MODEL_OPENERS, MONTH_NAMES, NO_PAYMENT, consent_text, date_label as date_label, patient_greeting,
     payment_link_text, plan_lines, plan_opening,
@@ -693,6 +693,11 @@ class Dialog:
             return LINK_ONLY if issued else result
         if issued and (state.get("doctor_question") or text in {folded(DOCTOR), folded(ADMIN)}):
             return self.treatment_reply(chat, shop, state, turn, text, local, treatment, root)
+        if choice is None and free_text and self.orders and root and local in {"offer", "check", "explain"}:
+            answer = local_payment_answer(self.service, self.orders.sales, shop, chat_id, root,
+                                          treatment if issued else None, turn.text)
+            if answer is not None:
+                return answer
         if turn.op == "check" or local in {"check", "dispute", "expired"}:
             if self.orders:
                 return self.orders.check(chat, shop, state, root, text, expired=local == "expired",

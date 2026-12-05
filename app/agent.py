@@ -120,6 +120,30 @@ def unsafe_money_request(text):
     ))
 
 
+def payment_amount(text):
+    """Use a single explicit ruble amount only as a selector, never as a payment instruction."""
+    matches = list(re.finditer(
+        r"(?<![\d.,-])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[,.](\d{1,2}))?\s*"
+        r"(тысяч[аиу]?|тыс\.?|руб(?:лей|ля|ль)?\.?|₽|р\.)(?!\w)", text, re.I,
+    ))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    if re.search(r"\b(?:около|примерно|почти|больше|меньше|до|от)\s*$", text[:match.start()], re.I):
+        return None
+    if re.match(r"\s*(?:доллар|usd|евро|eur|тенге|[$€₸])", text[match.end():], re.I):
+        return None
+    value = Decimal(re.sub(r"\s", "", match[1]) + ("." + match[2] if match[2] else ""))
+    return value * 1000 if match[3].lower().startswith("тыс") else value
+
+
+def local_payment_answer(service, sales, shop, chat_id, root, treatment, text):
+    """Explain recorded charges without triggering a model, gateway or payment reconciliation."""
+    if not re.search(r"\bза\s+что\b.{0,80}\b(?:списа\w*|снял\w*|оплати\w*|заплати\w*)", text, re.I):
+        return None
+    return BuyerTools(service, sales, shop, chat_id, root, treatment).saved_payment_answer(text)
+
+
 def convert_schema(schema):
     """Inline local refs and retain the shared JSON Schema dialect used by function providers."""
     def convert(node, depth=0):
@@ -632,7 +656,7 @@ class BuyerTools:
                 return "payment"
             if paid.status == "canceled" and topic not in {"duplicate", "refund_status", "invoice"}:
                 choice.intent = "check"
-                choice.answer = self.answer("payment", state, reminder=complaint)
+                choice.answer = self.answer("payment", state, reminder=complaint, text=text)
                 return "payment"
         if choice.intent == "dispute" and paid is not None:
             checked = self.checked_orders.get(paid.id)
@@ -654,7 +678,7 @@ class BuyerTools:
             else:
                 choice.answer = "Передал ваш вопрос в клинику."
         elif topic and choice.intent == "check":
-            choice.answer = self.answer(topic, state, reminder=complaint)
+            choice.answer = self.answer(topic, state, reminder=complaint, text=text)
         if choice.intent == "refund" and self.proposal == "create_refund":
             self.human = True
         elif self.read_blocked and choice.answer is None:
@@ -685,7 +709,7 @@ class BuyerTools:
                     topic = "receipt" if receipt else "payment"
                     reminder = not receipt and (bool(re.search(r"напом|(?:опять|снова)\s+(?:пиш|треб)", text, re.I))
                                                 or self.treatment["follow_sent"] is not None)
-                    choice.answer = self.answer(topic, state, reminder=reminder)
+                    choice.answer = self.answer(topic, state, reminder=reminder, text=text)
                     if receipt and choice.answer and "Чек №" in choice.answer:
                         choice.answer += " Чек отправляется на контакт, указанный при оплате. Если его нет на почте, обратитесь в клинику."
                     if choice.answer:
@@ -720,6 +744,66 @@ class BuyerTools:
             return None
         return values.get(self.first_id(self.payments)) or next(iter(values.values()))
 
+    def payment_purpose(self, item):
+        return self.order_purpose(self.payments[item.id], item.amount)
+
+    def order_purpose(self, order, amount):
+        # Names come from the patient's accepted order and issued plan, never the model or MCP description.
+        offer = json.loads(order["offer"])
+        service = None
+        if (self.treatment is not None and self.treatment["chat_id"] == self.chat_id
+                and self.treatment["shop"] == self.shop.id and json.loads(self.root["offer"]).get("treatment")):
+            service = json.loads(self.treatment["draft"]).get("service")
+        plan = f" по утверждённому плану «{service}»" if service else ""
+        name = offer.get("name")
+        if order["id"] == self.root_id:
+            total = offer.get("total")
+            kind = ("полная оплата" if total == amount else "аванс" if total and amount < total
+                    else "первая оплата")
+            stages = [part["name"] for part in offer.get("parts", [])
+                      if part.get("name") and "price" in part and "remaining" in part
+                      and part["price"] > part["remaining"]]
+            if stages:
+                names = ", ".join(f"«{stage}»" for stage in stages)
+                if not offer.get("treatment"):
+                    label = "услугу" if len(stages) == 1 else "услуги"
+                    return f"Назначение: {kind} за {label} {names}."
+                label = "этап" if len(stages) == 1 else "этапы"
+                return f"Назначение: {kind}{plan or ' по плану лечения'}, {label} {names}."
+            if plan:
+                return f"Назначение: {kind}{plan}."
+            return f"Назначение: {kind} по заказу. Услугу нужно уточнить в клинике."
+        elif name:
+            return f"Назначение: {name}{plan}."
+        return f"Оплата{plan}. Этап нужно уточнить в клинике." if plan else "Назначение нужно уточнить в клинике."
+
+    def payment_confirmation(self, item):
+        day = f" от {date_label(moscow_day(item.captured_at))}" if item.captured_at is not None else ""
+        return f"Оплата {rub(item.amount)}{day} подтверждена ЮKassa. {self.payment_purpose(item)}"
+
+    def saved_payment_answer(self, text):
+        paid = [order for order in self.orders.values()
+                if order["verified_at"] is not None and order["currency"] == "RUB"]
+        requested = payment_amount(text)
+        if requested is not None:
+            paid = [order for order in paid if order["amount"] == requested]
+        if not paid:
+            return "Сохранённого подтверждения этой оплаты нет. Нужна сверка с ЮKassa; обратитесь в клинику."
+        lines = ["По сохранённой проверке в кабинете:"]
+        with self.service.store.db() as db:
+            for order in paid:
+                receipt = db.execute(
+                    "SELECT number FROM receipts WHERE order_id=? AND refund_id IS NULL AND status='succeeded' "
+                    "AND number IS NOT NULL ORDER BY issued_at DESC LIMIT 1", (order["id"],),
+                ).fetchone()
+                check = f"Чек № {receipt['number']}." if receipt else "Чек в кабинете пока не найден."
+                lines.append(f"Оплата {rub(order['amount'])} была подтверждена. "
+                             f"{self.order_purpose(order, order['amount'])} {check}")
+        if len(paid) > 1:
+            lines.append("Уточните дату списания." if requested is not None else "Уточните сумму или дату списания.")
+        lines.append("Текущий статус в ЮKassa требует отдельной сверки.")
+        return "\n".join(lines)
+
     def duplicate_answer(self, *, review):
         values = self.findings.get("get_payments_list", {})
         for order_id, order in self.orders.items():
@@ -741,7 +825,7 @@ class BuyerTools:
             return "Нашёл несколько оплат. Проверку возможного повтора передал сотруднику."
         return None
 
-    def answer(self, topic, state, *, reminder=False):
+    def answer(self, topic, state, *, reminder=False, text=""):
         if topic == "receipt":
             if "get_receipts" not in self.findings:
                 return None
@@ -785,6 +869,29 @@ class BuyerTools:
             return ("Платёж по этому плану не найден. Проверьте номер платежа." if self.root is None
                     else "Подтверждения оплаты по плану пока нет.")
         item = self.first_observed_payment()
+        paid = [payment for payment in (self.findings.get("get_payments_list", {})
+                                       | self.findings.get("get_payment", {})).values()
+                if payment.status == "succeeded"]
+        requested = payment_amount(text)
+        if requested is not None and paid and not self.human:
+            if "get_payments_list" in self.incomplete:
+                return "Проверка платежей ещё не закончена. Нужна сверка, чтобы точно определить списание."
+            paid = [payment for payment in paid if payment.amount == requested]
+            if not paid:
+                return "Не нашёл подтверждённого платежа с указанной суммой. Нужна дополнительная сверка."
+            item = paid[0]
+        if len(paid) > 1 and not self.human:
+            if any((checked := self.checked_orders.get(payment.id)) is not None and checked["verified_at"] is None
+                   for payment in paid):
+                return "В плане несколько платежей. Продолжу сверку, чтобы уточнить назначение списания."
+            answer = ("В плане несколько подтверждённых оплат:\n"
+                      + "\n".join(self.payment_confirmation(payment) for payment in paid))
+            if reminder and self.root_id:
+                answer += "\n" + self.reminder_answer(item).partition("\n")[2]
+            if not reminder or requested is not None:
+                answer += ("\nУточните дату списания." if requested is not None
+                           else "\nУточните сумму или дату списания, о котором спрашиваете.")
+            return answer
         if item.status == "succeeded":
             checked = self.checked_orders.get(item.id)
             if checked is not None and checked["verified_at"] is None:
@@ -793,7 +900,7 @@ class BuyerTools:
                 return f"ЮKassa подтвердила оплату {rub(item.amount)}. Проверку даты передал сотруднику."
             if reminder and self.root_id:
                 return self.reminder_answer(item)
-            return f"Оплата {rub(item.amount)} подтверждена ЮKassa."
+            return self.payment_confirmation(item)
         if item.status == "canceled":
             reason = BANK_REASONS.get(item.decline, "Платёж отменён")
             answer = f"{reason}. Чек об оплате не сформирован."
@@ -824,6 +931,7 @@ class BuyerTools:
         number = next((r.number for r in receipts if r.status == "succeeded" and r.payment_id == item.id and r.number),
                       receipt["number"] if receipt else None)
         first = f"ЮKassa подтвердила {rub(item.amount)}{day}. " + (f"Чек № {number}." if number else "Чек пока не найден.")
+        first += " " + self.payment_purpose(item)
         plan = self.sales._plan(self.root_id)
         part = next((p for p in self.sales.parts(self.root_id)
                      if p["verified_at"] is None and p["status"] not in {"stopped", "canceled"}), None) if (
@@ -833,6 +941,7 @@ class BuyerTools:
             paid_date = f" от {date_label(moscow_day(stamp))}" if stamp is not None else ""
             receipt = f", чек № {number}." if number else ". Чек пока готовится."
             first = f"Проверил в ЮKassa. {rub(item.amount)}{paid_date} получены{receipt}"
+            first += " " + self.payment_purpose(item)
             followed_before_payment = (self.treatment["follow_sent"] is not None and stamp is not None
                                        and self.treatment["follow_sent"] <= stamp and not (part and part["reminded"]))
             if followed_before_payment:
