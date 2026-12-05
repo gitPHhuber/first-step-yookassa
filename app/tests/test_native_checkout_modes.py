@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from dialog import ACCEPT_OFFER, FULL
+from dialog import ACCEPT_OFFER, DOCTOR, FULL
 from seller import owner_digest
 from telegram_buyer import TelegramDialog
 from tests.stand import Stand
@@ -83,6 +83,36 @@ class NativeCheckoutModesTests(unittest.TestCase):
         with self.stand.store.db() as db:
             row = db.execute("SELECT first_mode,automatic,consent FROM plans").fetchone()
             return dict(row)
+
+    def test_native_fresh_and_current_plan_buttons_each_have_their_own_row(self):
+        self.issue()
+        opening = self.native(1)
+        self.assertEqual(opening.status_code, 200, opening.text)
+        rows = opening.json()["messages"][-1]["buttons"]
+        self.assertEqual([[button["text"] for button in row] for row in rows],
+                         [["Начать с 20 000 ₽"], [DOCTOR], [FULL]])
+        with self.stand.store.db() as db:
+            turns = [json.loads(db.execute("SELECT turn FROM buyer_tg_callbacks WHERE code=?",
+                                           (row[0]["callback"],)).fetchone()[0]) for row in rows]
+        self.assertEqual(turns, [{"op": "pay", "text": "Начать с 20 000 ₽"},
+                                {"op": "send", "text": DOCTOR}, {"op": "send", "text": FULL}])
+        self.native(2, callback=rows[0][0]["callback"])
+        resumed = self.native(3)
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        rows = [row for message in resumed.json()["messages"] for row in message.get("buttons", [])]
+        self.assertTrue(all(len(row) == 1 for row in rows))
+        self.assertEqual(rows[0][0]["text"], "Начать с 20 000 ₽")
+        self.assertIn(DOCTOR, [row[0]["text"] for row in rows])
+        self.assertEqual(self.counts(), (0, 0, 0))
+
+    def test_standalone_buyer_keeps_its_existing_opening_keyboard(self):
+        self.issue(native_telegram=False)
+        buyer = TelegramDialog(self.dialog, "quiet", self.stand.base)
+        reply = buyer.start(42, self.plan["id"])
+        rows = reply[2][-1]["buttons"]
+        self.assertEqual([[button["text"] for button in row] for row in rows],
+                         [["Начать с 20 000 ₽"], [DOCTOR, FULL]])
+        self.assertEqual(self.counts(), (0, 0, 0))
 
     def test_one_time_phone_payment_never_saves_card_or_creates_mandates(self):
         self.issue()

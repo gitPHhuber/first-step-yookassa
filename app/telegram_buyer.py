@@ -228,6 +228,8 @@ class TelegramDialog:
                     if issued.get("demo") else history[0]["text"])
             rows = [[(advance, {"op": "pay", "text": advance})],
                     [(DOCTOR, {"op": "send", "text": DOCTOR}), (FULL, {"op": "send", "text": FULL})]]
+            if self.native:
+                rows = [[button] for row in rows for button in row]
             if preview := view.get("demo_preview"):
                 rows.append([(DEMO_PREVIEWS[preview], {"op": "preview", "text": preview})])
             reply = callback_message(chat, view["id"], text, rows)
