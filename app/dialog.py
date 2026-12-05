@@ -11,8 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agent import SELLER_AUDIT_PREFIX, Agent, event, journal_story, redact, unsafe_money_request
 from patient_copy import (
-    LINK_ONLY, MODEL_OPENERS, MONTH_NAMES, NO_PAYMENT, consent_text, date_label as date_label, payment_link_text,
-    plan_lines, plan_opening,
+    LINK_ONLY, MODEL_OPENERS, MONTH_NAMES, NO_PAYMENT, consent_text, date_label as date_label, patient_greeting,
+    payment_link_text, plan_lines, plan_opening,
 )
 from service import MOSCOW, add_months, iso, moscow_day, quote, rub, schedule
 from treatment import (
@@ -95,13 +95,11 @@ def actions(*labels):
 
 
 def treatment_followup(issued, now):
-    patient = issued.get("patient", "").split()
-    greeting = f"{patient[0]}, здравствуйте" if patient else "Здравствуйте"
     # The clinic issues the plan at the consultation, whose date is recorded as created.
     visit_day = moscow_day(issued["created"])
     visit = "Вчера" if visit_day == moscow_day(now) - timedelta(days=1) else date_label(visit_day)
     author = f"доктор {issued['doctor']} составил" if issued.get("doctor") else "клиника составила"
-    message = (f"{greeting}. {visit} вы были у нас на консультации, {author} план. "
+    message = (f"{patient_greeting(issued.get('patient'))} {visit} вы были у нас на консультации, {author} план. "
                f"Напомню: {issued['service']}, {rub(issued['total'])}, "
                f"начать можно с {rub(issued['advance'])}. Что решили?")
     return message, actions(WILL_START, NOT_YET)

@@ -28,6 +28,17 @@ class TreatmentTests(unittest.TestCase):
     def issue(self, stand):
         return issue_plan(stand.service, "quiet", PlanDraft.model_validate(DRAFT))
 
+    def test_existing_plan_can_open_and_receive_reminders_without_a_patient_name(self):
+        with Stand(consultation=True) as stand:
+            issued = self.issue(stand)
+            with stand.store.db(write=True) as db:
+                db.execute("UPDATE treatment_plans SET draft=json_remove(draft,'$.patient') WHERE code=?", (issued["code"],))
+            dialog = stand.app.state.dialog
+            view = dialog.open_plan("quiet", issued["code"])
+            self.assertTrue(view["messages"][0]["text"].startswith("Здравствуйте. Доктор Смирнов"))
+            dialog.followup(view["id"], force=True)
+            self.assertIn("Здравствуйте. 1 марта вы были у нас на консультации", dialog.get(view["id"])["messages"][-1]["text"])
+
     def test_followup_names_consultation_date_on_the_same_day_or_after_a_delay(self):
         with Stand(consultation=True) as stand:
             dialog = stand.app.state.dialog

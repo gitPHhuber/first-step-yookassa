@@ -34,6 +34,11 @@ def date_label(day: str | date) -> str:
     return f"{day.day} {MONTH_NAMES[day.month - 1]}"
 
 
+def patient_greeting(patient):
+    names = (patient or "").split()
+    return f"{names[0]}, здравствуйте." if names else "Здравствуйте."
+
+
 def decline_summary(patient, treatment, amount, stamp, waiting_for_link):
     who = (patient or "").strip() or f"Пациент без имени, {treatment or 'лечение'}"
     text = f"{who}, {rub(amount)}, {date_label(moscow_day(stamp))}: банк отказал"
@@ -78,8 +83,8 @@ def plan_lines(plan, shop, now):
 
 
 def plan_opening(issued, plan, shop, now, *, tail=None):
-    intro = f"Доктор {issued['doctor']} составил вам план лечения" if issued["doctor"] else "Клиника составила вам план"
-    lines = [f"{issued['patient'].split()[0]}, здравствуйте. {intro}: {issued['service']}, {rub(issued['total'])}."]
+    intro = f"Доктор {issued['doctor']} составил вам план лечения" if issued.get("doctor") else "Клиника составила вам план"
+    lines = [f"{patient_greeting(issued.get('patient'))} {intro}: {issued['service']}, {rub(issued['total'])}."]
     if plan["now"] < plan["total"]:
         lines.append("Платить всё сразу не нужно.")
     return "\n".join([*lines, *plan_lines(plan, shop, now), tail or f"Начнём с {rub(plan['now'])}?"])

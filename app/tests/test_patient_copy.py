@@ -19,11 +19,11 @@ from treatment import DEMO_EXAMPLES, PlanDraft, issue_plan
 class TemplateGrammarTests(unittest.TestCase):
     def test_doctor_names_are_not_inserted_after_inflected_titles(self):
         app = Path(__file__).resolve().parents[1]
-        for path in app.glob("*.py"):
+        for path in [*app.glob("*.py"), *app.glob("static/*.js")]:
             with self.subTest(path=path.name):
                 match = re.search(
-                    r"(?:у доктора|к доктору|доктору|к врачу|врачу)\s+\{|"
-                    r"(?:для|от)\s+\{[^}]*(?:patient|doctor|first_name)",
+                    r"(?:у доктора|к доктору|доктору|к врачу|врачу)\s+\$?\{|"
+                    r"(?:для|от)\s+\$?\{[^}]*(?:patient|doctor|first_name)",
                     path.read_text(encoding="utf-8"),
                     re.I,
                 )

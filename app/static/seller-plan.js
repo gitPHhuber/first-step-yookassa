@@ -33,11 +33,7 @@ function dateLabel(value) { return day.format(new Date(value + "T00:00:00Z")); }
 function capitalize(value) { return value.charAt(0).toLocaleUpperCase("ru") + value.slice(1); }
 function sendLabel(patient) {
   const first = capitalize(patient.trim().split(/\s+/, 1)[0]);
-  // shortcut: the common first-name endings below have unambiguous forms; use a neutral label for other names.
-  const ending = /ия$/iu.test(first) ? "и"
-    : /[ая]$/iu.test(first) ? "е"
-    : /й$/iu.test(first) ? "ю" : null;
-  return ending ? `Отправить ${first.slice(0, -1)}${ending} в Telegram` : `Отправить в Telegram · ${first}`;
+  return `Отправить в Telegram · ${first}`;
 }
 function shiftDate(value, days) {
   return new Date(Date.parse(value + "T00:00:00Z") + days * 86_400_000).toISOString().slice(0, 10);
@@ -297,11 +293,12 @@ function renderToday() {
   get("today").replaceChildren(...plans.map(plan => {
     const item = el("li");
     const who = el("div", "", "who");
-    const name = el(plan.web_url && !plan.opened && !plan.telegram_queued ? "button" : "b", plan.patient);
+    const patient = plan.patient?.trim() || "Пациент без имени";
+    const name = el(plan.web_url && !plan.opened && !plan.telegram_queued ? "button" : "b", patient);
     if (name.tagName === "BUTTON") {
       name.type = "button";
       name.className = "plan-person";
-      name.setAttribute("aria-label", `Показать QR плана · ${plan.patient}`);
+      name.setAttribute("aria-label", `Показать QR плана · ${patient}`);
       name.addEventListener("click", () => {
         resetDraft();
         source.value = "";
