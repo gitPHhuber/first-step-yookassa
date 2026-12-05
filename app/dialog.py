@@ -81,7 +81,7 @@ BUDGET = re.compile(r"(?:начать|внести|перв\w* (?:шаг|взн�
 PRICE_OBJECTION = re.compile(r"дорог|не потян|сумма кусается")
 HESITATION = re.compile(r"^нет\b|пока нет|не (?:хочу|готов|решил|собираюсь|буду)|отказываюсь|"
                          r"подумаю|сомневаюсь|не уверен|не знаю|не сейчас|страшно|боюсь|нет времени|"
-                         r"отложим|воздержусь|может быть позже|вернусь позже|сложно решиться|"
+                         r"отложим|подожд(?:ать|и|ите|ем|у)|воздержусь|может быть позже|вернусь позже|сложно решиться|"
                          r"не могу(?:\s+(?:пока|начать|решить|записаться|прийти|сейчас|оплатить))?\s*[.!…,]*$")
 REPLACEMENT = "Подготовить новую ссылку"
 BUTTON_TEXT = {CONSULT, DOCTOR, FULL, LATER, ACCEPT_OFFER, STAGES, "По этапам", REPLACEMENT,
@@ -1231,11 +1231,17 @@ class Dialog:
             state.update(patient_reminder=stamp, treatment_actions=[])
             return f"Хорошо. Напишу {date_label(due)}."
         reason = next((value for label, value in REASON_CHOICES.items() if text == folded(label)), None)
-        if state.get("pending_reason") and reason:
-            state.pop("pending_reason")
+        direct_price = (local == "offer" and PRICE_OBJECTION.search(text)
+                        and not (state.get("other_reason") or HESITATION.search(text)
+                                 or SALARY.search(text) or BUDGET.search(text)))
+        if direct_price:
+            reason = "expensive"
+        if (state.get("pending_reason") and reason) or direct_price:
+            state.pop("pending_reason", None)
             with self.store.db(write=True) as db:
                 db.execute("UPDATE treatment_plans SET reason=? WHERE chat_id=?", (reason, chat_id))
             if reason == "expensive":
+                state.pop("draft", None)
                 advance = rub(plan["now"])
                 state["treatment_actions"] = actions(f"Начать с {advance}", DOCTOR, LATER)
                 return "\n".join(("Понимаю, сумма большая. Всю её сразу платить не нужно.",

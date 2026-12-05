@@ -163,7 +163,7 @@ def transcripts(stand):
 
     case = opened()
     case.send("Дорого")
-    case.click("Дорого")
+    assert "Сейчас 20 000 ₽" in case.telegram.sent[-1]["text"]
     case.click("Пока думаю")
     case.followup(date(2027, 3, 2))
     case.followup(date(2027, 3, 3))
