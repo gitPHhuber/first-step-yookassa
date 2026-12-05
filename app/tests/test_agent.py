@@ -234,8 +234,13 @@ class AgentTests(unittest.TestCase):
 
     def test_other_payer_invoice_is_created_only_after_confirmation(self):
         _, view = self.read("Наша ассоциация оплатит за меня", ("finish", {"intent": "other_payer"}))
+        denied = turn(self.stand, self.chat, op="confirm", mode="auto", offer_id=view["offer_id"], email="own@example.com")
+        self.assertIn("по счёту", denied["messages"][-1]["text"])
+        view = turn(self.stand, self.chat, "Да")
+        self.assertEqual(view["patient_checkout"], "invoice")
         self.assertEqual(self.rows("SELECT kind FROM demo_operations"), [])
-        turn(self.stand, self.chat, op="confirm", mode="invoice", offer_id=view["offer_id"], email="own@example.com")
+        turn(self.stand, self.chat, op="confirm", mode=view["patient_checkout"],
+             offer_id=view["offer_id"], email="own@example.com")
         self.assertEqual(self.rows("SELECT kind FROM demo_operations"), [{"kind": "invoice"}])
 
     def test_model_date_is_checked_against_clinic_limits(self):

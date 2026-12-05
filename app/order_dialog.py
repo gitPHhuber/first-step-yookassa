@@ -50,6 +50,8 @@ class OrderDialog:
         treatment = offer.get("treatment")
         contact = turn.phone or turn.email
         mode = turn.mode
+        if treatment and state.get("invoice") and mode not in {None, "invoice"}:
+            return "Для этого предложения подтвердите оплату по счёту."
         now = self.service.now()
         parts = schedule(shop, offer, slot, now)
         if treatment and turn.op == "pay":

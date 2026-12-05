@@ -436,8 +436,13 @@ class Dialog:
         view = self.orders.present(view, chat, state) if self.orders else view
         if treatment:
             view["patient_stopped"] = bool(state.get("contact_opt_out"))
+            if view["invoice_requested"] and view["consent"]:
+                view["consent"] = {"invoice": view["consent"]["invoice"]}
             if view["offer_id"] and state.get("patient_checkout") == view["offer_id"]:
-                view["patient_checkout"] = "auto" if parts and "auto" in self.orders.sales.first_modes else "link"
+                if view["invoice_requested"]:
+                    view["patient_checkout"] = "invoice"
+                else:
+                    view["patient_checkout"] = "auto" if parts and "auto" in self.orders.sales.first_modes else "link"
             if view["payment_part"]:
                 amount = rub(view["payment_part"]["amount"])
                 fallback = any(m["status"] == "paused" and m["part"] == view["payment_part"]["id"] for m in view["mandates"])
@@ -1067,9 +1072,8 @@ class Dialog:
         if turn.op == "pay":
             return self.orders.checkout(self, chat, shop, state, turn, root)
         if local in {"invoice", "other_payer"}:
-            state["invoice"] = True
+            state.update(invoice=True, treatment_actions=[])
             if local == "other_payer":
-                state["treatment_actions"] = []
                 return (f"Другой человек или организация может оплатить первый платёж. "
                         f"Могу оформить счёт на {rub(plan['now'])} после вашего подтверждения.")
             return f"Могу выставить работодателю счёт на {rub(plan['now'])}. Оформить счёт?"
