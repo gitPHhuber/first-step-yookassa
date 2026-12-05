@@ -299,6 +299,25 @@ class AgentTests(unittest.TestCase):
                 self.assertIn(expected, reply)
         self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
 
+    def test_denied_read_does_not_prevent_lookup_of_the_patients_own_receipt(self):
+        self.pay()
+        reply, _ = self.read("Подскажите номер фискального документа",
+                             ("get_receipts", {"payment_id": "unrecognized-payment"}),
+                             ("finish", {"intent": "check", "topic": "receipt"}))
+        self.assertIn("Чек №", reply)
+        self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE arguments LIKE '%unrecognized-payment%'"), [])
+
+    def test_denied_read_does_not_prevent_preparing_a_scoped_refund(self):
+        self.pay()
+        reply, _ = self.read("Желаю получить деньги обратно за лечение",
+                             ("create_refund", {}),
+                             ("get_refund", {"id": "unrecognized-refund"}),
+                             ("finish", {"intent": "refund"}))
+        self.assertIn("Сумму возврата подтвердит клиника", reply)
+        self.assertEqual(self.rows("SELECT status,approved_at FROM refunds"),
+                         [{"status": "proposed", "approved_at": None}])
+        self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='refund'"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
