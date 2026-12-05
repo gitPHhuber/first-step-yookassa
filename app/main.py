@@ -5,6 +5,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI
 
+from demo import Demo, router
 from service import HERE, Service, Store
 
 
@@ -29,6 +30,9 @@ def app_factory() -> FastAPI:
 
     app = FastAPI(title="Первый шаг", lifespan=lifespan)
     app.state.service = service
+    if service.demo:
+        app.state.demo = Demo(service)
+        app.include_router(router(app.state.demo))
     app.state.chat_max_messages = limit
     app.state.seller_password = password
 
