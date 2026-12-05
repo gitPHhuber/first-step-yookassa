@@ -2,7 +2,7 @@ import json
 from datetime import date
 from uuid import uuid4
 
-from dialog import REASONS, date_label
+from dialog import date_label
 from payments import MCPError
 from service import iso, moscow_day, quote, rub, schedule
 

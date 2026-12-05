@@ -10,7 +10,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from payments import FIELD_TYPES, TOOLS, ident, money, parse_amount
+from payments import FIELD_TYPES, TOOLS, ident, parse_amount
 from service import iso, rub
 
 CARDS = {"4444", "4642"}

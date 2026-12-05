@@ -75,9 +75,9 @@ class GatewayTests(unittest.TestCase):
     def test_card_mask_parses_saved_method_and_ignores_unsaved_method(self):
         data = {"id": "p1", "status": "succeeded", "amount": money(10),
                 "payment_method": {"id": "abc", "saved": True, "card": {"last4": "4444"}}}
-        saved = normalize_operation(data, "payment")
+        saved = normalize_operation(data, "payment", demo=True)
         self.assertEqual((saved.method_id, saved.card_last4), ("abc", "4444"))
         data["payment_method"]["saved"] = False
         data["payment_method_id"] = "abc"
-        unsaved = normalize_operation(data, "payment")
+        unsaved = normalize_operation(data, "payment", demo=True)
         self.assertEqual((unsaved.method_id, unsaved.card_last4), (None, None))

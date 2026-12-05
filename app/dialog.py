@@ -307,7 +307,7 @@ class Dialog:
         if local == "disable":
             state.pop("draft", None)
             self.decision(chat_id, "Остановил списания", "Покупатель отозвал согласие", "Будущие ссылки доступны")
-            return "Будущих списаний в этом чате нет."
+            return self.orders.sales.disable(chat_id) if self.orders else "Будущих списаний в этом чате нет."
         if turn.op == "check" or local in {"check", "dispute", "expired"}:
             if self.orders:
                 return self.orders.check(chat, shop, state, root, text, expired=local == "expired",
@@ -391,7 +391,7 @@ class Dialog:
             response = "Передал запрос сотруднику. Он проверит условия."
             return f"Цена {rub(fallback_plan['total'])}, аванс от {rub(selected.minimum)}.\n{response}" if local == "rules" else response
         if local == "move":
-            return "Перенос доступен в карточке согласованной доплаты."
+            return self.orders.sales.postpone(chat_id) if self.orders else "Пока нет подтверждённого плана."
         if local == "invoice":
             if root and root["status"] != "canceled":
                 return "На этот заказ уже оформлена оплата. Проверьте её или обратитесь к сотруднику."

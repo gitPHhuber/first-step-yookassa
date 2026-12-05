@@ -21,6 +21,8 @@ TOOLS = {
     "get_refunds_list": ("", "limit next_cursor created_at_gte created_at_lte status payment_id"),
     "get_receipts": ("", "limit cursor created_at_gte created_at_lte status payment_id refund_id"),
 }
+LIVE_NAMES = {"get_payments_list": "get_payments", "get_refunds_list": "get_refunds"}
+DESCRIPTION_LIMITS = {"create_payment": 128, "create_invoice": 128, "create_refund": 250}
 FIELD_TYPES = {"amount": "object", "receipt": "object", "cart": "array", "limit": "integer"}
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 STATUSES = {
@@ -125,14 +127,19 @@ def normalize_operation(data: dict, kind: str, demo: bool = False) -> Operation:
             raise ValueError
     method_id = related_id = last4 = None
     if kind == "payment":
-        method = data.get("payment_method") or {}
-        saved = method.get("saved")
-        if saved is not False:
-            method_id = optional_id(data.get("payment_method_id") or (method.get("id") if saved is True else None))
-        if method_id:
-            last4 = data.get("card_last4") or (method.get("card") or {}).get("last4")
-            if last4 is not None and (not isinstance(last4, str) or not re.fullmatch(r"[0-9]{4}", last4)):
-                raise ValueError
+        method = data.get("payment_method")
+        nested = method if isinstance(method, dict) else {}
+        if demo:
+            saved = nested.get("saved")
+            if saved is not False:
+                method_id = optional_id(data.get("payment_method_id") or (nested.get("id") if saved is True else None))
+            card = nested.get("card")
+            if method_id:
+                last4 = data.get("card_last4") or (card.get("last4") if isinstance(card, dict) else None)
+                if last4 is not None and (not isinstance(last4, str) or not re.fullmatch(r"[0-9]{4}", last4)):
+                    raise ValueError
+        else:
+            method_id = optional_id(data.get("payment_method_id"))
     elif kind == "invoice":
         related_id = optional_id((data.get("payment_details") or {}).get("id"))
     else:
@@ -158,13 +165,15 @@ def normalize_receipt(data: dict) -> Receipt:
 
 
 class Gateway:
-    def __init__(self, url: str, token: str = "", *, demo=False, shop_id="", secret="", rest_transport=None):
+    def __init__(self, url: str, token: str = "", *, demo=False, shop_id="", secret="", rest_transport=None,
+                 transport=None):
         self.url = url
         self.token = token
         self.demo = demo
         self.shop_id = shop_id
         self.secret = secret
         self.rest_transport = rest_transport
+        self.transport = transport
 
     async def _request(self, name: str, arguments: dict):
         parsed = urlsplit(self.url)
@@ -172,7 +181,7 @@ class Gateway:
             raise MCPError("Для MCP ЮKassa нужны HTTPS и токен")
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         async with asyncio.timeout(12):
-            async with httpx.AsyncClient(headers=headers, timeout=10, trust_env=False) as http:
+            async with httpx.AsyncClient(headers=headers, timeout=10, trust_env=False, transport=self.transport) as http:
                 async with streamable_http_client(self.url, http_client=http) as (receive, send, _):
                     async with ClientSession(receive, send, read_timeout_seconds=timedelta(seconds=10)) as session:
                         await session.initialize()
@@ -200,11 +209,23 @@ class Gateway:
 
     def call(self, name: str, arguments: dict | None = None):
         try:
-            result = asyncio.run(self._request(name, arguments or {}))
+            args = dict(arguments or {})
+            limit = DESCRIPTION_LIMITS.get(name)
+            if limit is not None and "description" in args:
+                description = args["description"]
+                if not isinstance(description, str) or len(description) > limit:
+                    raise ValueError
+            wire_name = name if self.demo else LIVE_NAMES.get(name, name)
+            if not self.demo and name in LIVE_NAMES and "next_cursor" in args:
+                args["cursor"] = args.pop("next_cursor")
+            result = asyncio.run(self._request(wire_name, args))
             if not isinstance(result, dict):
                 raise ValueError
             if name == "tools/list":
-                return result
+                if self.demo:
+                    return result
+                internal_names = {wire: internal for internal, wire in LIVE_NAMES.items()}
+                return {internal_names.get(wire, wire): shape for wire, shape in result.items()}
             if name == "get_receipts" or name.endswith("_list"):
                 items = result["items"]
                 cursor = result.get("next_cursor")
@@ -237,5 +258,6 @@ class Gateway:
 
     def decline_reason(self, payment_id: str) -> str:
         data = self.rest_details(payment_id, "canceled")
-        reason = (data.get("cancellation_details") or {}).get("reason")
-        return BANK_REASONS.get(reason, "Банк не провёл списание")
+        details = data.get("cancellation_details")
+        reason = details.get("reason") if isinstance(details, dict) else None
+        return BANK_REASONS.get(reason if isinstance(reason, str) else None, "Банк не провёл списание")

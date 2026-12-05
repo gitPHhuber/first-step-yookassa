@@ -503,22 +503,44 @@ class Sales:
         self._match(order, operation, description=description, expected_id=remote)
         return operation
 
+    def _search_unidentified(self, order, attempt):
+        if self.service.demo:
+            return self._candidates(order, attempt), False
+        with self.store.db() as db:
+            last = db.execute(
+                "SELECT MAX(COALESCE(last_at,created)) FROM mcp_log WHERE order_id=? AND tool='get_payments_list'",
+                (order["id"],),
+            ).fetchone()[0]
+        if last is not None and self.service.now() - last < 15:
+            return None, True
+        try:
+            candidate = self._candidates(order, attempt)
+        except MCPError:
+            if last is None:
+                return None, True
+            raise
+        # A newly recorded operation can take time to appear in the provider's list.
+        return candidate, last is None
+
     def _resolve(self, order, plan, attempt, search):
         if attempt and attempt["mode"] == "invoice":
             return self._read_invoice(order, attempt)
         description = self.description(order, attempt)
         remote = attempt["remote_id"] if attempt else order["payment_id"]
         if not remote:
-            found = self._candidates(order, attempt)
+            found, waiting = self._search_unidentified(order, attempt)
+            if waiting:
+                return None
             if found:
                 self._attach_remote(order, attempt, found)
                 remote = found.id
                 self.decision(order["chat_id"], "Нашёл платёж после обрыва",
                               f"Код части {description} уже есть в ЮKassa", "Новый платёж не создаю", order["id"])
-            elif (attempt["mode"] in {"first", "first_save", "link", "fallback"} and attempt["expires"] > self.service.now()
+            elif (self.service.demo and attempt["mode"] in {"first", "first_save", "link", "fallback"}
+                  and attempt["expires"] > self.service.now()
                   and plan and plan["status"] == "active" and not self._blocked(order["chat_id"])
                   and self.terms_match(plan, self.service.shops[order["shop"]])):
-                # No operation matched on any page. Reissue only a manual link.
+                # The local stand has no delayed entries in its operations list.
                 self._send(order, plan, attempt)
                 remote = self.attempt(order["id"])["remote_id"]
             else:
@@ -549,6 +571,8 @@ class Sales:
                 return order
             try:
                 operation = self._resolve(order, plan, attempt, search)
+                if operation is None:
+                    return self.order(order_id)
                 self._apply(order, plan, attempt, operation)
             except CallLimit:
                 return self.order(order_id)
