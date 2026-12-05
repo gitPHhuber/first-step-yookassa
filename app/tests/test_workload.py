@@ -76,7 +76,7 @@ class WorkloadTests(unittest.TestCase):
             client = stand.client
             chat = client.post("/api/chats", json={"shop": "warm"}).json()["id"]
             path = f"/api/chats/{chat}/messages"
-            offer = client.post(path, json={"op": "quote", "stage": "short", "slot": "2027-07-10"}).json()
+            offer = client.post(path, json={"op": "quote", "stage": "long", "slot": "2027-07-10"}).json()
             pending = client.post(path, json={
                 "op": "confirm", "offer_id": offer["offer_id"], "mode": "link", "email": "buyer@example.test",
             }).json()

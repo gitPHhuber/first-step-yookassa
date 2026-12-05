@@ -170,7 +170,7 @@ class AutoWorker(Worker):
                     else:
                         db.execute("UPDATE mandates SET reconfirmed=? WHERE id=?", (now, m["id"]))
             agreements = ", ".join(map(summary, targets))
-            self.decision(chat_id, "Получил согласие покупателя", "Покупатель подтвердил условия с номером",
+            self.decision(chat_id, "Получил согласие пациента", "Пациент подтвердил условия с номером",
                           "Сумма, дата, услуга и карта из полномочия", root["id"])
             suffix = (" Больше ничего делать не нужно." if targets[0]["status"] == "active"
                       else " Отключить списания можно словом «стоп».")
@@ -346,7 +346,7 @@ class AutoWorker(Worker):
         if part["stage_confirmed"]:
             text = f"{when} должно пройти списание на {rub(order['amount'])}."
         else:
-            text = f"{when} по плану оплата {rub(order['amount'])}.\nЖду подтверждения этапа от продавца."
+            text = f"{when} по плану оплата {rub(order['amount'])}.\nЖду подтверждения этапа от клиники."
         if order["amount"] >= shop.large_payment_rub:
             text += "\n" + RECONFIRM
         if not self._movable(part, shop):

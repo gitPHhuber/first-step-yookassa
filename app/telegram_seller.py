@@ -414,7 +414,7 @@ class TelegramSeller:
         if self.plan_origin.startswith("https://"):
             lines.append(f"{self.plan_origin}/?{urlencode({'shop': row['shop'], 'start': plan['code']})}")
         if len(lines) == 1:
-            lines.append("Ссылка доступна в кабинете продавца.")
+            lines.append("Ссылка доступна в кабинете клиники.")
         response = self.transport("sendMessage", {
             "chat_id": row["chat"], "text": "\n".join(lines), "link_preview_options": {"is_disabled": True},
         })

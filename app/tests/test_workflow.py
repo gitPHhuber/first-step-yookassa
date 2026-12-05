@@ -60,19 +60,21 @@ class WorkflowTests(unittest.TestCase):
             self.assertLessEqual(len(reply.splitlines()), 4)
             self.assertEqual(reply.count("?"), 1)
 
-    def test_model_cannot_invent_full_package_price_as_budget(self):
-        with Stand(RecordedModel({"intent": "offer", "stage": "short", "amount": 20000})) as stand:
-            state = turn(stand, open_chat(stand, "warm"), "Сколько стоит пакет на 4 часа?")
-            self.assertEqual((state["plan"]["stage"], state["plan"]["now"]), ("short", 2500))
+    def test_model_cannot_invent_orthodontics_price_as_budget(self):
+        with Stand(RecordedModel({"intent": "offer", "stage": "long", "amount": 155_000})) as stand:
+            state = turn(stand, open_chat(stand, "warm"), "Сколько стоят элайнеры?")
+            self.assertEqual((state["plan"]["stage"], state["plan"]["now"]), ("long", 30_000))
 
     def test_store_asks_selection_and_accepts_date(self):
         with Stand() as stand:
-            chat = open_chat(stand, "warm")
+            shop = stand.service.shops["warm"]
+            shop.stages.append(shop.stages[0].model_copy(update={"id": "retainers", "name": "Ретейнеры"}))
+            chat = open_chat(stand, shop.id)
             state = turn(stand, chat, "Сколько стоит?")
             self.assertTrue(state["suggest_stages"])
             self.assertIsNone(state["plan"])
-            state = turn(stand, chat, op="quote", stage="short", slot="2027-07-10")
-            self.assertEqual(state["plan"]["now"], 2500)
+            state = turn(stand, chat, op="quote", stage="long", slot="2027-07-10")
+            self.assertEqual(state["plan"]["now"], 30_000)
             self.assertIsNotNone(state["offer_id"])
 
     def test_buyer_payment_claim_gets_a_check_before_a_new_offer(self):

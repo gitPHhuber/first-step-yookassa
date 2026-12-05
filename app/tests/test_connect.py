@@ -11,12 +11,13 @@ from tests.stand import Stand
 from tests.test_live_mcp_contract import Wire, response as wire_response, tool_result
 
 PRICE_TEXT = (
-    "Форма, мастерская.\n"
-    "Занятие 12 000 ₽, аванс 3 000 ₽.\n"
+    "Клиника зрения доктора Орлова.\n"
+    "Лазерная коррекция зрения 130 000 ₽, аванс 10 000 ₽ за диагностику и закрепление даты.\n"
+    "Остаток 120 000 ₽ перед операцией.\n"
     "Свободно 20 и 22 марта 2027, доплата за 3 дня, перенос и повтор на день, ссылка 30 минут.\n"
-    "Возврат за 5 рабочих дней. Заказанная глина до 650 ₽."
+    "Возврат за 5 рабочих дней. Заказанные расходные материалы до 650 ₽."
 )
-TOKEN = "training-connect-form"
+TOKEN = "training-connect-orlov"
 CLINIC_TOKEN = "training-connect-clinic"
 CLINIC_PRICE = (
     "Ладога, стоматология.\n"
@@ -25,14 +26,14 @@ CLINIC_PRICE = (
     "Возврат за 5 рабочих дней."
 )
 RULES = {
-    "name": "Форма", "kind": "Мастерская", "default_stage": "lesson",
-    "slots": ["2027-03-20", "2027-03-22"], "regulated_plan": False,
+    "name": "Клиника зрения доктора Орлова", "kind": "Лазерная коррекция зрения", "default_stage": "correction",
+    "slots": ["2027-03-20", "2027-03-22"], "regulated_plan": True,
     "lead_days": 3, "retry_days": 1, "move_days": 1, "link_minutes": 30, "refund_days": 5,
     "stages": [{
-        "id": "lesson", "name": "Занятие", "price": 12000, "minimum": 3000,
-        "remainder_due": "До занятия", "aliases": ["занятие"],
+        "id": "correction", "name": "Лазерная коррекция зрения", "price": 130000, "minimum": 10000,
+        "remainder_due": "Перед операцией", "aliases": ["лазерная коррекция"],
     }],
-    "refund_expenses": [{"name": "Заказанная глина", "max_rub": 650}],
+    "refund_expenses": [{"name": "Заказанные расходные материалы", "max_rub": 650}],
     "tax_system_code": 6, "vat_code": 12,
 }
 CLINIC_RULES = RULES | {
@@ -246,9 +247,9 @@ class ConnectTests(unittest.TestCase):
             self.assertEqual(wire.calls(), [("get_payments", {"limit": 1})] * 2)
 
     def test_contradiction_keeps_shop_disabled(self):
-        question = {"question": "Какая цена занятия верна, 12 000 или 15 000 ₽?"}
+        question = {"question": "Какая цена коррекции верна, 130 000 или 150 000 ₽?"}
         with Stand(RecordedConnect(question)) as stand:
-            response = send_draft(stand, text=PRICE_TEXT + " Другая цена занятия 15 000 ₽.")
+            response = send_draft(stand, text=PRICE_TEXT + " Другая цена коррекции 150 000 ₽.")
             self.assertEqual(response.status_code, 201)
             self.assertEqual(response.json()["question"], question["question"])
             self.assertNotIn("id", response.json())
@@ -299,17 +300,18 @@ class ConnectTests(unittest.TestCase):
             activated = confirm(stand, draft)
             self.assertEqual(activated.status_code, 200)
             shop = draft["id"]
-            self.assertEqual(draft["rules"]["refund_expenses"], [{"name": "Заказанная глина", "max_rub": 650}])
+            self.assertEqual(draft["rules"]["refund_expenses"], [{"name": "Заказанные расходные материалы", "max_rub": 650}])
             self.assertEqual(stand.client.get(activated.json()["embed_path"]).status_code, 200)
             scoped = stand.client.get("/api/seller")
             self.assertEqual(scoped.status_code, 200, scoped.text)
             self.assertEqual(set(scoped.json()["shops"]), {shop})
             new = stand.client.post("/api/chats", json={"shop": shop}).json()
             response = stand.client.post(f"/api/chats/{new['id']}/messages", json={
-                "op": "quote", "stage": "lesson", "slot": "2027-03-20",
+                "op": "quote", "stage": "correction", "slot": "2027-03-20",
             })
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()["plan"]["now"], 3000)
+            plan = response.json()["plan"]
+            self.assertEqual((plan["now"], plan["total"], plan["remaining"]), (10_000, 130_000, 120_000))
 
     def test_expensive_total_is_not_an_amount_offered_for_the_first_payment(self):
         with Stand(RecordedConnect()) as stand:
@@ -317,8 +319,8 @@ class ConnectTests(unittest.TestCase):
             self.assertEqual(confirm(stand, draft).status_code, 200)
             chat = stand.client.post("/api/chats", json={"shop": draft["id"]}).json()["id"]
             for text, expected in [
-                ("12 тысяч дорого, можно оплатить по частям?", (3000, 9000)),
-                ("Могу внести 4 000 ₽ сейчас, остальное частями?", (4000, 8000)),
+                ("130 тысяч дорого, можно оплатить по частям?", (10_000, 120_000)),
+                ("Могу внести 12 000 ₽ сейчас, остальное частями?", (12_000, 118_000)),
             ]:
                 response = stand.client.post(f"/api/chats/{chat}/messages", json={"text": text})
                 self.assertEqual(response.status_code, 200)

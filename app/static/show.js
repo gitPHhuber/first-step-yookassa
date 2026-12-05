@@ -33,14 +33,14 @@ const paymentModes = {
   auto: "Списание с карты", retry: "Повторное списание", fallback: "Оплата по ссылке", link: "Оплата по ссылке",
 };
 const stepLabel = {
-  quote: "Рассчитать план", stage: "Этап подтверждён продавцом",
+  quote: "Рассчитать план", stage: "Этап подтверждён клиникой",
   followup: "Продолжить разговор после визита",
   tomorrow: "Перейти на следующий день", due: "Перевести часы на день списания",
 };
 const buyerWait = {
-  payment: "Ждём покупателя: оплата в телефоне",
-  consent: "Ждём покупателя: согласие на списания в телефоне",
-  reconfirm: "Ждём покупателя: подтверждение списания в телефоне",
+  payment: "Ждём пациента: оплата в телефоне",
+  consent: "Ждём пациента: согласие на списания в телефоне",
+  reconfirm: "Ждём пациента: подтверждение списания в телефоне",
 };
 const NETWORK_ERROR = "Связь с сервисом прервалась. Попробуйте ещё раз";
 let scene;
@@ -261,7 +261,7 @@ function buyerQuote() {
 function partStatus(part, extra, index) {
   if (extra?.returned) return ["paid", "возвращено"];
   if (extra?.verified_at || part.status === "succeeded") {
-    if (!index) return ["paid", "аванс оплачен"];
+    if (!index) return ["paid", "первый платёж внесён"];
     if (extra?.declined && extra.paid_with === "fallback") return ["paid", "оплачено другой картой"];
     if (["auto", "retry"].includes(extra?.paid_with)) return ["paid", "списано с карты"];
     return ["paid", "оплачено"];
@@ -269,7 +269,7 @@ function partStatus(part, extra, index) {
   if (extra?.declined) return ["fail", "банк отказал"];
   if (["canceled", "stopped"].includes(part.status)) return ["", "отменено"];
   const day = formatDay(part.due) || part.when;
-  if (!index) return ["next", day ? "аванс, " + day : "аванс"];
+  if (!index) return ["next", day ? "первый платёж, " + day : "первый платёж"];
   if (part.stage_index > 0 && day) return ["", day + ", по согласию"];
   return ["next", [part.stage_index === 0 ? "перед операцией" : "", day].filter(Boolean).join(", ") || "по плану"];
 }
@@ -361,10 +361,10 @@ function renderPlan() {
   const total = view?.plan?.total ?? scene.plan_total;
   $("stage").classList.toggle("is-declined", Boolean(failed));
   $("headline").textContent = scene.opening ? "Врач выдал план лечения"
-    : view?.plan_status === "cancel_requested" ? "Продавец проверяет возврат"
+    : view?.plan_status === "cancel_requested" ? "Клиника проверяет возврат"
     : view?.plan_status === "canceled" ? (returned ? "Возврат проведён" : "План отменён")
     : failed ? "Банк отказал в списании" : recovered ? "Доплата пришла с другой карты"
-    : received ? "Аванс оплачен" : buyerQuote();
+    : received ? "Первый платёж внесён" : buyerQuote();
   $("show-sum").hidden = total == null;
   $("received").textContent = total == null ? "" : numbers.format(received || total);
   $("plan-details").hidden = !ready;
@@ -373,7 +373,7 @@ function renderPlan() {
     const data = scene.parts || {};
     const root = data[view.order_id];
     const parts = [{
-      name: "Аванс", amount: view.plan.now, id: view.order_id, status: view.payment_status,
+      name: "Первый платёж", amount: view.plan.now, id: view.order_id, status: view.payment_status,
       due: root?.verified_at || root?.created || scene.start,
     }];
     if (view.schedule?.length) parts.push(...view.schedule);
@@ -521,7 +521,7 @@ function openSeller() {
     return;
   }
   const query = new URLSearchParams({embed: "1", shop: "show-room", chat: scene.chat_id});
-  openPanel("seller", "Кабинет продавца", "/seller?" + query);
+  openPanel("seller", "Кабинет клиники", "/seller?" + query);
 }
 function openFeed() {
   if (!$("open-feed").disabled) openPanel("feed", "Что сделал помощник");

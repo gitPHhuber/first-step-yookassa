@@ -84,13 +84,13 @@ class OrderDialog:
         claim = bool(text) and any(word in text for word in ("платил", "платили", "платила"))
         prefix = "Вы сказали, что уже платили.\n" if claim else ""
         if claim:
-            self.sales.decision(chat["id"], "Проверил заявленную оплату", "Покупатель сообщил об оплате",
+            self.sales.decision(chat["id"], "Проверил заявленную оплату", "Пациент сообщил об оплате",
                                 "Сначала сверяем известную операцию", root["id"] if root else None)
         if root is None:
             try:
                 self.sales.check_unlinked(chat["id"], shop.id)
             except MCPError:
-                return prefix + "Подтверждения оплаты пока нет. Уточните заказ у продавца."
+                return prefix + "Подтверждения оплаты пока нет. Уточните заказ в клинике."
             if dispute:
                 self.sales.handoff(chat["id"], None, "dispute")
             return prefix + "Подтверждения пока нет. Дата не закреплена."

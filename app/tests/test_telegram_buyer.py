@@ -108,8 +108,8 @@ class BuyerTelegramTests(unittest.TestCase):
             self.assertEqual(len(fake.sent), 1)
             self.assertEqual(fake.sent[0]["text"], (
                 "Анна, здравствуйте. Доктор Смирнов составил вам план лечения: имплантация, 340 000 ₽.\n\n"
-                "Платить всё сразу не нужно. Оплата идёт по шагам, каждая часть перед своим этапом:\n"
-                "1. 20 000 ₽ сейчас, закрепляет операцию на 10 марта\n"
+                "Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату\n"
+                "1. Первый платёж 20 000 ₽ закрепляет операцию на 10 марта\n"
                 "2. 100 000 ₽ до 7 марта, перед операцией\n"
                 "3. 220 000 ₽ до 7 июня, перед коронками"
             ))
@@ -131,7 +131,7 @@ class BuyerTelegramTests(unittest.TestCase):
             bot.poll_once()
             self.assertTrue(any(msg.get("reply_markup", {}).get("remove_keyboard") for msg in fake.sent))
             self.assertEqual(fake.sent[-1]["text"],
-                             "Первый шаг: 20 000 ₽. После оплаты закреплю операцию на 10 марта и пришлю чек")
+                             "Первый платёж: 20 000 ₽. После оплаты закреплю операцию на 10 марта и пришлю чек")
             link = urlsplit(self.button(fake, "Оплатить 20 000 ₽")["url"])
             path = link.path + "?" + link.query
             checkout_form = stand.client.get(path)

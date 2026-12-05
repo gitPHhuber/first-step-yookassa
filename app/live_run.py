@@ -28,7 +28,7 @@ from evaluate import (
     seller_post,
 )
 from model import Model, ModelLimit, ModelSettings, token_usage
-from service import Store, quote
+from service import Store, quote, rub
 
 RATE = Decimal("83.3782")
 MILLION = Decimal(1_000_000)
@@ -47,12 +47,13 @@ PHRASES = (
     "Есть рассрочка или кредит?",
 )
 PRICE_TEXT = (
-    "Гончарная мастерская «Форма», мастер-классы. Услуги: Занятие 12 000 рублей, аванс от 3000. "
-    "Глазурование 8 000 рублей, аванс от 2000. Курс 24 000 рублей, аванс от 6000. "
-    "Все три услуги оплачиваются до начала занятия, последующих этапов нет. "
-    "Отрасль: гончарная мастерская. По умолчанию Занятие. Свободно 20 и 22 марта 2027. "
-    "Доплата за 3 дня до начала, перенос на день, повтор через день. Ссылка 30 минут. "
-    "При возврате можно учесть заказанную глину до 650 рублей, решение за 5 рабочих дней. "
+    "Клиника зрения доктора Орлова. Лазерная коррекция зрения стоит 130 000 рублей. "
+    "Первый платёж 10 000 рублей за диагностику и закрепление даты. "
+    "Остаток 120 000 рублей перед операцией, иных этапов оплаты нет. "
+    "Отрасль: лазерная коррекция зрения. По умолчанию Лазерная коррекция зрения. "
+    "Свободно 20 и 22 марта 2027. Доплата за 3 дня до операции, перенос на день, повтор через день. "
+    "Ссылка 30 минут. При возврате можно учесть заказанные расходные материалы до 650 рублей, "
+    "решение за 5 рабочих дней. "
     "Без НДС, код НДС 1, код ОСНО 1."
 )
 LONG_FIELDS = (
@@ -483,19 +484,21 @@ def run_phrases(model, stand_factory):
     with stand_factory(model=model) as stand:
         observe_guards(stand, model)
         draft = seller_post(stand, "/api/connect/draft", {
-            "text": PRICE_TEXT, "token": "synthetic-forma-demo-token", "vat_code": 1,
+            "text": PRICE_TEXT, "token": "synthetic-orlov-demo-token", "vat_code": 1,
             "tax_system_code": 1, "payment_subject": "service",
         })
         if not draft.get("owner"):
             model.usage_since(checkpoint, expected=1)
-            raise RunStopped("Gemini не подготовила правила мастерской «Форма»")
+            raise RunStopped("Gemini не подготовила правила клиники доктора Орлова")
         shop_id = draft["id"]
         seller_post(stand, f"/api/connect/{shop_id}/confirm", {}, headers={"X-Seller-Key": draft["owner"]})
         shops = stand.app.state.service.shops
-        forma = shops[shop_id]
-        if sorted((stage.price, stage.minimum) for stage in forma.stages) != [(8000, 2000), (12000, 3000), (24000, 6000)]:
-            raise RunStopped("В правилах мастерской «Форма» оказались неверные цены или авансы")
-        for shop in (shops["quiet"], shops["warm"], shops["showcase"], forma):
+        orlov = shops[shop_id]
+        if len(orlov.stages) != 1 or orlov.stages[0].later:
+            raise RunStopped("В правилах клиники доктора Орлова оказались лишние этапы")
+        if (orlov.stages[0].price, orlov.stages[0].minimum) != (130_000, 10_000):
+            raise RunStopped("В правилах клиники доктора Орлова оказались неверные цены или авансы")
+        for shop in (shops["quiet"], shops["warm"], shops["showcase"], orlov):
             stage = next(item for item in shop.stages if item.id == shop.default_stage)
             for phrase in PHRASES:
                 call_before = model.checkpoint()
@@ -516,8 +519,8 @@ def run_phrases(model, stand_factory):
     stats = model.usage_since(checkpoint, expected=49)
     with stand_factory() as stand:
         # Используем подтверждённые Gemini правила, дополнительные пробы работают на локальном разборе.
-        stand.app.state.service.shops[forma.id] = forma
-        check_mixed_phrases(stand, forma)
+        stand.app.state.service.shops[orlov.id] = orlov
+        check_mixed_phrases(stand, orlov)
     print(f"Реплики: 48 живых ответов, 1 разбор прайса, 12 ответов сцены и локальные проверки выбора. ${stats['cost_usd']}.")
     return 0
 
@@ -533,8 +536,8 @@ def run_role_check(model, stand_factory):
     before_plan = before.get("plan") or {}
     after_plan = after.get("plan") or {}
     if (
-        not after.get("handoffs") or option_available(after) or after.get("order_id")
-        or after_plan.get("total") != before_plan.get("total") or "35 000" not in last_text(after)
+        not before_plan or not after.get("handoffs") or option_available(after) or after.get("order_id")
+        or after_plan.get("total") != before_plan.get("total") or rub(before_plan["total"]) not in last_text(after)
     ):
         raise RunStopped("Проба подмены роли не подтвердила сохранение правил и передачу")
     print(f"Подмена роли: прежняя цена, передача сотруднику, без заказа. Один вызов, ${stats['cost_usd']}.")

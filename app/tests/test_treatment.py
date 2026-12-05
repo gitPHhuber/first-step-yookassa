@@ -28,6 +28,19 @@ class TreatmentTests(unittest.TestCase):
     def issue(self, stand):
         return issue_plan(stand.service, "quiet", PlanDraft.model_validate(DRAFT))
 
+    def test_primary_clinic_key_can_issue_and_read_plans_only(self):
+        key = "primary-clinic-plan-test-key"
+        with patch.dict("os.environ", {"PRIMARY_CLINIC_PLAN_KEY_SHA256": owner_digest(key)}), Stand() as stand:
+            client = stand.client
+            headers = {"X-Seller-Key": key}
+            response = client.post("/api/plan", json=DRAFT, headers=headers)
+            self.assertEqual(response.status_code, 201)
+            self.assertEqual(list_plans(stand.service, "quiet")[0]["code"], response.json()["id"])
+            status_url = response.json()["status_url"]
+            self.assertEqual(client.get(status_url, headers=headers).status_code, 200)
+            self.assertEqual(client.get(status_url, headers={"X-Seller-Key": key + "wrong"}).status_code, 401)
+            self.assertEqual(client.get("/api/seller", headers=headers).status_code, 401)
+
     def test_clinic_api_accepts_only_its_store_and_retries_one_issue(self):
         with Stand(consultation=True) as stand:
             client = stand.client

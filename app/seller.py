@@ -1,10 +1,13 @@
 import hashlib
 import json
+import os
+import re
 import time
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from secrets import compare_digest
 from typing import Annotated, Literal
 from urllib.parse import urlencode
 
@@ -331,6 +334,9 @@ class TreatmentSend(BaseModel):
 def seller_router(service, sales, worker, model, password: str) -> APIRouter:
     routes = APIRouter()
     store = service.store
+    plan_key_hash = os.getenv("PRIMARY_CLINIC_PLAN_KEY_SHA256", "")
+    if plan_key_hash and not re.fullmatch(r"[a-f0-9]{64}", plan_key_hash):
+        raise ValueError("Укажите SHA-256 ключа в PRIMARY_CLINIC_PLAN_KEY_SHA256")
 
     @routes.get("/seller")
     def seller_page(request: Request):
@@ -421,8 +427,12 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         }
 
     def clinic_shop(request):
-        shop_id = shop_for_key(service, request.headers.get("X-Seller-Key", ""))
-        if shop_id not in service.shops:
+        key = request.headers.get("X-Seller-Key", "")
+        shop_id = shop_for_key(service, key)
+        if shop_id is None and plan_key_hash and 20 <= len(key) <= 120:
+            if compare_digest(owner_digest(key), plan_key_hash):
+                shop_id = service.primary_shop
+        if shop_id == SHOW or shop_id not in service.shops:
             raise HTTPException(401, "Укажите действующий код магазина в X-Seller-Key")
         return service.shops[shop_id]
 

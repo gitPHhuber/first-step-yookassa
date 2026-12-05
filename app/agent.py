@@ -644,7 +644,7 @@ class BuyerTools:
                 amount = self.service.refunds.propose_duplicate(order_id, duplicate, original_id=original)
                 if amount:
                     self.human = True
-                    return f"Нашёл две оплаты одной части. Возврат лишних {rub(Decimal(amount) / 100)} подтвердит продавец."
+                    return f"Нашёл две оплаты одной части. Возврат лишних {rub(Decimal(amount) / 100)} подтвердит клиника."
             review = True
         if review and len([item for item in values.values() if item.status == "succeeded"]) > 1:
             self.sales.handoff(self.chat_id, self.root_id, "refund_review")

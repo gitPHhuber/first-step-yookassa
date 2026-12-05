@@ -108,7 +108,7 @@ class Worker(Sales):
         )
         amount = rub(order["amount"])
         if not part["stage_confirmed"]:
-            return f"{when} по плану оплата {amount}.\nЖду подтверждения этапа от продавца."
+            return f"{when} по плану оплата {amount}.\nЖду подтверждения этапа от клиники."
         return f"{when} пришлю ссылку для оплаты {amount}."
 
     def _process_part(self, order, plan, part, shop, now):
@@ -123,10 +123,10 @@ class Worker(Sales):
             with self.store.db(write=True) as db:
                 first = self._handoff(db, order["chat_id"], order["id"], "stage_unconfirmed", now)
                 if first:
-                    self._message(db, order["chat_id"], "Продавец ещё проверяет этап. Оплата пока не началась.")
+                    self._message(db, order["chat_id"], "Клиника ещё проверяет этап. Оплата пока не началась.")
             if first:
                 self.decision(order["chat_id"], "Жду подтверждения этапа",
-                              "Срок оплаты наступил, а этап ещё не подтверждён", "Этап подтверждает продавец", order["id"])
+                              "Срок оплаты наступил, а этап ещё не подтверждён", "Этап подтверждает клиника", order["id"])
             return
         if moscow_day(now) >= date.fromisoformat(part["service_day"]):
             with self.store.db(write=True) as db:
@@ -146,7 +146,7 @@ class Worker(Sales):
                 self._message(db, order["chat_id"], text)
         if changed:
             self.decision(order["chat_id"], "Напомнил об оплате", "Приближается дата оплаты части",
-                          "Напоминание по срокам продавца", order["id"])
+                          "Напоминание по срокам клиники", order["id"])
 
     def confirm_stage(self, order_id: str) -> bool:
         with self.store.lock:

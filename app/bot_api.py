@@ -122,7 +122,7 @@ def bot_router(dialog, web_app_tokens):
     @routes.post("/tg/chat")
     def open_chat(data: MiniAppOpen):
         if data.shop == "show-room" or data.shop not in service.shops:
-            raise HTTPException(404, "Продавец не найден")
+            raise HTTPException(404, "Клиника не найдена")
         with store.lock:
             with store.db() as db:
                 row = db.execute("SELECT token FROM buyer_tg_bots WHERE shop=?", (data.shop,)).fetchone()

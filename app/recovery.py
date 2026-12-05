@@ -22,7 +22,7 @@ class RecoveryWorker(AutoWorker):
                     "AND part_id IN (SELECT id FROM installments WHERE plan_id=?)", (root["id"],),
                 )
                 self._clear_auto_approvals(db, root["id"])
-            self.decision(chat_id, "Отключил списания", "Покупатель написал «стоп».",
+            self.decision(chat_id, "Отключил списания", "Пациент написал «стоп».",
                           "Согласие можно отозвать в любое время.", root["id"])
             return "Будущие списания отключены. План сохраняется, оплачивать можно по ссылкам."
 
@@ -53,7 +53,7 @@ class RecoveryWorker(AutoWorker):
                 return "Перенос выходит за срок оплаты до этапа."
             self._update_part(order, plan, earliest, shop, now, order["amount"], due,
                               earliest["service_day"], moved=True)
-            self.decision(chat_id, "Перенёс срок оплаты", "Покупатель попросил другую дату",
+            self.decision(chat_id, "Перенёс срок оплаты", "Пациент попросил другую дату",
                           "Один перенос до этапа, списание по новому согласию", order["id"])
             return (f"Перенёс оплату «{earliest['name']}» на {date_label(moscow_day(due))}. "
                     "Сумма прежняя. Для списания подтвердите новое полномочие.")
@@ -104,7 +104,7 @@ class RecoveryWorker(AutoWorker):
                 self._seed_mandates(db, plan, plan["method_id"], plan["card_last4"], now)
             if not moved:
                 self._message(db, order["chat_id"],
-                              "Продавец изменил условия части. Проверьте сумму и дату. Для списания нужно новое согласие.")
+                              "Клиника изменила условия части. Проверьте сумму и дату. Для списания нужно новое согласие.")
 
     @staticmethod
     def _clear_auto_approvals(db, root_id):
@@ -271,7 +271,7 @@ class RecoveryWorker(AutoWorker):
             needs_review = updated["approval_needed"] == "link" and order["approval_needed"] != "link"
             if has_link or needs_review:
                 hold = "до повторной проверки" if shop.demo_minutes else f"до {date_label(moscow_day(end))}"
-                action = "Можно оплатить другой картой." if has_link else "Продавец проверяет ссылку."
+                action = "Можно оплатить другой картой." if has_link else "Клиника проверяет ссылку."
                 self.message(order["chat_id"], f"Банк не провёл списание.\nМесто за вами {hold}.\n{action}")
                 self.decision(order["chat_id"], "Предложил оплатить другой картой", "Банк не провёл списание",
                               "После отказа одна ссылка. Новое списание требует нового согласия.", order["id"])

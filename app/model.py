@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from config import Shop
 from service import MOSCOW, Store, iso
 
-LIMIT_MESSAGE = "Лимит помощника исчерпан. Попробуйте позже или обратитесь к продавцу."
+LIMIT_MESSAGE = "Лимит помощника исчерпан. Попробуйте позже или обратитесь в клинику."
 RESPONSE_ERROR = "Модель не вернула ожидаемые данные"
 CARD_NUMBER = re.compile(r"(?<!\d)(?:\d[ -]?){12,19}(?!\d)")
 QUESTION_FALLBACK = "Уточните противоречивые условия и заполните данные для чека."

@@ -148,7 +148,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.stand.client.post(operation.url, data={"card": "4444"}).status_code, 303)
         reply, _ = self.read("Кажется, заплатила два раза", ("get_payments_list", {}),
                              ("create_refund", {}), ("finish", {"intent": "refund", "topic": "payment"}))
-        self.assertIn("подтвердит продавец", reply)
+        self.assertIn("подтвердит клиника", reply)
         self.assertEqual(self.sales._plan(root["id"])["status"], "active")
         row, = self.rows("SELECT id,amount FROM refunds WHERE status='proposed'")
         self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='refund'"), [])

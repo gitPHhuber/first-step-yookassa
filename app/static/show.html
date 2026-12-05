@@ -22,8 +22,8 @@
     <a class="source" href="/">Вернуться к чату</a>
   </div>
   <main id="stage" class="photo-stage" hidden>
-    <section id="screen" aria-label="Телефон покупателя">
-      <iframe id="buyer" title="Чат покупателя"></iframe>
+    <section id="screen" aria-label="Телефон пациента">
+      <iframe id="buyer" title="Чат пациента"></iframe>
       <section id="telegram-mirror" class="app is-presentation" aria-label="Разговор в Telegram" hidden>
         <header class="shop"><h2 class="h2" id="mirror-title">Telegram</h2></header>
         <div class="chat"><ol class="chat-history" id="mirror-messages" aria-label="Сообщения"></ol></div>
@@ -46,6 +46,7 @@
         <time id="today" aria-label="Дата стенда"></time>
         <span class="show-environment">Учебный стенд</span>
       </div>
+      <p class="show-step">Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату</p>
       <div class="show-actions" role="group" aria-label="Управление показом">
         <button type="button" id="open-feed" class="show-link" aria-haspopup="dialog" aria-keyshortcuts="L">Лента</button>
         <button type="button" id="open-payments" class="show-link" aria-haspopup="dialog">Платежи</button>
@@ -56,7 +57,7 @@
           <div class="more-actions">
             <button type="button" class="btn ghost s" id="follow-telegram" aria-pressed="false">Разговор в Telegram</button>
             <a id="telegram-qr" hidden></a>
-            <button type="button" class="btn ghost s" data-action="stage">Этап подтверждён продавцом</button>
+            <button type="button" class="btn ghost s" data-action="stage">Этап подтверждён клиникой</button>
             <button type="button" class="btn ghost s" data-action="drop" aria-pressed="false">Обрыв связи</button>
             <button type="button" class="btn ghost s" data-action="decline" aria-pressed="false">Карта откажет</button>
             <button type="button" class="btn ghost s" data-action="reset" aria-keyshortcuts="R">Начать заново</button>
@@ -94,7 +95,7 @@
     <header><h2 id="panel-title" class="h2"></h2><button class="x" id="panel-close" aria-label="Закрыть" type="button">
       <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#close"/></svg>
     </button></header>
-    <iframe id="panel-frame" title="Кабинет продавца" hidden></iframe>
+    <iframe id="panel-frame" title="Кабинет клиники" hidden></iframe>
     <div id="feed" hidden>
       <p id="feed-empty">Ожидает расчёта. Здесь появятся решения по плану и ответы ЮKassa.</p>
       <table class="t" id="feed-table" hidden>

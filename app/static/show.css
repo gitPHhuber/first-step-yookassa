@@ -28,6 +28,7 @@ html:has(body.show), .show { height: 100%; margin: 0; overflow: hidden; backgrou
 }
 .show-title, .show-actions { display: flex; align-items: center; gap: 20px; }
 .show-title b { font-weight: 500; color: var(--paper); }
+.show-step { position: absolute; top: 100%; left: 0; margin: 8px 0 0; font-size: 17px; }
 .show-link {
   border: 0; padding: 6px 0; background: transparent; color: var(--mist);
   font-size: 20px; cursor: pointer; text-underline-offset: 4px;

@@ -17,13 +17,14 @@
         <svg viewBox="0 0 26 14" aria-hidden="true"><circle cx="3" cy="11" r="2" fill="currentColor" stroke="none"/><path d="M5 11h6c4 0 3-8 8-8"/><circle cx="22" cy="3" r="2.4"/></svg>
         Первый шаг
       </a>
-      <a class="link small" href="/seller">Кабинет продавца</a>
+      <a class="link small" href="/seller">Кабинет клиники</a>
     </header>
 
     <header class="hero connect-hero">
       <div>
         <h1 class="h1">Подключить магазин</h1>
         <p class="muted">Введите MCP-токен магазина и условия оплаты.</p>
+        <p class="small muted"><strong>Кому подходит</strong> · Стоматология и ортодонтия, лазерная коррекция зрения, косметология, пластическая хирургия, ЭКО, реабилитация</p>
         <a class="link small" href="https://github.com/gitPHhuber/first-step-yookassa#из-программы-клиники-одним-запросом">Из программы клиники одним запросом</a>
       </div>
     </header>
@@ -54,6 +55,11 @@
                         aria-describedby="terms-help connect-terms-error"></textarea>
               <p class="muted small" id="terms-help">Для отмены укажите виды расходов и лимиты. Например, заказанные материалы до 2 000 ₽.</p>
               <p class="err" id="connect-terms-error" hidden></p>
+              <details class="fold">
+                <summary>Примеры планов клиник</summary>
+                <p class="small"><strong>Центр ортодонтии доктора Ильиной</strong> · Элайнеры за 280 000 ₽. Первый платёж 30 000 ₽, 125 000 ₽ перед изготовлением и 125 000 ₽ перед вторым набором.</p>
+                <p class="small"><strong>Клиника зрения доктора Орлова</strong> · Лазерная коррекция за 130 000 ₽. Первый платёж 10 000 ₽ за диагностику и дату, 120 000 ₽ перед операцией.</p>
+              </details>
               <label class="label"><input type="checkbox" name="consultation_required">
                 Сумму называет специалист после консультации
               </label>
@@ -103,7 +109,7 @@
                   <option value="managed">Передать помощнику управление ботом</option>
                   <option value="external">Оставить ваш бот и добавить помощника через API</option>
                 </select>
-                <label class="label" for="connect-bot-token">Токен бота для покупателей</label>
+                <label class="label" for="connect-bot-token">Токен бота для пациентов</label>
                 <input id="connect-bot-token" class="field" name="telegram_bot_token" type="password"
                        maxlength="256" autocomplete="new-password" aria-describedby="connect-telegram_bot_token-error">
                 <p class="err" id="connect-telegram_bot_token-error" hidden></p>
@@ -116,7 +122,7 @@
                 <label><input type="checkbox" name="require_link_approval"> Подтверждать каждую ссылку</label>
                 <label><input type="checkbox" name="require_auto_approval"> Подтверждать каждое списание</label>
                 <p class="muted small">Возврат всегда подтверждает менеджер.</p>
-                <label class="label" for="connect-threshold">Доплата, для которой спрашивать покупателя, ₽</label>
+                <label class="label" for="connect-threshold">Доплата, для которой спрашивать пациента, ₽</label>
                 <input id="connect-threshold" class="field" name="large_payment_rub" type="number" step="1" min="1" max="1000000000"
                        value="100000" aria-describedby="connect-large_payment_rub-error">
                 <p class="err" id="connect-large_payment_rub-error" hidden></p>
@@ -227,7 +233,7 @@
               <div>
                 <h3 class="h3">Ссылка на чат</h3>
                 <a class="link" id="ready-chat" href="/"></a>
-                <p class="muted">Отправьте покупателю ссылку или предложите навести камеру на QR-код.</p>
+                <p class="muted">Отправьте пациенту ссылку или предложите навести камеру на QR-код.</p>
                 <p class="err" id="qr-error" hidden>QR-код не удалось подготовить. Ссылка на чат готова.</p>
               </div>
               <div id="ready-qr"></div>
@@ -255,7 +261,7 @@
             <h3 class="h3">Здесь появится черновик</h3>
             <p class="muted">По вашему прайсу соберём список услуг, суммы оплат, даты и условия возврата.</p>
           </section>
-          <aside class="phone" id="connect-preview" aria-label="Образец чата покупателя">
+          <aside class="phone" id="connect-preview" aria-label="Образец чата пациента">
             <div class="screen connect-preview">
               <p class="small muted">Первый шаг</p>
               <h3 class="h2" id="preview-name">Оплата по этапам</h3>

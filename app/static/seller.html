@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Кабинет продавца · Первый шаг</title>
+  <title>Кабинет клиники · Первый шаг</title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/seller.css">
   <script src="/static/qrcodegen.js" defer></script>
@@ -24,7 +24,7 @@
   </header>
 
   <section id="seller-login" class="seller-login" hidden>
-    <h1 class="h1">Вход в магазин</h1>
+    <h1 class="h1">Вход в кабинет клиники</h1>
     <p class="muted">Введите код, полученный при подключении.</p>
     <form>
       <label for="seller-key">Код доступа</label>
@@ -36,7 +36,7 @@
   </section>
 
   <div id="seller-heading" class="hero" hidden>
-    <div><h1 class="h1">Кабинет продавца</h1><p class="muted">Деньги, согласования и спорные платежи по вашим магазинам</p></div>
+    <div><h1 class="h1">Кабинет клиники</h1><p class="muted">Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату</p></div>
     <div class="seller-controls">
       <a class="btn s" id="seller-treatment-link" href="/seller/plan" hidden>План после консультации</a>
       <button class="link" id="seller-switch" type="button">Сменить вход</button>
@@ -46,7 +46,7 @@
 
   <p id="seller-status" class="seller-status" role="status" hidden></p>
   <p id="seller-error" class="seller-error" role="alert" hidden></p>
-  <a id="seller-login-link" class="link" href="/seller/login" hidden>Войти в магазин</a>
+  <a id="seller-login-link" class="link" href="/seller/login" hidden>Войти в кабинет клиники</a>
 
   <div id="seller-dashboard" hidden>
     <section class="block seller-workload" id="seller-workload" aria-labelledby="seller-workload-title" hidden>
@@ -91,7 +91,7 @@
       <ul class="rows plain" id="seller-queue"></ul>
     </section>
     <section class="block" aria-labelledby="seller-plans-title">
-      <div class="block-head"><h2 class="h2" id="seller-plans-title">Планы покупателей</h2><span class="count" id="seller-plans-count"></span></div>
+      <div class="block-head"><h2 class="h2" id="seller-plans-title">Планы пациентов</h2><span class="count" id="seller-plans-count"></span></div>
       <ul class="plans big" id="seller-plans"></ul>
     </section>
     <section class="block" id="seller-telegram" hidden></section>
@@ -100,7 +100,7 @@
       <details class="fold"><summary>Журнал вызовов MCP</summary><div id="seller-log"></div></details>
       <details class="fold"><summary>Доплаты и даты этапов</summary><div id="seller-parts"></div></details>
       <details class="fold"><summary>История возвратов и проверок</summary><div id="seller-history"></div></details>
-      <details class="fold"><summary>Почему уходили покупатели</summary><div id="seller-objections"></div></details>
+      <details class="fold"><summary>Почему уходили пациенты</summary><div id="seller-objections"></div></details>
       <details class="fold"><summary>Сводка и уведомления</summary><div id="seller-summary"></div></details>
       <details class="fold" id="seller-demo" hidden><summary>Режим показа</summary><div id="seller-demo-controls"></div></details>
     </section>

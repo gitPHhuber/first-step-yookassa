@@ -98,7 +98,7 @@ class ShowroomTests(unittest.TestCase):
             self.turn(stand, chat, text="да", mandate_ids=ids)
             premature = stand.client.post("/api/show", json={"action": "due", "chat": chat}, auth=AUTH)
             self.assertEqual(premature.status_code, 409)
-            self.assertIn("Этап подтверждён продавцом", premature.json()["detail"])
+            self.assertIn("Этап подтверждён клиникой", premature.json()["detail"])
             self.action(stand, "stage", chat)
             self.assertEqual(self.action(stand, "tomorrow", chat)["date"], "2027-03-06")
             stand.app.state.showroom.worker.tick(chat)
@@ -192,15 +192,15 @@ class ShowroomTests(unittest.TestCase):
 
     def test_checkout_returns_to_the_same_chat_for_each_store_and_invoice(self):
         with Stand() as stand:
-            merchant = load_shops(HERE / "shops")["warm"].model_copy(deep=True, update={"id": "test-form"})
+            merchant = load_shops(HERE / "shops")["warm"].model_copy(deep=True, update={"id": "test-clinic"})
             stand.service.shops[merchant.id] = merchant
-            stand.service.tokens[merchant.id] = "test-form-training"
+            stand.service.tokens[merchant.id] = "test-clinic-training"
             with stand.store.db(write=True) as db:
                 db.execute("INSERT INTO merchants VALUES(?,?,?,?,1)",
                            (merchant.id, merchant.model_dump_json(), stand.service.tokens[merchant.id], "owner-test"))
             for shop, stage, slot, mode, surface in (
                 ("quiet", "first", "2027-03-12", "link", None),
-                ("warm", "short", "2027-07-10", "invoice", "embed"),
+                ("warm", "long", "2027-07-10", "invoice", "embed"),
                 (merchant.id, "long", "2027-07-17", "invoice", None),
             ):
                 opened = stand.client.post("/api/chats", json={"shop": shop}).json()

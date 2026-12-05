@@ -308,7 +308,7 @@ class Showroom:
                     self.worker.confirm_stage(part["id"])
                 else:
                     if not part["stage_confirmed"]:
-                        raise HTTPException(409, "Нажмите «Этап подтверждён продавцом»")
+                        raise HTTPException(409, "Нажмите «Этап подтверждён клиникой»")
                     if not part["reminded"]:
                         raise HTTPException(409, "Переведите часы и дождитесь напоминания")
                     self.set_time(max(self.scene_service.now(), part["due"]))
@@ -320,7 +320,7 @@ class Showroom:
         if not chat or chat != self.follow_chat():
             raise HTTPException(409, "Разговор в Telegram изменился. Обновите показ.")
         if action not in {"followup", "stage", "tomorrow", "due", "verify"}:
-            raise HTTPException(409, "Разговором управляет покупатель в Telegram.")
+            raise HTTPException(409, "Разговором управляет пациент в Telegram.")
         service, worker, dialog = self.service, self.service.worker, self.service.dialog
         part = self.next_part(chat, "quiet")
         with service.chat_time(chat):

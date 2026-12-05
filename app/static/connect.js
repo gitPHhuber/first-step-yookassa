@@ -163,7 +163,7 @@ function renderRules(value) {
     section("Даты и доплаты", lines([
       `Свободно ${value.slots.map(dateLabel).join(", ")}.`,
       `Доплата за ${days(value.lead_days)} до услуги. ${move}`,
-      `После отказа банка покупатель получит ссылку, если до услуги остаётся время. Срок оплаты ${days(value.retry_days)}. Первая ссылка действует ${value.link_minutes} мин.`,
+      `После отказа банка пациент получит ссылку, если до услуги остаётся время. Срок оплаты ${days(value.retry_days)}. Первая ссылка действует ${value.link_minutes} мин.`,
     ])),
     section("Возврат", lines([
       "Вернём оплату за неоказанные этапы за вычетом фактических расходов.",
@@ -174,7 +174,7 @@ function renderRules(value) {
       `Предмет расчёта «услуга». ${tax}, ${value.vat_code === 1 ? "без НДС" : `НДС ${vat}`}.`,
       value.require_link_approval ? "Менеджер подтверждает каждую ссылку." : "Помощник выдаёт ссылки по правилам магазина.",
       value.require_auto_approval ? "Менеджер подтверждает каждое списание." : "Помощник списывает по полномочию перед подтверждённым этапом.",
-      `Для доплаты от ${rub(value.large_payment_rub)} покупатель отвечает «да» на напоминание.`,
+      `Для доплаты от ${rub(value.large_payment_rub)} пациент отвечает «да» на напоминание.`,
     ])),
     section("После консультации", lines([
       value.consultation_required ? "Сумму называет специалист после консультации." : "Цены по прайсу.",
@@ -323,7 +323,7 @@ function showReady(result, owner) {
   const preview = byId("connect-preview");
   const frame = node("iframe");
   frame.src = result.embed_path;
-  frame.title = "Чат покупателя";
+  frame.title = "Чат пациента";
   frame.loading = "lazy";
   preview.setAttribute("aria-label", "Чат подключённого магазина");
   preview.replaceChildren(frame);

@@ -1,16 +1,12 @@
 {
-  "id": "warm", "name": "Тёплый кадр", "kind": "Свадебная фотостудия", "default_stage": "long",
-  "slots": ["2027-07-10", "2027-07-17"], "regulated_plan": false,
+  "id": "warm", "name": "Центр ортодонтии доктора Ильиной", "kind": "Ортодонтия", "default_stage": "long",
+  "slots": ["2027-07-10", "2027-07-17"], "regulated_plan": true,
   "link_minutes": 30, "refund_days": 5, "lead_days": 4, "retry_days": 1, "move_days": 1,
   "vat_code": 1, "tax_system_code": 1,
-  "stages": [
-    {"id": "long", "name": "Пакет 8 часов", "price": 35000, "minimum": 5000,
-     "remainder_due": "До съёмки", "aliases": ["8 час", "восемь час", "весь день", "35 тысяч"]},
-    {"id": "short", "name": "Пакет 4 часа", "price": 20000, "minimum": 2500,
-     "remainder_due": "До съёмки", "aliases": ["4 час", "четыре час", "полдня"]}
-  ],
-  "refund_expenses": [
-    {"name": "Заказанные печатные материалы", "max_rub": 1500},
-    {"name": "Предоплата аренды реквизита", "max_rub": 1000}
-  ]
+  "stages": [{
+    "id": "long", "name": "Элайнеры", "price": 155000, "minimum": 30000,
+    "remainder_due": "Перед изготовлением", "aliases": ["элайнер"],
+    "later": [{"name": "Второй набор элайнеров", "price": 125000, "months": 3}]
+  }],
+  "refund_expenses": [{"name": "Заказанные индивидуальные материалы", "max_rub": 1500}]
 }

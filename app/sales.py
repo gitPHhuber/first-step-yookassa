@@ -41,9 +41,9 @@ TOOL_INFO = {
     "create_payment": ("Подготовил оплату части", "Подготовить оплату части", "Сумма и срок из плана"),
     "get_payment": ("Проверил состояние платежа", "Убедиться, что деньги поступили", "Оплата только после сверки"),
     "get_payments_list": ("Сопоставил платежи с заказом", "Найти платёж по коду части", "Перед повтором сверяем все страницы"),
-    "create_invoice": ("Выставил счёт с данными для чека", "Счёт попросил покупатель", "Цена из плана"),
+    "create_invoice": ("Выставил счёт с данными для чека", "Счёт попросил пациент", "Цена из плана"),
     "get_invoice": ("Проверил оплату счёта", "Найти платёж по счёту", "Проверка связанного платежа"),
-    "create_refund": ("Отправил подтверждённый возврат", "Сумму одобрил продавец", "Возврат только по кнопке продавца"),
+    "create_refund": ("Отправил подтверждённый возврат", "Сумму одобрила клиника", "Возврат только после подтверждения клиники"),
     "get_refund": ("Проверил состояние возврата", "Убедиться, что возврат проведён", "Сверка суммы и платежа"),
     "get_refunds_list": ("Сверил ранее сделанные возвраты", "Учесть уже сделанные возвраты", "Не возвращаем больше доступного"),
     "get_receipts": ("Проверил регистрацию чека", "Узнать, зарегистрирован ли чек", "Чек на каждую оплату и возврат"),
@@ -258,7 +258,7 @@ class Sales:
         with self.store.lock:
             now = self.service.now()
             if chat["shop"] != shop.id or shop != self.service.shops.get(shop.id):
-                raise ValueError("Продавец не найден")
+                raise ValueError("Клиника не найдена")
             order = self.root(chat_id)
             if order is not None and (order["status"] != "canceled" or order["verified_at"] is not None):
                 return order["id"]
@@ -329,7 +329,7 @@ class Sales:
                 "(SELECT id FROM installments WHERE plan_id=?)", (plan["id"],),
             )
             if self._handoff(db, order["chat_id"], order["id"], "terms_changed", now):
-                self._message(db, order["chat_id"], "Продавец изменил условия. Для новых оплат нужно согласовать план заново.")
+                self._message(db, order["chat_id"], "Клиника изменила условия. Для новых оплат нужно согласовать план заново.")
 
     def description(self, order, attempt) -> str:
         if attempt:
@@ -401,7 +401,7 @@ class Sales:
                     db.execute("UPDATE orders SET status='creating',expires=?,approval_needed=NULL WHERE id=?", (expires, order_id))
             if needs_approval:
                 if order["approval_needed"] != kind:
-                    self.decision(order["chat_id"], "Жду подтверждения продавца",
+                    self.decision(order["chat_id"], "Жду подтверждения клиники",
                                   "Такой платёж проверяет менеджер", "Правило подтверждений магазина", order_id)
                 return self.order(order_id)
             attempt = self.attempt(order_id)
@@ -635,7 +635,7 @@ class Sales:
                            (operation.id, now, order_id))
                 if not allowed:
                     self._handoff(db, chat_id, order_id, "terms_changed", now)
-                    message = f"Оплата {rub(order['amount'])} подтверждена. Условия изменились, оплату проверит продавец."
+                    message = f"Оплата {rub(order['amount'])} подтверждена. Условия изменились, оплату проверит клиника."
                 elif plan and plan["status"] != "active":
                     self._handoff(db, chat_id, order_id, "late", now)
                     message = f"Оплата {rub(order['amount'])} подтверждена. План остановлен, сумму проверит сотрудник."

@@ -196,7 +196,7 @@ function setBusy(next) {
     status.append(dots);
   } else {
     status.textContent = !view ? "Открываем чат"
-      : view.plan_status === "cancel_requested" ? "Возврат проверяет продавец"
+      : view.plan_status === "cancel_requested" ? "Возврат проверяет клиника"
       : view.confirmed_service ? "Этап подтверждён"
       : view.booking ? "Ваше время закреплено" : "Помощник по оплате";
   }
@@ -308,7 +308,7 @@ async function boot({newChat = false} = {}) {
     }
     const selected = data?.shop || desired || shops.find(shop => shop.id === "quiet")?.id || shops[0]?.id;
     const shop = shops.find(item => item.id === selected);
-    if (!shop) throw new Error("Продавец не найден");
+    if (!shop) throw new Error("Клиника не найдена");
     if (start) {
       data = await request("/api/chats", {shop: shop.id, start});
     } else if (!data) {
@@ -445,7 +445,7 @@ function partStatus(part) {
   if (part.status === "succeeded" && (part.automatic || part.mode === "auto" || part.mode === "retry")) {
     return "Списано с карты";
   }
-  if (part.status === "scheduled" && part.approved === false) return "Уточняет продавец";
+  if (part.status === "scheduled" && part.approved === false) return "Уточняет клиника";
   return partLabel[part.status] || "";
 }
 
@@ -453,7 +453,6 @@ function paymentMoment(part, service) {
   const generic = "До начала этапа «" + service + "»";
   const labels = {
     операция: "Перед операцией", коронки: "Перед коронками",
-    "пакет 4 часа": "Перед съёмкой", "пакет 8 часов": "Перед съёмкой",
   };
   return labels[service.toLowerCase()] || (part.when && !part.due ? part.when : generic);
 }
@@ -637,7 +636,7 @@ function permissionKey(items = pendingMandates()) {
 
 function openSheet(target = null) {
   if (!view || (target !== "shops" && !view.plan)) return;
-  $("plan-title").textContent = target === "shops" ? "Другой продавец" : planTitle();
+  $("plan-title").textContent = target === "shops" ? "Другая клиника" : planTitle();
   $("shop-options").hidden = target !== "shops";
   $("plan-content").hidden = target === "shops";
   clearErrors();
@@ -735,7 +734,7 @@ function renderQuick() {
 
 function bookingText() {
   const date = dateLabel(view.booking || view.slot);
-  const booking = view.plan_status === "cancel_requested" ? "Запрос на отмену принят. Возврат проверяет продавец"
+  const booking = view.plan_status === "cancel_requested" ? "Запрос на отмену принят. Возврат проверяет клиника"
     : view.plan_status === "canceled" ? "План отменён"
     : view.confirmed_service ? "Этап подтверждён на " + date
     : view.booking ? "Время забронировано на " + date : "Время закрепится после первого платежа";

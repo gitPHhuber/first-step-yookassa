@@ -19,8 +19,13 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual([(moscow_day(p["due"]).isoformat(), p["amount"]) for p in parts],
                          [("2027-03-07", 100000), ("2027-06-07", 220000)])
 
-    def test_full_package_and_unavailable_stage(self):
-        self.assertEqual(quote(self.shops["warm"], "short", 20000)["remaining"], 0)
+    def test_orthodontics_schedule_and_unavailable_stage(self):
+        orthodontics = self.shops["warm"]
+        offer = quote(orthodontics, "long")
+        self.assertEqual((offer["now"], offer["total"]), (30_000, 280_000))
+        self.assertEqual([part["amount"] for part in schedule(orthodontics, offer, date(2027, 7, 10), 0)],
+                         [125_000, 125_000])
+        self.assertEqual(quote(self.shops["showcase"], "lesson", 1_500)["remaining"], 0)
         self.assertFalse(quote(self.shops["quiet"], "crowns")["allowed"])
 
     def test_schedule_respects_daily_and_monthly_limits(self):

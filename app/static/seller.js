@@ -483,7 +483,7 @@ function partEditor(part) {
     event.preventDefault();
     act(send, "/installments/" + part.id + "/amend" + scope, {
       amount: amountInput.valueAsNumber, due: Date.parse(due.value + ":00+03:00") / 1000, service_day: date.value
-    }, "Условия изменены. Для списания понадобится новое согласие покупателя.");
+    }, "Условия изменены. Для списания понадобится новое согласие пациента.");
   });
   form.append(amountLabel, dueLabel, dayLabel, send);
   fold.append(form);

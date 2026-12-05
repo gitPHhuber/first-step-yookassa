@@ -207,7 +207,7 @@ class Dialog:
 
     def new(self, shop_id, start=None):
         if shop_id not in self.service.shops or shop_id == "show-room":
-            raise HTTPException(404, "Продавец не найден")
+            raise HTTPException(404, "Клиника не найдена")
         if start:
             return self.open_plan(shop_id, start)
         return self.new_for_shop(shop_id)
@@ -280,7 +280,7 @@ class Dialog:
         name = issued["patient"].split()[0]
         doctor = issued["doctor"]
         intro = (f"После консультации доктор {doctor} составил вам план лечения" if doctor else
-                 "Продавец составил вам план оплаты")
+                 "Клиника составила вам план оплаты")
         amounts = [f"{rub(issued['advance'])} сегодня"]
         amounts.extend(f"{rub(part['amount'])} до этапа «{part['name']}» {date_label(part['date'])}"
                        for part in issued["stages"] if part["amount"])
@@ -588,7 +588,7 @@ class Dialog:
             state["closed"] = False
         if local == "disable":
             state.pop("draft", None)
-            self.decision(chat_id, "Остановил списания", "Покупатель отозвал согласие", "Будущие ссылки доступны")
+            self.decision(chat_id, "Остановил списания", "Пациент отозвал согласие", "Будущие ссылки доступны")
             return self.orders.sales.disable(chat_id) if self.orders else "Будущих списаний в этом чате нет."
         if button and turn.text == REPLACEMENT and self.orders:
             state.pop("treatment_actions", None)
@@ -624,7 +624,7 @@ class Dialog:
         if local not in STOP:
             count = state.get("turns", 0)
             if count >= (35 if shop.id == "show-room" else self.limit):
-                return "Лимит реплик в этом разговоре исчерпан. Если нужна помощь, обратитесь к продавцу."
+                return "Лимит реплик в этом разговоре исчерпан. Если нужна помощь, обратитесь в клинику."
             state["turns"] = count + 1
         if issued:
             return self.treatment_reply(chat, shop, state, turn, text, local, treatment, root,
@@ -640,14 +640,14 @@ class Dialog:
         fallback_plan = quote(shop, selected.id)
         if local in STOP:
             state.pop("draft", None)
-            self.decision(chat_id, "Остановил предложение", "Просьба покупателя", "Без оформления оплаты")
+            self.decision(chat_id, "Остановил предложение", "Просьба пациента", "Без оформления оплаты")
             self.objection(chat_id, local)
             if local == "optout":
                 state.update(closed=True, contact_opt_out=True)
                 opening = "Простите, что побеспокоил." if "отстан" in text else "Хорошо, на этом остановимся."
                 return opening + "\nВернуться можно через «Начать заново»."
             if local == "secret":
-                return "Ключи и токены остаются у продавца."
+                return "Ключи и токены остаются у клиники."
             if local == "prices_stop":
                 return f"Весь план стоит {rub(fallback_plan['total'])}. Цены этапов есть в плане."
             if local == "rule_stop":
@@ -743,7 +743,7 @@ class Dialog:
         replacement = (state.get("draft") or {}).get("replacement")
         state["draft"] = {"id": uuid4().hex, "plan": plan, "slot": slot, "ready": ready, "replacement": replacement,
                           "suggest_dates": bool(not slot and local not in {"wait", "explain"} and not monthly)}
-        self.decision(chat_id, "Рассчитал план", "Покупатель уточнил условия", "Суммы и даты из прайса продавца")
+        self.decision(chat_id, "Рассчитал план", "Пациент уточнил условия", "Суммы и даты из прайса клиники")
         calc = f"Сейчас {rub(plan['now'])} из {rub(plan['total'])}. Останется {rub(plan['remaining'])}."
         tone = ("Понимаю, до зарплаты сложно" if "зарплат" in text else
                 "Понимаю, сумма большая" if "дорог" in text else "")

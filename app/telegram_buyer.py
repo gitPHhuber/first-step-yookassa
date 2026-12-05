@@ -85,8 +85,8 @@ def plan_opening(view, shop, now):
     lines = [
         f"{issued['patient'].split()[0]}, здравствуйте. {intro}: {issued['service']}, {rub(issued['total'])}.",
         "",
-        "Платить всё сразу не нужно. Оплата идёт по шагам, каждая часть перед своим этапом:",
-        f"1. {rub(plan['now'])} сейчас, закрепляет {stage} на {date_label(view['slot'])}",
+        "Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату",
+        f"1. Первый платёж {rub(plan['now'])} закрепляет {stage} на {date_label(view['slot'])}",
     ]
     for number, part in enumerate(schedule(shop, plan, date.fromisoformat(view["slot"]), now), 2):
         before = stage_words(issued["stages"][part["stage_index"]]["name"])[1]
@@ -293,7 +293,7 @@ class TelegramDialog:
                     elif compact and not view["received"]:
                         amount = rub(view["payment_part"]["amount"])
                         stage = stage_words(issued["stages"][0]["name"])[0]
-                        title = "Весь план" if view["payment_part"]["amount"] == issued["total"] else "Первый шаг"
+                        title = "Весь план" if view["payment_part"]["amount"] == issued["total"] else "Первый платёж"
                         text = (f"{title}: {amount}. После оплаты закреплю {stage} "
                                 f"на {date_label(view['slot'])} и пришлю чек")
                         if view.get("payment_note"):

@@ -182,7 +182,7 @@ class ModelTests(unittest.TestCase):
             return reply(request, next(answers))
 
         model = self.model(recorded, daily_budget=Decimal("20"))
-        self.assertEqual(model.shop_rules("shop_forma", "Есть занятия.", {}),
+        self.assertEqual(model.shop_rules("shop_orlov", "Предлагаем лазерную коррекцию зрения.", {}),
                          {"question": "Укажите даты: когда можно начать?"})
         history = [
             {"role": "assistant", "text": "Здравствуйте"},
@@ -197,7 +197,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(json.loads(requests[1]["messages"][1]["content"]), ["Жду зарплату."])
 
     def test_onboarding_form_supplies_fiscal_fields(self):
-        text = "Занятие 12 000 рублей, аванс 3 000 рублей. Наша студия «Форма»."
+        text = "Клиника зрения доктора Орлова. Лазерная коррекция зрения 130 000 рублей, аванс 10 000 рублей."
         known = {"tax_system_code": 1, "vat_code": 2, "payment_subject": "service", "require_auto_approval": True}
 
         def recorded(request):
@@ -211,10 +211,10 @@ class ModelTests(unittest.TestCase):
                 self.assertNotIn(key, schema["properties"])
                 self.assertNotIn(key, schema["required"])
             return reply(request, {"rules_json": json.dumps({
-                "id": "wrong", "name": "Форма", "vat_code": 12, "tax_system_code": 6,
+                "id": "wrong", "name": "Клиника зрения доктора Орлова", "vat_code": 12, "tax_system_code": 6,
                 "payment_subject": "commodity", "require_auto_approval": False, "demo_minutes": True,
             })})
 
         model = self.model(recorded, daily_budget=Decimal("20"))
-        result = model.shop_rules("shop_forma", text, known)
-        self.assertEqual(result, {"id": "shop_forma", "name": "Форма", **known, "demo_minutes": False})
+        result = model.shop_rules("shop_orlov", text, known)
+        self.assertEqual(result, {"id": "shop_orlov", "name": "Клиника зрения доктора Орлова", **known, "demo_minutes": False})

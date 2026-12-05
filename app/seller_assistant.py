@@ -100,7 +100,7 @@ class SellerAssistant:
             result["refund"] = token
         outcome = "blocked" if scope.blocked else intent
         event(self.service, audit, None, "agent_turn", {
-            "source": "model", "label": "Помощник продавца", "text": redact(text), "tools": steps,
+            "source": "model", "label": "Помощник клиники", "text": redact(text), "tools": steps,
             "steps": len(steps), "outcome": outcome, "fallback": intent == "fallback", "human": "refund" in result,
             "money": intent in {"due", "payment"} and bool(scope.due is not None or scope.payment_read),
         }, {"status": "fallback" if intent == "fallback" else "finished", "answer": redact(reply, 400)})
