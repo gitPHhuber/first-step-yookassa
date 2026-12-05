@@ -24,6 +24,7 @@ from model import ModelLimit
 from patient_copy import decline_summary
 from plan_media import MEDIA_ERROR, MEDIA_LIMIT, accepts_plan_media, parse_plan_media
 from sales import BLOCKING, REASONS, REVIEWABLE, TOOL_INFO
+from seller_demo import demo_office
 from service import moscow_day, quote
 from telegram_seller import seller_notifications
 from treatment import (
@@ -458,9 +459,7 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         if demo_view(request):
             scene = service.showroom
             scene.require_preview()
-            with store.lock:
-                scope = Scope(SHOW, scene.chat_id or "preview")
-                return seller_view(scene.scene_service, scene.worker, model, scope)
+            return demo_office(scene.scene_service.shops[SHOW])
         scope = authorize(request, password, service)
         if scope.chat:
             with store.lock:

@@ -64,7 +64,9 @@ class HomeTests(unittest.TestCase):
 
             preview = stand.client.get("/api/seller?demo=1&shop=quiet")
             assert preview.status_code == 200
-            assert set(preview.json()["shops"]) == {"show-room"}
+            office = preview.json()
+            assert set(office["shops"]) == {"show-room"}
+            assert stand.client.get("/api/seller?demo=1").json() == office
             assert stand.client.get("/api/chats/" + chat).status_code == 401
             assert stand.client.get("/api/seller/treatment/quiet?demo=1").status_code == 401
             for path, body in (
@@ -81,6 +83,25 @@ class HomeTests(unittest.TestCase):
             assert stand.client.get("/api/seller", auth=AUTH).status_code == 200
             assert stand.client.post("/api/show", json={"action": "reset", "chat": chat}, auth=AUTH).status_code == 200
 
+
+    def test_demo_office_shows_three_sample_patients_before_any_scene_runs(self):
+        with Stand(consultation=True) as stand:
+            issue_plan(stand.service, "quiet", PlanDraft(
+                patient="Личный пациент", doctor="Смирнов", service="имплантация", total=340_000,
+                stages=[{"name": "Операция", "date": "2027-03-10"}, {"name": "Коронки", "date": "2027-06-10"}],
+            ))
+            office = stand.client.get("/api/seller?demo=1").json()
+            with stand.store.db() as db:
+                assert db.execute("SELECT COUNT(*) FROM treatment_plans").fetchone()[0] == 1
+                assert db.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+            assert {plan["service"] for plan in office["issued_plans"]} == {
+                "имплантация", "лазерная коррекция зрения", "курс косметологии",
+            }
+            assert len({plan["patient"] for plan in office["issued_plans"]}) == 3
+            assert all(plan["patient"] != "Личный пациент" for plan in office["issued_plans"])
+            assert any(order["declined_at"] for order in office["orders"])
+            assert any(order["verified_at"] for order in office["orders"])
+            assert any(plan["chat_id"] is None for plan in office["issued_plans"])
 
     def test_model_shop_ceiling_still_allows_plain_language_and_shows_shop_in_office(self):
         with Stand(consultation=True) as stand:
