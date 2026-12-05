@@ -28,6 +28,7 @@ from typing import Any, Protocol
 import httpx
 
 from clinic_assistant import CHAT_COMMANDS
+from patient_text import closing_intent
 from telegram_navigation import GUEST_ACTIONS, TEXT_NAVIGATION, keyboard_reply, navigation_reply, welcome_reply
 
 
@@ -386,6 +387,14 @@ class TelegramAdapter:
                 }
             return None, "", welcome_reply()
         if patient is None:
+            closing = closing_intent(text)
+            if closing is not None:
+                reply = welcome_reply()
+                reply["text"] = (
+                    "Хорошо, можно вернуться к этому позже. До свидания! Всего доброго."
+                    if closing == "defer" else "До свидания! Всего доброго."
+                )
+                return None, "", reply
             if text.strip().casefold() in {"начать", "начать в telegram"} or (command == "/register" and len(parts) == 1):
                 patient = self.identities.telegram_patient(self.clinic, telegram_id)
                 return patient, "start", None

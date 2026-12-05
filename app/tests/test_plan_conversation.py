@@ -225,6 +225,216 @@ class PlanConversationTests(unittest.TestCase):
         self.assertFalse(is_plan_context({"_conversation": {"service_id": "therapist"}}))
         self.assertFalse(is_plan_context(None))
 
+    def test_short_total_questions_mean_the_whole_approved_plan(self):
+        self._approve()
+        previous = self._say("Сколько стоит первый этап?")
+        for text in ("А всего?", "Итого?", "Это за всё лечение?", "А полная стоимость?"):
+            with self.subTest(text=text):
+                reply = self._say(text, previous)
+                self.assertIsNotNone(reply)
+                self.assertIn("Всего по плану — 340 000 ₽", reply["text"])
+                self.assertIn("стоимость", reply["text"].lower())
+                self.assertNotIn("stage_number", reply["_conversation"])
+
+    def test_payment_claims_and_balance_questions_cannot_turn_price_into_debt(self):
+        self._approve()
+        previous = self._say("Первый этап")
+        for text in ("Сколько я должен?", "Я уже оплатил первый этап", "Сколько осталось платить?",
+                     "Первый этап оплачен?", "Какой остаток после оплаты первого этапа?",
+                     "Сколько я уже внес?", "Я оплатил 50 000 рублей за первый этап",
+                     "Прошла ли оплата первого этапа?", "Оплату первого этапа подтвердили?"):
+            with self.subTest(text=text):
+                reply = self._say(text, previous)
+                self.assertIsNotNone(reply)
+                self.assertIn("Учёт оплаты этапов на стенде пока не ведётся", reply["text"])
+                self.assertIn("не могу подтвердить оплату или рассчитать остаток", reply["text"])
+                self.assertIn("утверждённые цены", reply["text"])
+                self.assertIn("Сумма этапа — 120 000 ₽", reply["text"])
+                self.assertIn("Всего по плану — 340 000 ₽", reply["text"])
+                self.assertNotIn("50 000", reply["text"])
+                self.assertNotIn("290 000", reply["text"])
+                self.assertNotIn("К оплате —", reply["text"])
+                self.assertEqual(self._payment_counts(), (0, 0))
+
+    def test_agreement_and_a_typed_amount_do_not_change_price_or_create_payment(self):
+        plan = self._approve()
+        previous = self._say("Первый этап")
+        for text in ("Да", "Согласен", "Готов оплатить", "Согласен, 2 рубля", "А 5000?",
+                     "Первый этап за 1 рубль", "Я согласен на 0,01 рубля за первый этап"):
+            with self.subTest(text=text):
+                reply = self._say(text, previous)
+                self.assertIsNotNone(reply)
+                self.assertIn("Сумма этапа — 120 000 ₽", reply["text"])
+                self.assertIn("Всего по плану — 340 000 ₽", reply["text"])
+                self.assertNotIn("Сумма этапа — 2 ₽", reply["text"])
+                self.assertNotIn("5 000 ₽", reply["text"])
+                self.assertNotIn("0,01 ₽", reply["text"])
+                self.assertEqual(reply["_conversation"]["plan_version"], plan["version"])
+                self.assertFalse(any(action["value"].startswith(("pay:", "agree:", "demo:"))
+                                     for action in reply["actions"]))
+                self.assertEqual(self._payment_counts(), (0, 0))
+
+    def test_mixed_consultation_and_treatment_request_clarifies_the_price_scope(self):
+        self._approve()
+        previous = self._say("Первый этап")
+        for text in ("Сколько стоит консультация ортодонта и первый этап?",
+                     "Это за консультацию или за всё лечение?",
+                     "Я оплатил консультацию, сколько осталось по плану лечения?",
+                     "Сколько я должен за приём и второй этап?"):
+            with self.subTest(text=text):
+                reply = self._say(text, previous)
+                self.assertIsNotNone(reply)
+                self.assertIn("Вас интересует стоимость консультации, отдельного этапа или всего плана лечения?", reply["text"])
+                self.assertIn("консультаци", reply["text"])
+                self.assertIn("план", reply["text"])
+                self.assertNotIn("₽", reply["text"])
+                self.assertEqual({action["value"] for action in reply["actions"]}, {"prices", "plans"})
+                self.assertEqual(reply["actions"][0]["label"], "Цены консультаций")
+        for text in ("Сколько стоит консультация ортодонта?", "Я оплатил консультацию ортодонта",
+                     "Сколько я должен за консультацию ортодонта?",
+                     "Мне не нужно лечение. Сколько стоит консультация?"):
+            with self.subTest(text=text):
+                self.assertIsNone(self._say(text, previous))
+
+    def test_three_stages_keep_kopecks_and_never_subtract_claimed_payments(self):
+        plan = self._approve(payload={
+            "title": "План с тремя этапами",
+            "stages": [
+                {"title": "Подготовка", "amount_kopecks": 10_001},
+                {"title": "Основное лечение", "amount_kopecks": 20_002},
+                {"title": "Контроль", "amount_kopecks": 30_003},
+            ],
+        })
+        first = self._say(f"plan_stage:{plan['id']}:1:1")
+        third = self._say("А третий?", first)
+        self.assertIn("Сумма этапа — 300,03 ₽", third["text"])
+        self.assertIn("Всего по плану — 600,06 ₽", third["text"])
+        total = self._say("Итого?", third)
+        self.assertIn("Всего по плану — 600,06 ₽", total["text"])
+        for value in ("100,01 ₽", "200,02 ₽", "300,03 ₽"):
+            self.assertIn(value, total["text"])
+        claimed = self._say("Я уже оплатил первый этап", third)
+        remaining = self._say("Сколько осталось платить?", claimed)
+        self.assertIn("Всего по плану — 600,06 ₽", remaining["text"])
+        self.assertNotIn("500,05 ₽", remaining["text"])
+        self.assertIn("не могу подтвердить оплату или рассчитать остаток", remaining["text"])
+        self.assertEqual(self._payment_counts(), (0, 0))
+
+    def test_new_price_questions_recheck_version_and_patient_ownership(self):
+        plan = self._approve()
+        previous = self._say("Первый этап")
+        self._approve(plan["id"], version=2, payload={
+            "title": "Обновлённый план", "stages": [{"title": "Этап после уточнения", "amount_kopecks": 30_003}],
+        })
+        for text in ("А всего?", "Сколько я должен?", "Сколько осталось платить?", "Я уже оплатил первый этап"):
+            with self.subTest(text=text):
+                reply = self._say(text, previous)
+                self.assertIn("Врач обновил план", reply["text"])
+                self.assertIn("300,03 ₽", reply["text"])
+                self.assertNotIn("120 000 ₽", reply["text"])
+                self.assertNotIn("stage_number", reply["_conversation"])
+                if text != "А всего?":
+                    self.assertIn("не могу подтвердить оплату или рассчитать остаток", reply["text"])
+                foreign = self._say(text, previous, patient=self.bob)
+                self.assertIn("Этот план сейчас недоступен", foreign["text"])
+                self.assertNotIn("₽", foreign["text"])
+
+    def test_named_other_treatment_cannot_inherit_a_plan_stage_price_across_channels(self):
+        plan = self._approve()
+        for selected in (1, 2):
+            previous = self._say(f"plan_stage:{plan['id']}:1:{selected}")
+            for channel in ("web", "telegram"):
+                previous["_channel"] = channel
+                for text in ("Сколько стоит первый этап лечения кариеса?",
+                             "Сколько стоит второй этап лечения кариеса?",
+                             "Сколько стоит первый этап лечения пульпита?",
+                             "Что входит во второй этап отбеливания?"):
+                    with self.subTest(selected=selected, channel=channel, text=text):
+                        reply = self._say(text, previous)
+                        self.assertIn("Уточните", reply["text"])
+                        self.assertNotIn("₽", reply["text"])
+                        self.assertEqual({action["value"] for action in reply["actions"]},
+                                         {"prices", f"plan:{plan['id']}"})
+                        self.assertNotIn("stage_number", reply["_conversation"])
+        self.assertEqual(self._payment_counts(), (0, 0))
+
+    def test_remaining_payment_forms_after_overview_never_fall_into_catalog(self):
+        self._approve()
+        previous = self._say("А всего?", self._say("Первый этап"))
+        for text in ("Сколько ещё осталось оплатить?", "А сколько ещё нужно заплатить?",
+                     "Сколько надо доплатить?", "Сколько осталось к оплате?",
+                     "Какой у меня остаток?", "Сколько останется после первого этапа?"):
+            with self.subTest(text=text):
+                reply = self._say(text, previous)
+                self.assertIsNotNone(reply)
+                self.assertIn("не могу подтвердить оплату или рассчитать остаток", reply["text"])
+                self.assertIn("Всего по плану — 340 000 ₽", reply["text"])
+                self.assertEqual(self._payment_counts(), (0, 0))
+
+    def test_correct_stage_description_and_inflection_keep_their_approved_price(self):
+        plan = self._approve()
+        previous = self._say(f"plan_stage:{plan['id']}:1:1")
+        for text, amount in (
+            ("Сколько стоит первый этап с двумя имплантами?", "120 000 ₽"),
+            ("Сколько стоит первый этап установки имплантов?", "120 000 ₽"),
+            ("Что входит в первый этап операции?", "120 000 ₽"),
+            ("Сколько стоит второй этап с постоянными коронками?", "220 000 ₽"),
+            ("Сколько стоит второй этап имплантации?", "220 000 ₽"),
+            ("Сколько стоит не первый, а второй этап?", "220 000 ₽"),
+            ("Сколько стоит не 1, а 2 этап?", "220 000 ₽"),
+        ):
+            with self.subTest(text=text):
+                reply = self._say(text, previous)
+                self.assertIn(f"Сумма этапа — {amount}", reply["text"])
+        conflict = self._say("Сколько стоит первый этап изготовления постоянных коронок?", previous)
+        self.assertIn("Уточните", conflict["text"])
+        self.assertNotIn("₽", conflict["text"])
+
+    def test_existing_payment_and_named_stage_balance_keep_price_separate_from_accounting(self):
+        plan = self._approve()
+        for selected, text, amount in (
+            (1, "Есть ли оплата первого этапа?", "120 000 ₽"),
+            (2, "А сколько осталось платить за коронки?", "220 000 ₽"),
+            (2, "Сколько ещё осталось оплатить за постоянные коронки?", "220 000 ₽"),
+        ):
+            with self.subTest(selected=selected, text=text):
+                previous = self._say(f"plan_stage:{plan['id']}:1:{selected}")
+                previous["_channel"] = "telegram"
+                reply = self._say(text, json.loads(json.dumps(previous)))
+                self.assertIsNotNone(reply)
+                self.assertIn("не могу подтвердить оплату или рассчитать остаток", reply["text"])
+                self.assertIn("Ниже — утверждённые цены.", reply["text"])
+                self.assertIn(f"Сумма этапа — {amount}", reply["text"])
+                self.assertIn("Всего по плану — 340 000 ₽", reply["text"])
+                self.assertEqual(reply["_conversation"]["stage_number"], selected)
+                self.assertFalse(any(action["value"].startswith(("pay:", "agree:", "demo:", "plan_payment:"))
+                                     for action in reply["actions"]))
+        crowns = self._say(f"plan_stage:{plan['id']}:1:2")
+        foreign = self._say("А сколько осталось платить за коронки?", crowns, patient=self.bob)
+        self.assertIn("Этот план сейчас недоступен", foreign["text"])
+        self.assertNotIn("₽", foreign["text"])
+        conflict = self._say("А сколько осталось платить за кариес?", crowns)
+        self.assertIn("Уточните", conflict["text"])
+        self.assertNotIn("₽", conflict["text"])
+        self.assertEqual(self._payment_counts(), (0, 0))
+
+    def test_explicit_stage_refusal_exits_without_consent_or_payment_proposal(self):
+        self._approve()
+        previous = self._say("Второй этап")
+        for text in ("Я не согласен на первый этап", "Не хочу оплачивать второй этап",
+                     "Я не согласна на первый этап", "Пока не готов оплачивать второй этап"):
+            with self.subTest(text=text):
+                reply = self._say(text, previous)
+                self.assertIn("Понял вас", reply["text"])
+                self.assertNotIn("₽", reply["text"])
+                self.assertNotIn("Согласие", reply["text"])
+                self.assertNotIn("оплат", reply["text"].lower())
+                self.assertEqual({action["value"] for action in reply["actions"]}, {"start", "visits"})
+                self.assertEqual(reply["_conversation"], {})
+                self.assertFalse(is_plan_context(reply))
+                self.assertEqual(self._say(text, reply), reply)
+                self.assertEqual(self._payment_counts(), (0, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

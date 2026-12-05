@@ -4,9 +4,7 @@
     const list = element("plans-list");
     const state = element("plans-state");
     if (!assistantEnabled) element("plans-intro").textContent = "Этапы, которые утвердил ваш врач, и их стоимость. Вы можете вернуться к плану в любое время.";
-    const money = new Intl.NumberFormat("ru-RU", {
-      style: "currency", currency: "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2,
-    });
+    const wholeRubles = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
     const date = new Intl.DateTimeFormat("ru-RU", {
       day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Moscow",
     });
@@ -19,6 +17,28 @@
     let version = 0;
     let pending = null;
     let controller = null;
+
+    class InvalidAmount extends Error {}
+
+    function amountKopecks(value) {
+      const legacy = value.amount_kopecks;
+      if (Object.prototype.hasOwnProperty.call(value, "amount_kopecks_exact")) {
+        const exact = value.amount_kopecks_exact;
+        if (typeof exact !== "string" || !/^[1-9][0-9]*$/.test(exact)) throw new InvalidAmount();
+        const amount = BigInt(exact);
+        // The legacy JSON number can be rounded by JavaScript, but must be
+        // consistent with the exact string. Never use it for arithmetic.
+        if (!Number.isInteger(legacy) || legacy <= 0 || legacy !== Number(amount)) throw new InvalidAmount();
+        return amount;
+      }
+      if (!Number.isSafeInteger(legacy) || legacy <= 0) throw new InvalidAmount();
+      return BigInt(legacy);
+    }
+
+    function money(kopecks) {
+      const fraction = kopecks % 100n;
+      return wholeRubles.format(kopecks / 100n) + (fraction ? "," + String(fraction).padStart(2, "0") : "") + "\u00a0₽";
+    }
 
     const node = (tag, className, value = "") => {
       const result = document.createElement(tag);
@@ -33,13 +53,14 @@
         loading: ["Загружаем ваш план", "Проверяем актуальную версию и стоимость этапов."],
         empty: ["План появится после консультации", "Когда врач подготовит и утвердит план, здесь будут его назначения, последовательность этапов и стоимость."],
         error: ["Не удалось загрузить план", "Проверьте соединение и попробуйте ещё раз. Для обсуждения этапов нужна актуальная версия плана."],
+        invalid: ["Не удалось проверить стоимость плана", "Суммы в полученном плане не согласованы. Попробуйте загрузить его снова или обратитесь в клинику для уточнения."],
       };
       state.hidden = false;
       state.dataset.state = kind;
       element("plans-state-title").textContent = messages[kind][0];
       element("plans-status").textContent = messages[kind][1];
       element("plans-login").hidden = kind !== "guest";
-      element("plans-retry").hidden = kind !== "error";
+      element("plans-retry").hidden = !["error", "invalid"].includes(kind);
       element("plans-visits").hidden = kind !== "empty";
     }
 
@@ -53,16 +74,16 @@
           || plan.status !== "approved" || !Number.isSafeInteger(plan.version) || plan.version < 1
           || ![plan.title, plan.doctor, plan.service_name].every((value) => typeof value === "string" && value.trim())
           || !Number.isFinite(Date.parse(plan.approved_at)) || !Number.isFinite(Date.parse(plan.visit_starts_at))
-          || plan.currency !== "RUB" || !Number.isSafeInteger(plan.amount_kopecks) || plan.amount_kopecks < 0
+          || plan.currency !== "RUB"
           || !Array.isArray(plan.stages) || !plan.stages.length) throw new Error("Invalid approved plan");
-        let total = 0;
+        const expectedTotal = amountKopecks(plan);
+        let total = 0n;
         for (const [index, stage] of plan.stages.entries()) {
           if (stage.position !== index + 1 || typeof stage.title !== "string" || !stage.title.trim()
-            || typeof stage.description !== "string" || stage.currency !== "RUB"
-            || !Number.isSafeInteger(stage.amount_kopecks) || stage.amount_kopecks < 0) throw new Error("Invalid plan stage");
-          total += stage.amount_kopecks;
+            || typeof stage.description !== "string" || stage.currency !== "RUB") throw new Error("Invalid plan stage");
+          total += amountKopecks(stage);
         }
-        if (!Number.isSafeInteger(total) || total !== plan.amount_kopecks) throw new Error("Invalid plan total");
+        if (total !== expectedTotal) throw new InvalidAmount();
         if (!latest.has(plan.visit_id) || latest.get(plan.visit_id).version < plan.version) latest.set(plan.visit_id, plan);
       }
       return [...latest.values()].sort((a, b) => Date.parse(b.approved_at) - Date.parse(a.approved_at));
@@ -102,7 +123,7 @@
         copy.append(node("h3", "", stage.title));
         if (stage.description) copy.append(node("p", "plan-stage-description", stage.description));
         const price = node("div", "plan-stage-price");
-        price.append(node("span", "plan-stage-price-label", "Стоимость этапа"), node("span", "plan-stage-amount", money.format(stage.amount_kopecks / 100)));
+        price.append(node("span", "plan-stage-price-label", "Стоимость этапа"), node("span", "plan-stage-amount", money(amountKopecks(stage))));
         if (assistantEnabled) {
           const button = node("button", "visit-control plan-discuss", "Обсудить этап");
           button.type = "button";
@@ -128,7 +149,7 @@
         stages.append(row);
       }
       const total = node("div", "plan-total");
-      total.append(node("span", "plan-total-label", "Итого по плану"), node("strong", "plan-total-amount", money.format(plan.amount_kopecks / 100)));
+      total.append(node("span", "plan-total-label", "Итого по плану"), node("strong", "plan-total-amount", money(amountKopecks(plan))));
       card.append(heading, stages, total);
       return card;
     }
@@ -179,8 +200,8 @@
           list.replaceChildren(...plans.map((plan) => planCard(plan, ownerToken)));
           if (plans.length) state.hidden = true;
           else showState("empty");
-        } catch {
-          if (current()) showState("error");
+        } catch (error) {
+          if (current()) showState(error instanceof InvalidAmount ? "invalid" : "error");
         } finally {
           clearTimeout(timeout);
           if (requestVersion === version) list.setAttribute("aria-busy", "false");

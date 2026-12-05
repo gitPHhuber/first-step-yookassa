@@ -19,8 +19,9 @@ from typing import Callable, Iterator
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from patient_text import choice_number, doctor_services, is_payment_status, is_schedule, normalize, refers_to_consultation, slot_criteria
+from patient_text import choice_number, closing_intent, doctor_services, is_payment_status, is_schedule, normalize, question_after_preface, refers_to_consultation, slot_criteria
 from plan_conversation import PLAN_MENU, is_plan_context, plan_reply
+from treatment_plans import get_plan, patient_verified
 
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -349,7 +350,7 @@ class ClinicAssistant:
             text += "\nЗапись сохранена в истории."
             if visit["payment_status"] == "succeeded":
                 text += " Успешная учебная оплата сохранена. Возврат требует отдельного решения администратора."
-            return answer(text, [("История записей", "history"), *MENU])
+            return self._finish_reply(answer(text, [("История записей", "history"), *MENU]), "Всего доброго!", visit=visit)
         if past:
             return answer(text + "\nДля уточнений обратитесь к администратору клиники.", [("История записей", "history"), *MENU])
         context = f"{visit['id']}:{visit['revision']}"
@@ -385,16 +386,21 @@ class ClinicAssistant:
             f"{visit['service_name']}. Врач — {visit['doctor']}, {self._when(visit)}.\n"
             f"Стоимость в вашей записи — {rubles(visit['amount_kopecks'])}.\n"
         )
+        if intent == "wait":
+            if visit["payment_status"] == "succeeded":
+                text = details + "Учебная оплата уже успешна и сохранена. Повторный платёж не нужен."
+            else:
+                text = "Хорошо, оплату откладываем.\n" + details + "Запись сохранена. Новый платёж не создан."
+                if visit["payment_status"] == "pending":
+                    text += " Учебный платёж ожидает завершения. Его можно продолжить позже."
+            return self._finish_reply(answer(text, [
+                ("Открыть запись", f"visit:{visit['id']}"), ("Мои записи", "visits"), ("В начало", "start"),
+            ]), "Всего доброго!", visit=visit)
         if visit["payment_status"] == "succeeded" and intent != "explain":
             return answer(details + "Учебная оплата уже успешна и сохранена. Повторный платёж не нужен.", [
                 self._payment_action(visit), ("Что входит в стоимость?", f"explain:{context}"),
                 ("Открыть запись", f"visit:{visit['id']}"), ("Мои записи", "visits"),
             ])
-        if intent == "wait":
-            text = "Хорошо, оплату откладываем.\n" + details + "Запись сохранена. Новый платёж не создан."
-            if visit["payment_status"] == "pending":
-                text += " Созданный учебный платёж остаётся в ожидании; его можно продолжить позже."
-            return answer(text, [("Открыть запись", f"visit:{visit['id']}"), ("Мои записи", "visits")])
         if intent == "budget":
             text = "Понимаю, вы хотите оценить расходы.\n" + details
             text += "Эта сумма относится к указанной услуге. Стоимость дальнейшего лечения обсуждается с врачом отдельно. Можно вернуться к оплате позже; запись сохранится."
@@ -422,11 +428,11 @@ class ClinicAssistant:
         if len(visits) == 1:
             return self._payment_guidance(profile, visits[0], intent)
         if intent == "wait":
-            return answer(
+            return self._finish_reply(answer(
                 "Хорошо, оплату пока не начинаем. Новых платежей не создаю. Ваши записи и статусы уже созданных платежей сохранены. "
                 "Когда будете готовы, откройте нужный визит в «Моих записях».",
                 [("Мои записи", "visits"), ("Услуги и цены", "prices")],
-            )
+            ), "Всего доброго!")
         if not visits:
             return answer(
                 "Стоимость зависит от выбранной консультации. Выберите врача — покажу услугу и её цену. "
@@ -580,6 +586,9 @@ class ClinicAssistant:
                     if cached["input_hash"] != fingerprint:
                         raise ValueError("Request id was already used for a different message")
                     saved = json.loads(cached["response_json"])
+                    refreshed = self._refresh_finished_reply(db, profile, patient, saved, self._now())
+                    if refreshed is not None:
+                        return {key: refreshed[key] for key in ("text", "actions")}
                     if is_plan_context(saved):
                         # Replayed deliveries may outlive the version the doctor approved.
                         current = self._plan_turn(db, clinic, patient, text, saved)
@@ -610,10 +619,13 @@ class ClinicAssistant:
             else:
                 response = self._reply(db, profile, patient, text.strip(), now, channel)
             context = self._conversation_context(db, profile, patient, text, response, previous)
+            completion = response.pop("_completion", None)
             # Context and effects share the existing receipt transaction. A lost
             # transport response cannot advance the conversation twice on retry.
             # Internal metadata is never part of the HTTP/Telegram response.
             saved = {**response, "_conversation": context, "_channel": channel}
+            if completion is not None:
+                saved["_completion"] = completion
             db.execute(
                 "INSERT INTO clinic_request_receipts VALUES (?, ?, ?, ?, ?)",
                 (clinic, patient, request_id or f"local:{uuid4().hex}", fingerprint, json.dumps(saved, ensure_ascii=False)),
@@ -631,6 +643,8 @@ class ClinicAssistant:
 
     def _conversation_context(self, db: sqlite3.Connection, profile: dict, patient: str,
                               text: str, response: dict, previous: dict) -> dict:
+        if response.get("_conversation", {}).get("closed") is True:
+            return response.pop("_conversation")
         if is_plan_context(response):
             return response.pop("_conversation")
         command = CHAT_COMMANDS.get(normalize(text), normalize(text))
@@ -673,6 +687,97 @@ class ClinicAssistant:
         elif any(action["value"].startswith(("b:", "service:")) for action in response["actions"]):
             context.pop("visit_id", None)
         return context
+
+    def _closing_reply(self, db: sqlite3.Connection, profile: dict, patient: str,
+                       previous: dict, intent: str, now: datetime) -> dict:
+        """Finish the conversation using current owned facts, with no CTA to pay."""
+        context = previous.get("_conversation", {})
+        lines = ["Хорошо, можно вернуться к этому позже."] if intent == "defer" else []
+        visit, plan = None, None
+        if is_plan_context(previous):
+            plan = get_plan(db, profile["id"], patient, context["plan_id"]) if (
+                context.get("plan_id") and patient_verified(db, profile["id"], patient)
+            ) else None
+            if plan is not None:
+                lines.append(
+                    f"План лечения «{plan['title']}», врач — {plan['doctor']}, версия {plan['version']}, "
+                    "доступен в личном кабинете и разделе «Мой план лечения»."
+                )
+        else:
+            visit = self._owned_visit(db, profile["id"], patient, context.get("visit_id", ""))
+            choosing_time = bool(context.get("service_id")) and any(
+                action["value"].startswith("b:") for action in previous.get("actions", [])
+            )
+            if visit is None and choosing_time:
+                # Another channel could have booked this consultation since the
+                # menu was shown. Only say it is unfinished after rereading it.
+                visit = self._active(db, profile["id"], patient, now, context["service_id"])
+                if visit is None:
+                    lines.append("На момент завершения разговора новое время приёма ещё не было выбрано. Актуальные записи — в «Моих записях».")
+            if visit is not None:
+                details = f"{visit['service_name']}. Врач — {visit['doctor']}, {self._when(visit)}."
+                if visit["visit_status"] == "cancelled":
+                    lines.append(details + " Запись отменена и доступна в истории.")
+                elif datetime.fromisoformat(visit["starts_at"]) <= now:
+                    lines.append(details + " Время приёма уже прошло. Запись доступна в истории.")
+                else:
+                    lines.append(details + " Запись сохранена.")
+                    if visit["visit_status"] == "confirmed":
+                        lines.append("Ваше подтверждение визита сохранено.")
+                status = {
+                    "not_created": "Учебный платёж не создан.",
+                    "pending": "Учебный платёж ожидает завершения. На стенде деньги не списываются.",
+                    "succeeded": "Учебная оплата успешно завершена. Деньги не списывались.",
+                    "cancelled": "Учебный платёж отменён.",
+                }
+                lines.append(status[visit["payment_status"]])
+        response = answer("\n".join(lines), [("В начало", "start"), ("Мои записи", "visits"), PLAN_MENU])
+        return self._finish_reply(response, "До свидания! Всего доброго.", visit=visit, plan=plan)
+
+    def _finish_reply(self, response: dict, farewell: str, *, visit: sqlite3.Row | None = None,
+                      plan: dict | None = None) -> dict:
+        response["text"] = (response["text"] + "\n" + farewell).lstrip("\n")
+        # A terminal receipt retains no slot, visit, stage or payment selection.
+        # Explicit scoped buttons still work; opening the chat starts neutrally.
+        response["_conversation"] = {"closed": True}
+        if visit is not None:
+            response["_completion"] = {"visit_id": visit["id"], "facts": self._visit_facts(visit, self._now())}
+        elif plan is not None:
+            response["_completion"] = {"plan_id": plan["id"], "version": plan["version"]}
+        return response
+
+    @staticmethod
+    def _visit_facts(visit: sqlite3.Row, now: datetime) -> str:
+        facts = [visit[field] for field in (
+            "id", "revision", "starts_at", "service_name", "doctor", "amount_kopecks",
+            "visit_status", "payment_id", "payment_status",
+        )]
+        facts.append(datetime.fromisoformat(visit["starts_at"]) > now)
+        return hashlib.sha256(json.dumps(facts, ensure_ascii=False).encode()).hexdigest()
+
+    def _refresh_finished_reply(self, db: sqlite3.Connection, profile: dict, patient: str,
+                                saved: dict, now: datetime) -> dict | None:
+        """Refresh only changed closing facts on retry. Never repeat an action."""
+        completion = saved.get("_completion", {})
+        if completion.get("visit_id"):
+            visit = self._owned_visit(db, profile["id"], patient, completion["visit_id"])
+            if visit is None:
+                return answer("Эта запись сейчас недоступна. Актуальные данные можно проверить в «Моих записях».", [("Мои записи", "visits"), ("В начало", "start")])
+            if self._visit_facts(visit, now) == completion.get("facts"):
+                return None
+            previous = {"_conversation": {"visit_id": visit["id"]}}
+        elif completion.get("plan_id"):
+            plan = get_plan(db, profile["id"], patient, completion["plan_id"]) if patient_verified(db, profile["id"], patient) else None
+            if plan is None:
+                return answer("Этот план сейчас недоступен. Свои планы можно проверить в разделе «Мой план лечения».", [PLAN_MENU, ("В начало", "start")])
+            if plan["version"] == completion.get("version"):
+                return None
+            previous = {"_conversation": {"plan_flow": True, "plan_id": plan["id"]}}
+        else:
+            return None
+        response = self._closing_reply(db, profile, patient, previous, "farewell", now)
+        response["text"] = "Данные обновились.\n" + response["text"]
+        return response
 
     def _consultation_info(self, profile: dict, service: dict, *, explain: bool = False) -> dict:
         doctor = self._doctor(profile, service["id"])
@@ -824,6 +929,7 @@ class ClinicAssistant:
         return plan_reply(db, clinic, patient, command, previous)
 
     def _reply(self, db: sqlite3.Connection, profile: dict, patient: str, text: str, now: datetime, channel: str = "web") -> dict:
+        text = question_after_preface(text)
         clinic = profile["id"]
         command = text.casefold().rstrip(" .!?")
         command = CHAT_COMMANDS.get(command, command)
@@ -868,12 +974,19 @@ class ClinicAssistant:
                 return self._visit_reply(existing) if existing is not None else self._slot_menu(db, profile, patient, service, now, after=after)
             return answer("Откройте расписание заново.", [("Выбрать время", f"service:{service['id']}")])
         previous = self._last_turn(db, clinic, patient)
+        closing = closing_intent(text)
+        if closing is not None:
+            return self._closing_reply(db, profile, patient, previous, closing, now)
         plan = self._plan_turn(db, clinic, patient, text, previous)
         if plan is not None:
             return plan
         if command == "resume":
             if previous:
                 context = previous.get("_conversation", {})
+                if context.get("closed") is True:
+                    response = answer("Здравствуйте! Выберите нужный раздел или напишите свой вопрос.", MENU)
+                    response["_conversation"] = {}
+                    return response
                 visit = self._owned_visit(db, clinic, patient, context.get("visit_id", ""))
                 if visit is not None:
                     return self._visit_reply(visit)
@@ -1256,7 +1369,15 @@ class ClinicAssistant:
                 (parts[3], visit["id"]),
             )
         updated = self._owned_visit(db, profile["id"], patient, visit["id"])
-        return self._visit_reply(updated)
+        response = self._visit_reply(updated)
+        if action == "confirm":
+            response["actions"] = [
+                button for button in response["actions"]
+                if not button["value"].startswith(("pay:", "budget:", "wait:", "confirm:"))
+            ]
+            response["actions"].insert(0, {"label": "Открыть запись", "value": f"visit:{updated['id']}"})
+            return self._finish_reply(response, "До встречи в клинике!", visit=updated)
+        return response
 
     def _offer_payment(self, db: sqlite3.Connection, clinic: str, patient: str, now: datetime, visit: sqlite3.Row | None = None) -> dict:
         if visit is None:
@@ -1304,7 +1425,13 @@ class ClinicAssistant:
         context = f"{visit['service_name']}. Врач — {visit['doctor']}, {self._when(visit)}.\n"
         visit_actions = [("Открыть запись", f"visit:{visit['id']}"), ("Мои записи", "visits")]
         if payment["status"] == "succeeded":
-            return answer(context + f"Учебная оплата на {rubles(payment['amount_kopecks'])} успешно завершена. Статус сохранён в записи.", visit_actions)
+            farewell = "До встречи в клинике!" if (
+                visit["visit_status"] != "cancelled" and datetime.fromisoformat(visit["starts_at"]) > self._now()
+            ) else "Всего доброго!"
+            return self._finish_reply(answer(
+                context + f"Учебная оплата на {rubles(payment['amount_kopecks'])} успешно завершена. Статус сохранён в записи.",
+                visit_actions,
+            ), farewell, visit=visit)
         if payment["status"] == "cancelled":
             return answer(context + "Этот учебный платёж отменён.", visit_actions)
         visit_context = f"{visit['id']}:{visit['revision']}"
@@ -1326,4 +1453,5 @@ class ClinicAssistant:
         if visit["visit_status"] == "cancelled" or datetime.fromisoformat(visit["starts_at"]) <= now:
             return answer("Визит отменён или его время уже наступило. Уточните оплату у администратора.", [("Мои записи", "visits")])
         db.execute("UPDATE clinic_payments SET status = 'succeeded' WHERE id = ? AND status = 'pending'", (payment_id,))
-        return self._payment_reply(db.execute("SELECT * FROM clinic_payments WHERE id = ?", (payment_id,)).fetchone(), visit)
+        updated = self._owned_visit(db, clinic, patient, visit["id"])
+        return self._payment_reply(db.execute("SELECT * FROM clinic_payments WHERE id = ?", (payment_id,)).fetchone(), updated)

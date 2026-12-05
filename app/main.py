@@ -157,7 +157,13 @@ def app_factory(database: Path | None = None) -> FastAPI:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
-            return {"plans": list_plans(db, clinic, owner)}
+            plans = list_plans(db, clinic, owner)
+            # JSON numbers can exceed JavaScript's exact integer range.
+            for plan in plans:
+                plan["amount_kopecks_exact"] = str(plan["amount_kopecks"])
+                for stage in plan["stages"]:
+                    stage["amount_kopecks_exact"] = str(stage["amount_kopecks"])
+            return {"plans": plans}
 
     @app.get("/api/clinics/{clinic}/visits/{visit_id}/payment-context", response_model=VisitPaymentContext)
     def visit_payment_context(clinic: str, visit_id: str, response: Response,

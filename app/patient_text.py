@@ -14,6 +14,58 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text.casefold().replace("ё", "е")).strip(" \n\t.,!?…")
 
 
+def closing_intent(text: str) -> str | None:
+    """Recognize a complete closing, never a keyword inside a new question."""
+    if "?" in text:
+        return None
+    command = re.sub(r"[,.!;:…—–-]+", " ", normalize(text))
+    command = re.sub(r"\s+", " ", command).strip()
+    farewell = r"(?:до ?свидания|до встречи|пока|всего доброго|хорошего дня|хорошего вечера)"
+    defer = r"(?:(?:я )?(?:еще |пока )?подумаю|(?:я )?(?:оплачу|заплачу) (?:позже|потом))"
+    finished = (
+        r"(?:больше вопросов нет|вопросов больше нет|вопросов нет|на этом все|это все|"
+        r"(?:я )?не хочу ничего больше|(?:я )?больше ничего не хочу)"
+    )
+    thanks = r"(?:спасибо(?: вам| большое| за помощь)?|большое спасибо|благодарю(?: вас| за помощь)?)"
+    acknowledgement = r"(?:все|хорошо|ладно|понятно|окей|ок|нет)"
+    phrase = rf"(?:{farewell}|{defer}|{finished}|{thanks}|{acknowledgement})"
+    if not re.fullmatch(rf"{phrase}(?:\s+(?:(?:и|но)\s+)?{phrase})*", command):
+        return None
+    if re.search(rf"\b{defer}\b", command):
+        return "defer"
+    if re.fullmatch(rf"(?:нет\s+{thanks}|{thanks}\s+нет)", command):
+        return "defer"
+    if re.search(rf"\b(?:{farewell}|{finished})\b", command) or (
+        re.search(r"\bвсе\b", command) and re.search(rf"\b{thanks}\b", command)
+    ):
+        return "farewell"
+    return None
+
+
+def question_after_preface(text: str) -> str:
+    """Keep an explicit question after courtesy or a payment-status preface.
+
+    Only informational question forms are unwrapped. This must not turn a
+    courtesy, an ambiguous agreement, or a refusal into a mutating command.
+    """
+    command = normalize(text)
+    preface = (
+        r"(?:спасибо(?: вам| большое| за помощь)?|большое спасибо|благодарю(?: вас| за помощь)?|"
+        r"до ?свидания|до встречи|пока|(?:я )?(?:еще |пока )?подумаю|"
+        r"(?:я )?(?:оплачу|заплачу) (?:позже|потом)|"
+        r"(?:я )?(?:пока |еще )?не (?:оплатил[аи]?|заплатил[аи]?)|"
+        r"мне не нужно лечение|"
+        r"(?:(?:первый|второй|третий|четвертый|пятый|шестой) этап|этап (?:номер |№\s*)?[1-9][0-9]?) (?:уже )?оплачен)"
+    )
+    question = r"(?:а\s+|но\s+)?(?:сколько|во сколько|что|как|какой|какая|какое|какие|когда|где|почему|зачем|можно|есть ли)\b"
+    match = re.match(rf"^(?:(?:(?:и|но)\s+)?{preface}(?:\s*[,!.;…—–-]+\s*|\s+))+(?={question})", command)
+    if match is None:
+        return text
+    # Preserve the question mark: exact-time questions must never book a slot.
+    question_text = command[match.end():]
+    return question_text + ("?" if "?" in text else "")
+
+
 def doctor_services(profile: dict, text: str) -> list[str]:
     """Match configured names/specialties, including common Russian endings."""
     matched = []
