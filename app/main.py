@@ -17,6 +17,7 @@ from model import Model
 from http_policy import public_origin, validate_origin
 from order_dialog import OrderDialog
 from recovery import RecoveryWorker
+from refunds import Refunds
 from seller import seller_router
 from service import HERE, Service, Store
 
@@ -48,6 +49,7 @@ def app_factory(*, interval: float = 5) -> FastAPI:
     service = Service(store, os.getenv("YOOKASSA_DEMO") == "1", os.getenv("DEMO_START_DATE", ""))
 
     worker = RecoveryWorker(service)
+    service.refunds = Refunds(service, worker)
 
     @asynccontextmanager
     async def lifespan(app):

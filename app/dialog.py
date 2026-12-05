@@ -313,6 +313,9 @@ class Dialog:
                 return self.orders.check(chat, shop, state, root, text, expired=local == "expired",
                                          dispute=local == "dispute")
             return "Подтверждения пока нет. Дата не закреплена."
+        if local == "refund":
+            state.pop("draft", None)
+            return self.service.refunds.request(root["id"] if root else None)
         if self.orders:
             sales = self.orders.sales
             if turn.op == "reconfirm":
@@ -325,9 +328,6 @@ class Dialog:
             return "Мы уже закончили разговор."
         if self.obstructed(chat_id) and local not in STOP:
             return "Запрос уже у сотрудника."
-        if local == "refund":
-            state.pop("draft", None)
-            return "Подтверждённой оплаты для возврата нет."
         if turn.op == "confirm" or (AGREE.fullmatch(text) and state.get("draft", {}).get("ready")):
             if self.orders:
                 return self.orders.checkout(self, chat, shop, state, turn, root)

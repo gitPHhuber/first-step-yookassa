@@ -1,0 +1,598 @@
+import json
+import sqlite3
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+from payments import MCPError, Operation, money
+from sales import PaymentMismatch, dump, receipt
+from service import moscow_day, rub
+
+STALE = "Сверка не пройдена. Обновите карточку и проверьте расчёт."
+UNCERTAIN = "Возврат требует сверки с ЮKassa. Запрос повторно не отправлен."
+FULFILL_STALE = "Подтверждение изменилось. Обновите карточку."
+OPEN = {"creating", "pending"}
+COMMITTED = OPEN | {"succeeded", "no_refund"}
+FINAL = {"succeeded", "canceled", "no_refund"}
+
+
+def format_cents(cents: int) -> str:
+    whole, remainder = divmod(cents, 100)
+    return rub(whole) if not remainder else rub(whole).replace(" ₽", f",{remainder:02d} ₽")
+
+
+def code(order, refund_id):
+    return f"ПШ:{order['shop']}:{order['id']}:r:{refund_id}"
+
+
+@dataclass
+class Poll:
+    last_at: float = float("-inf")
+    started: float = 0
+    completed: float | None = None
+    cursor: str | None = None
+    seen: set[str] = field(default_factory=set)
+    payments: frozenset[str] = frozenset()
+    items: dict[str, Operation] = field(default_factory=dict)
+
+    def reset(self):
+        self.cursor = None
+        self.seen.clear()
+        self.items.clear()
+
+
+class Refunds:
+    def __init__(self, service, sales, *, monotonic=time.monotonic):
+        self.service = service
+        self.sales = sales
+        self.store = service.store
+        self.monotonic = monotonic
+        self.polls: dict[str, Poll] = {}
+        self.receipt_reads: dict[str, float] = {}
+
+    def _now(self, shop):
+        if hasattr(self.service, "now_for"):
+            return self.service.now_for(shop)
+        return self.service.now()
+
+    def reconciled_since(self, shop, due) -> bool:
+        poll = self.polls.get(shop)
+        return bool(poll and poll.completed is not None and poll.completed >= due)
+
+    def _groups(self, plan, db):
+        root = db.execute("SELECT * FROM orders WHERE id=?", (plan["id"],)).fetchone()
+        offer = json.loads(root["offer"])
+        groups = {0: [{"id": root["id"], "name": offer["name"], "amount": root["amount"],
+                       "payment_id": root["payment_id"], "verified_at": root["verified_at"],
+                       "service_day": root["slot"]}]}
+        parts = db.execute(
+            "SELECT i.id,i.seq,i.name,i.stage_index,i.service_day,o.amount,o.payment_id,o.verified_at "
+            "FROM installments i JOIN orders o ON o.id=i.id WHERE plan_id=? ORDER BY i.seq",
+            (root["id"],),
+        ).fetchall()
+        for part in parts:
+            index = self.sales._stage_index(plan, root, part)
+            groups.setdefault(index, []).append(dict(part))
+        return root, dict(sorted(groups.items()))
+
+    @staticmethod
+    def _paid(db, root_id):
+        return db.execute(
+            "SELECT * FROM orders WHERE (id=? OR id IN (SELECT id FROM installments WHERE plan_id=?)) "
+            "AND verified_at IS NOT NULL AND payment_id IS NOT NULL ORDER BY created,rowid",
+            (root_id, root_id),
+        ).fetchall()
+
+    @staticmethod
+    def _stop(db, root_id, *, close=False):
+        status = "canceled" if close else "cancel_requested"
+        db.execute(
+            "UPDATE plans SET status=CASE WHEN status='canceled' THEN status ELSE ? END,"
+            "automatic=0,auto_disabled=1 WHERE id=?", (status, root_id),
+        )
+        db.execute(
+            "UPDATE mandates SET status='revoked' WHERE status IN ('pending','active','paused') AND part_id IN "
+            "(SELECT id FROM installments WHERE plan_id=?)", (root_id,),
+        )
+        db.execute("DELETE FROM payment_approvals WHERE order_id=? OR order_id IN "
+                   "(SELECT id FROM installments WHERE plan_id=?)", (root_id, root_id))
+        db.execute("UPDATE orders SET approval_needed=NULL WHERE id=? OR id IN "
+                   "(SELECT id FROM installments WHERE plan_id=?)", (root_id, root_id))
+        if close:
+            db.execute("DELETE FROM bookings WHERE order_id=?", (root_id,))
+            db.execute(
+                "UPDATE orders SET status='stopped' WHERE status='scheduled' AND id IN "
+                "(SELECT id FROM installments WHERE plan_id=?) AND NOT EXISTS "
+                "(SELECT 1 FROM attempts WHERE order_id=orders.id)", (root_id,),
+            )
+            db.execute(
+                "UPDATE orders SET status='canceled' WHERE id=? AND status='new' AND NOT EXISTS "
+                "(SELECT 1 FROM attempts WHERE order_id=orders.id)", (root_id,),
+            )
+
+    def _calculate(self, db, plan):
+        root, groups = self._groups(plan, db)
+        fulfilled = {row["stage_index"] for row in db.execute(
+            "SELECT stage_index FROM fulfilled_stages WHERE plan_id=?", (root["id"],),
+        )}
+        limits = {item["name"]: item["max_rub"] * 100 for item in json.loads(plan["terms"]).get("refund_expenses", [])}
+        offers = {}
+        for index, parts in groups.items():
+            if index < 0 or index in fulfilled:
+                continue
+            for part in parts:
+                if part["verified_at"] is None or part["payment_id"] is None:
+                    continue
+                rows = db.execute("SELECT * FROM refunds WHERE order_id=?", (part["id"],)).fetchall()
+                paid = part["amount"] * 100
+                used = sum(row["amount"] for row in rows if row["status"] in OPEN | {"succeeded"})
+                external = sum(
+                    row["amount"] for row in rows
+                    if row["approved_at"] is None and row["status"] in {"pending", "succeeded"}
+                )
+                capacity = max(0, paid - external)
+                remaining = max(0, paid - used)
+                expenses = []
+                for name, limit in limits.items():
+                    allocated = min(limit, capacity)
+                    limits[name] -= allocated
+                    capacity -= allocated
+                    visible = min(allocated, remaining)
+                    remaining -= visible
+                    if visible:
+                        expenses.append({"name": name, "limit_cents": visible})
+                if used >= paid or any(
+                    row["approved_at"] is not None and (
+                        row["status"] in OPEN or row["status"] in {"succeeded", "no_refund"} and row["calculation"]
+                    ) for row in rows
+                ):
+                    continue
+                explanation = f"Оплата за неоказанный этап «{parts[0]['name']}»."
+                offers[part["id"]] = {
+                    "paid_cents": paid, "used_cents": used, "expenses": expenses,
+                    "amount": remaining, "explanation": explanation,
+                }
+        return offers
+
+    def _proposals(self, db, plan):
+        offers = self._calculate(db, plan)
+        id_ = plan["id"]
+        existing = db.execute(
+            "SELECT r.* FROM refunds r WHERE status IN ('proposed','obsolete') AND "
+            "(order_id=? OR order_id IN (SELECT id FROM installments WHERE plan_id=?)) ORDER BY rowid DESC",
+            (id_, id_),
+        ).fetchall()
+        for row in existing:
+            offer = offers.pop(row["order_id"], None)
+            if offer:
+                db.execute("UPDATE refunds SET amount=?,explanation=?,status='proposed',calculation=? WHERE id=?",
+                           (offer["amount"], offer["explanation"], dump(offer), row["id"]))
+            elif row["status"] == "proposed":
+                db.execute("UPDATE refunds SET status='obsolete' WHERE id=?", (row["id"],))
+        for order_id, offer in offers.items():
+            db.execute("INSERT INTO refunds(id,order_id,amount,explanation,status,calculation) VALUES(?,?,?,?,'proposed',?)",
+                       (uuid4().hex, order_id, offer["amount"], offer["explanation"], dump(offer)))
+
+    @staticmethod
+    def _unfinished(db, root_id):
+        return bool(db.execute(
+            "SELECT 1 FROM orders o LEFT JOIN installments i ON i.id=o.id "
+            "WHERE COALESCE(i.plan_id,o.id)=? AND (EXISTS(SELECT 1 FROM refunds r WHERE r.order_id=o.id "
+            "AND r.status IN ('proposed','creating','pending')) OR o.verified_at IS NULL AND "
+            "EXISTS(SELECT 1 FROM attempts a WHERE a.order_id=o.id AND "
+            "a.status IN ('creating','pending','waiting_for_capture'))) LIMIT 1", (root_id,)
+        ).fetchone())
+
+    def request(self, root_id: str | None) -> str:
+        if root_id is None:
+            return "Оплаты по этому разговору нет."
+        with self.store.lock:
+            order = self.sales.order(root_id)
+            if order is None:
+                return "Оплаты по этому разговору нет."
+            now = self._now(order["shop"])
+            with self.store.db(write=True) as db:
+                plan = db.execute("SELECT * FROM plans WHERE id=?", (root_id,)).fetchone()
+                if plan is None:
+                    self.sales._handoff(db, order["chat_id"], root_id, "refund", now)
+                    return "Запрос передан сотруднику. Он проверит старый заказ."
+                if plan["status"] == "canceled" and not self._unfinished(db, root_id):
+                    return "План уже отменён. Если остались вопросы по деньгам, их проверит сотрудник."
+                self.sales._handoff(db, order["chat_id"], root_id, "refund", now)
+                db.execute("DELETE FROM reminder WHERE chat_id=?", (order["chat_id"],))
+                self._stop(db, root_id)
+                self._proposals(db, plan)
+                offers = self._calculate(db, plan)
+                before_expenses = sum(item["paid_cents"] - item["used_cents"] for item in offers.values())
+                unfinished = self._unfinished(db, root_id)
+                if not unfinished:
+                    self._stop(db, root_id, close=True)
+                days = json.loads(plan["terms"])["refund_days"]
+        if before_expenses:
+            explanation = f"Возврат до вычета расходов: {format_cents(before_expenses)}."
+        else:
+            explanation = "Возврат ещё проверяем." if unfinished else "К возврату пока ничего нет."
+        return f"Списания остановлены.\n{explanation}\nОтветим в течение {days} рабочих дней."
+
+    def view(self, row) -> dict:
+        item = dict(row)
+        calculation = json.loads(item.pop("calculation") or "{}")
+        if item["status"] == "proposed":
+            with self.store.db() as db:
+                plan = db.execute("SELECT * FROM plans WHERE id=COALESCE("
+                                  "(SELECT plan_id FROM installments WHERE id=?),?)",
+                                  (item["order_id"], item["order_id"])).fetchone()
+                calculation = self._calculate(db, plan).get(item["order_id"]) if plan else None
+            if calculation is None:
+                item["status"] = "obsolete"
+        if calculation:
+            item.update({k: v for k, v in calculation.items()
+                         if k in {"amount", "paid_cents", "used_cents", "expenses", "actual_expenses", "explanation"}})
+        return item
+
+    def _eligible_stages(self, db, plan, root, groups, now):
+        finished = {row["stage_index"] for row in db.execute(
+            "SELECT stage_index FROM fulfilled_stages WHERE plan_id=?", (root["id"],),
+        )}
+        if plan["status"] == "active":
+            booked = db.execute("SELECT 1 FROM bookings WHERE order_id=?", (root["id"],)).fetchone()
+            if booked is None:
+                return []
+            before = now
+        else:
+            request = db.execute(
+                "SELECT created FROM handoffs WHERE chat_id=? AND reason='refund' AND order_id=? "
+                "AND NOT EXISTS (SELECT 1 FROM handoffs WHERE chat_id=? AND reason='busy')",
+                (root["chat_id"], root["id"], root["chat_id"]),
+            ).fetchone()
+            if request is None:
+                return []
+            before = min(now, request["created"])
+        stages = []
+        for index, parts in groups.items():
+            service_day = max(part["service_day"] for part in parts)
+            if (index < 0 or index in finished or date.fromisoformat(service_day) > moscow_day(before)
+                    or any(part["verified_at"] is None or part["verified_at"] > before for part in parts)):
+                continue
+            if any(row["status"] in COMMITTED for part in parts for row in db.execute(
+                "SELECT status FROM refunds WHERE order_id=?", (part["id"],)
+            )):
+                continue
+            part = parts[0]
+            stages.append({"id": part["id"], "plan_id": plan["id"], "shop": root["shop"],
+                           "name": part["name"], "service_day": service_day, "stage_index": index})
+        return stages
+
+    def fulfillable(self, root_id) -> list:
+        with self.store.db() as db:
+            plan = db.execute("SELECT * FROM plans WHERE id=?", (root_id,)).fetchone()
+            if plan is None:
+                return []
+            root, groups = self._groups(plan, db)
+            stages = self._eligible_stages(db, plan, root, groups, self._now(root["shop"]))
+        return [{k: v for k, v in stage.items() if k != "stage_index"} for stage in stages]
+
+    def fulfill(self, order_id) -> bool:
+        with self.store.lock:
+            order = self.sales.order(order_id)
+            if order is None:
+                raise HTTPException(404, "Часть плана не найдена")
+            now = self._now(order["shop"])
+            with self.store.db(write=True) as db:
+                plan = db.execute("SELECT * FROM plans WHERE id=COALESCE("
+                                  "(SELECT plan_id FROM installments WHERE id=?),?)", (order_id, order_id)).fetchone()
+                if plan is None:
+                    raise HTTPException(404, "Подтверждение не найдено")
+                root, groups = self._groups(plan, db)
+                index = next(i for i, parts in groups.items() if any(part["id"] == order_id for part in parts))
+                if db.execute("SELECT 1 FROM fulfilled_stages WHERE plan_id=? AND stage_index=?",
+                              (root["id"], index)).fetchone():
+                    return True
+                if not any(stage["stage_index"] == index for stage in self._eligible_stages(db, plan, root, groups, now)):
+                    raise HTTPException(409, FULFILL_STALE)
+                db.execute("INSERT INTO fulfilled_stages(plan_id,stage_index,fulfilled_at) VALUES(?,?,?)",
+                           (root["id"], index, now))
+                if plan["status"] != "active":
+                    self._proposals(db, plan)
+                    if not self._unfinished(db, root["id"]):
+                        self._stop(db, root["id"], close=True)
+        return True
+
+    @staticmethod
+    def _value(order, operation):
+        cents = operation.amount * 100
+        if (operation.related_id != order["payment_id"] or operation.currency != "RUB"
+                or not 0 < cents <= order["amount"] * 100 or cents != int(cents)):
+            raise PaymentMismatch
+        return int(cents)
+
+    @staticmethod
+    def _scoped(shop, item):
+        desc = item.description or ""
+        return not desc.startswith("ПШ:") or desc.startswith(f"ПШ:{shop}:")
+
+    def _mcp(self, order, name, args):
+        return self.sales.mcp(order["shop"], order["chat_id"], order["id"], name, args)
+
+    def _detail(self, order, remote, cents):
+        item = self._mcp(order, "get_refund", {"id": remote})
+        if item.id != remote or self._value(order, item) != cents or not self._scoped(order["shop"], item):
+            raise PaymentMismatch
+        return item
+
+    def _merge(self, order, operations):
+        with self.store.db() as db:
+            known = db.execute("SELECT * FROM refunds WHERE order_id=?", (order["id"],)).fetchall()
+        remote = {row["remote_id"]: row for row in known if row["remote_id"]}
+        unknown = {
+            desc: row for row in known if row["status"] == "creating" and row["approved_at"] is not None
+            and not row["remote_id"] for desc in (code(order, row["id"]), f"Первый шаг · возврат {row['id']}")
+        }
+        merged = {}
+        matched = set()
+        for item in operations:
+            if not self._scoped(order["shop"], item):
+                continue
+            cents = self._value(order, item)
+            prior = remote.get(item.id) or unknown.get(item.description)
+            if item.id in merged:
+                original, earlier = merged[item.id]
+                if original.amount != item.amount or original.related_id != item.related_id or prior != earlier:
+                    raise PaymentMismatch
+                continue
+            if prior is not None:
+                if prior["amount"] != cents or prior["id"] in matched:
+                    raise PaymentMismatch
+                matched.add(prior["id"])
+            if prior is None or prior["status"] != item.status or prior["remote_id"] is None:
+                item = self._detail(order, item.id, cents)
+            merged[item.id] = item, prior
+        for id_, row in remote.items():
+            if id_ not in merged and row["status"] in OPEN | {"succeeded"}:
+                merged[id_] = self._detail(order, id_, row["amount"]), row
+        total = sum(self._value(order, item) for item, _ in merged.values()
+                    if item.status in {"pending", "succeeded"})
+        if total > order["amount"] * 100:
+            raise PaymentMismatch
+        if any(prior is not None and prior["status"] == "succeeded" and item.status != "succeeded"
+               for item, prior in merged.values()):
+            raise PaymentMismatch
+        if merged:
+            self._record(order, merged.values())
+
+    def _record(self, order, operations):
+        now = self._now(order["shop"])
+        with self.store.db(write=True) as db:
+            for item, row in operations:
+                cents = self._value(order, item)
+                if row is None:
+                    db.execute(
+                        "INSERT INTO refunds(id,order_id,amount,explanation,status,remote_id) VALUES(?,?,?,?,?,?)",
+                        (uuid4().hex, order["id"], cents, "Возврат из кабинета ЮKassa", item.status, item.id),
+                    )
+                else:
+                    db.execute("UPDATE refunds SET remote_id=?,status=? WHERE id=?", (item.id, item.status, row["id"]))
+                if row is None or row["status"] != item.status:
+                    self._after_record(db, order, item, row, now)
+
+    def _after_record(self, db, order, item, row, now):
+        if item.status == "canceled":
+            self.sales._handoff(db, order["chat_id"], order["id"], "refund_review", now)
+            return
+        if item.status != "succeeded":
+            return
+        part = db.execute("SELECT plan_id FROM installments WHERE id=?", (order["id"],)).fetchone()
+        self._stop(db, part["plan_id"] if part else order["id"], close=True)
+        calculation = json.loads(row["calculation"] or "{}") if row is not None else {}
+        amount = format_cents(self._value(order, item))
+        if "actual_expenses" in calculation:
+            available = format_cents(calculation["paid_cents"] - calculation["used_cents"])
+            spent = format_cents(sum(calculation["actual_expenses"].values()))
+            message = f"Возвращено {amount} из {available} за неоказанный этап, фактические расходы составили {spent}."
+        else:
+            message = f"ЮKassa подтвердила возврат {amount}. Бронь и будущие оплаты отменены."
+        self.sales._message(db, order["chat_id"], message)
+
+    @staticmethod
+    def _refund(db, id_):
+        return db.execute(
+            "SELECT r.*,o.shop,o.chat_id,COALESCE(i.plan_id,o.id) AS plan_id FROM refunds r "
+            "JOIN orders o ON o.id=r.order_id LEFT JOIN installments i ON i.id=o.id WHERE r.id=?", (id_,),
+        ).fetchone()
+
+    @staticmethod
+    def _expense_amount(calculation, expenses, cents):
+        limits = {item["name"]: item["limit_cents"] for item in calculation["expenses"]}
+        if expenses is None:
+            if limits:
+                raise HTTPException(409, STALE)
+            expenses = {}
+        if not isinstance(expenses, dict) or len(expenses) > 12:
+            raise HTTPException(409, STALE)
+        for name, value in expenses.items():
+            if name not in limits or type(value) is not int or not 0 <= value <= limits[name]:
+                raise HTTPException(409, STALE)
+        if calculation["paid_cents"] - calculation["used_cents"] - sum(expenses.values()) != cents:
+            raise HTTPException(409, STALE)
+        return expenses
+
+    def approve(self, refund_id, amount_cents, expenses=None, *, shop=None) -> str:
+        with self.store.lock:
+            with self.store.db() as db:
+                row = self._refund(db, refund_id)
+            if row is None or shop is not None and row["shop"] != shop:
+                raise HTTPException(404, "Возврат не найден")
+            if row["status"] in FINAL | OPEN:
+                return row["status"]
+            if row["status"] != "proposed" or type(amount_cents) is not int or not 0 <= amount_cents <= 100_000_000_000:
+                raise HTTPException(409, STALE)
+            order = self.sales.order(row["order_id"])
+            try:
+                self._fresh_check(order, row["plan_id"])
+            except (MCPError, PaymentMismatch, sqlite3.IntegrityError):
+                self.sales.handoff(row["chat_id"], row["order_id"], "refund_review")
+                raise HTTPException(409, STALE) from None
+
+            now = self._now(order["shop"])
+            with self.store.db(write=True) as db:
+                plan = db.execute("SELECT * FROM plans WHERE id=?", (row["plan_id"],)).fetchone()
+                if plan is None or plan["status"] == "active":
+                    raise HTTPException(409, STALE)
+                self._proposals(db, plan)
+                row = self._refund(db, refund_id)
+            # Save the refreshed proposal even when the submitted amount has become stale.
+            calculation = json.loads(row["calculation"] or "{}")
+            if row["status"] != "proposed" or not calculation:
+                raise HTTPException(409, STALE)
+            actual = self._expense_amount(calculation, expenses, amount_cents)
+            calculation.update(amount=amount_cents, actual_expenses=actual)
+            reserved = "creating" if amount_cents else "no_refund"
+            with self.store.db(write=True) as db:
+                db.execute(
+                    "UPDATE refunds SET approved_at=?,amount=?,calculation=?,status=? WHERE id=?",
+                    (now, amount_cents, dump(calculation), reserved, refund_id),
+                )
+                if not amount_cents:
+                    self._stop(db, plan["id"], close=True)
+                    self.sales._message(
+                        db, row["chat_id"],
+                        f"К возврату 0 ₽. Подтверждённые расходы: {format_cents(sum(actual.values()))}.",
+                    )
+                    return reserved
+
+            try:
+                return self._send(order, plan, refund_id, amount_cents)
+            except (MCPError, PaymentMismatch, sqlite3.IntegrityError):
+                self.sales.handoff(row["chat_id"], row["order_id"], "refund_review")
+                raise HTTPException(503, UNCERTAIN) from None
+
+    def _fresh_check(self, order, root_id):
+        if order["verified_at"] is None or not order["payment_id"] or order["currency"] != "RUB":
+            raise PaymentMismatch
+        payment = self._mcp(order, "get_payment", {"id": order["payment_id"]})
+        if (payment.id != order["payment_id"] or payment.status != "succeeded"
+                or payment.amount != Decimal(order["amount"]) or payment.currency != "RUB"):
+            raise PaymentMismatch
+        with self.store.db() as db:
+            paid = self._paid(db, root_id)
+        for current in paid:
+            items = self.sales.pages(
+                current["shop"], current["chat_id"], current["id"], "get_refunds_list",
+                {"payment_id": current["payment_id"]},
+                page_filter=lambda item: self._scoped(current["shop"], item),
+            )
+            self._merge(current, items)
+
+    def _send(self, order, plan, refund_id, amount_cents):
+        amount = Decimal(amount_cents) / 100
+        args = {
+            "payment_id": order["payment_id"], "amount": money(amount), "description": code(order, refund_id),
+            "receipt": receipt(plan, json.loads(order["offer"])["name"], amount),
+        }
+        item = self._mcp(order, "create_refund", args)
+        if (self._value(order, item) != amount_cents or item.description is not None and
+                item.description != args["description"]):
+            raise PaymentMismatch
+        with self.store.db(write=True) as db:
+            db.execute("UPDATE refunds SET remote_id=?,status='pending' WHERE id=?", (item.id, refund_id))
+            reserved = self._refund(db, refund_id)
+        checked = self._detail(order, item.id, amount_cents)
+        self._record(order, [(checked, reserved)])
+        if checked.status in {"pending", "succeeded"}:
+            self._receipt(order["id"], item.id)
+        return checked.status
+
+    def _background(self, shop, orders):
+        stamp = self.monotonic()
+        poll = self.polls.setdefault(shop, Poll())
+        if stamp - poll.last_at < 60:
+            return
+        poll.last_at = stamp
+        by_payment = {order["payment_id"]: order for order in orders}
+        if poll.cursor is None or poll.payments != by_payment.keys():
+            poll.reset()
+            poll.started = self._now(shop)
+            poll.payments = frozenset(by_payment)
+        args = {"limit": 100}
+        if poll.cursor is not None:
+            args["next_cursor"] = poll.cursor
+        anchor = orders[-1]
+        try:
+            page = self.sales.mcp(
+                shop, anchor["chat_id"], anchor["id"], "get_refunds_list", args,
+                page_filter=lambda item: item.related_id in by_payment and self._scoped(shop, item),
+            )
+            for item in page.items:
+                previous = poll.items.get(item.id)
+                if previous and (previous.related_id != item.related_id or previous.amount != item.amount):
+                    raise PaymentMismatch
+                poll.items[item.id] = item
+            poll.cursor = page.next_cursor
+            if poll.cursor is not None:
+                if poll.cursor in poll.seen:
+                    raise MCPError("Повтор курсора")
+                poll.seen.add(poll.cursor)
+                return
+            grouped = defaultdict(list)
+            for item in poll.items.values():
+                grouped[item.related_id].append(item)
+            for payment_id, order in by_payment.items():
+                self._merge(order, grouped[payment_id])
+        except (MCPError, PaymentMismatch, sqlite3.IntegrityError):
+            poll.completed = None
+            poll.reset()
+            return
+        poll.completed = poll.started
+        poll.reset()
+
+    def _receipt(self, order_id, refund_id):
+        stamp = self.monotonic()
+        if stamp - self.receipt_reads.get(refund_id, float("-inf")) >= 60:
+            self.receipt_reads[refund_id] = stamp
+            self.sales.check_receipts(order_id, refund_id)
+
+    def tick(self, chat_id=None):
+        with self.store.lock:
+            with self.store.db() as db:
+                active = db.execute(
+                    "SELECT o.* FROM orders o WHERE payment_id IS NOT NULL AND verified_at IS NOT NULL "
+                    "AND currency='RUB' AND (? IS NULL OR chat_id=?) ORDER BY o.rowid", (chat_id, chat_id),
+                ).fetchall()
+            by_shop = defaultdict(list)
+            for order in active:
+                if order["shop"] in self.service.shops:
+                    by_shop[order["shop"]].append(order)
+            for shop, orders in by_shop.items():
+                # Real auto-debits require complete history for the entire merchant.
+                if chat_id is None or self.service.demo:
+                    self._background(shop, orders)
+            with self.store.db(write=True) as db:
+                plans = db.execute(
+                    "SELECT p.*,o.shop FROM plans p JOIN orders o ON o.id=p.id "
+                    "JOIN handoffs h ON h.order_id=p.id AND h.reason='refund' "
+                    "WHERE p.status<>'active' AND (? IS NULL OR o.chat_id=?)", (chat_id, chat_id),
+                ).fetchall()
+                for plan in plans:
+                    if plan["shop"] not in self.service.shops:
+                        continue
+                    self._proposals(db, plan)
+                    if not self._unfinished(db, plan["id"]):
+                        self._stop(db, plan["id"], close=True)
+                pending = db.execute(
+                    "SELECT r.order_id,r.remote_id,o.shop FROM refunds r JOIN orders o ON o.id=r.order_id "
+                    "WHERE r.status IN ('pending','succeeded') AND r.remote_id IS NOT NULL "
+                    "AND (? IS NULL OR o.chat_id=?) "
+                    "AND NOT EXISTS (SELECT 1 FROM receipts c WHERE c.order_id=o.id AND c.refund_id=r.remote_id "
+                    "AND (c.status='canceled' OR c.status='succeeded' AND c.number IS NOT NULL))", (chat_id, chat_id),
+                ).fetchall()
+            for row in pending:
+                if row["shop"] in self.service.shops:
+                    self._receipt(row["order_id"], row["remote_id"])
+            if chat_id is None:
+                still_pending = {row["remote_id"] for row in pending}
+                self.receipt_reads = {key: val for key, val in self.receipt_reads.items() if key in still_pending}

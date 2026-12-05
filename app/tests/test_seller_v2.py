@@ -8,6 +8,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from model import Model, ModelSettings
+from recovery import RecoveryWorker
+from refunds import Refunds
 from seller import COOKIE, owner_digest, seller_router
 from service import Service, Store
 
@@ -50,6 +52,7 @@ class SellerTests(unittest.TestCase):
         with patch.dict("os.environ", {"YOOKASSA_MCP_TOKEN": "", "YOOKASSA_MCP_TOKENS": "{}"}):
             self.service = Service(self.store, True, "2027-03-01")
         self.service.initialize()
+        self.service.refunds = Refunds(self.service, RecoveryWorker(self.service))
         self.worker = RecordedWorkflow(self.store)
         self.model = Model(self.store, ModelSettings())
         self.app = FastAPI()

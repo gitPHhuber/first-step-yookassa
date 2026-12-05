@@ -8,6 +8,9 @@ from service import DAY, at_ten, moscow_day, rub
 class Worker(Sales):
     def tick(self, chat_id: str | None = None):
         with self.store.lock:
+            refunds = getattr(self.service, "refunds", None)
+            if refunds:
+                refunds.tick(chat_id)
             with self.store.db() as db:
                 roots = db.execute(
                     "SELECT o.* FROM plans p JOIN orders o ON o.id=p.id "

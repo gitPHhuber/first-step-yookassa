@@ -229,16 +229,8 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
         code = item["reason"]
         item["reason"] = REASONS.get(code, "Нужна проверка сотрудника")
         item["reviewable"] = code in REVIEWABLE
-    for refund in refunds:
-        calculation = object_json(refund.pop("calculation"))
-        if refund["status"] == "proposed" and (
-            not calculation or calculation.get("used_cents", 0) >= calculation.get("paid_cents", 0)
-        ):
-            refund["status"] = "obsolete"
-        refund.update({
-            key: value for key, value in calculation.items()
-            if key not in {"id", "status", "order_id", "amount", "shop"}
-        })
+    refunds = [service.refunds.view(refund) for refund in refunds]
+    fulfillable = [stage for plan in plans for stage in service.refunds.fulfillable(plan["id"])]
     for part in installments:
         part.pop("chat_id")
     queue = [dict(part, kind="stage") for part in installments if not part["stage_confirmed"]] + approvals
@@ -249,7 +241,7 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
         "economics": {"days": 30, "model_rub": usage["rub"], "waiting": waiting,
                       "paid_plans": len(paid_plans), "received": sum(row["amount"] for row in recent)},
         "usage": usage, "orders": orders, "plans": plans, "bookings": bookings,
-        "installments": installments, "approvals": queue, "fulfillable": [], "refunds": refunds,
+        "installments": installments, "approvals": queue, "fulfillable": fulfillable, "refunds": refunds,
         "summary": None, "notifications": [], "handoffs": handoffs, "mcp_log": logs,
         "objections": objections, "shops": shops,
     }
@@ -261,6 +253,15 @@ class SessionInput(BaseModel):
 
 class ApprovalInput(BaseModel):
     kind: Literal["stage", "link", "auto", "fulfilled"]
+
+
+class RefundInput(BaseModel):
+    cents: Annotated[int, Field(strict=True, ge=0, le=100_000_000_000)]
+    expenses: Annotated[
+        dict[Annotated[str, Field(min_length=1, max_length=100)],
+             Annotated[int, Field(strict=True, ge=0, le=100_000_000_000)]],
+        Field(max_length=12),
+    ] | None = None
 
 
 class AmendInput(BaseModel):
@@ -323,6 +324,18 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             raise HTTPException(404, "Часть плана не найдена")
         return row
 
+    @routes.post("/api/seller/refunds/{id_}/approve")
+    def refund(id_: str, data: RefundInput, request: Request):
+        with store.lock:
+            scope = authorize(request, password, service)
+            with store.db() as db:
+                row = db.execute(
+                    "SELECT o.shop,o.chat_id FROM refunds r JOIN orders o ON o.id=r.order_id WHERE r.id=?", (id_,),
+                ).fetchone()
+            if row is None or not scope.permits(row["shop"], row["chat_id"]):
+                raise HTTPException(404, "Возврат не найден")
+            return {"status": service.refunds.approve(id_, data.cents, data.expenses, shop=row["shop"])}
+
     @routes.post("/api/seller/approvals/{id_}")
     def approve(id_: str, data: ApprovalInput, request: Request):
         scope = authorize(request, password, service)
@@ -341,9 +354,7 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             if kind == "stage" and not worker.confirm_stage(id_):
                 raise HTTPException(404, "Подтверждение не найдено")
             if kind == "fulfilled":
-                fulfill = getattr(worker, "fulfill", None)
-                if fulfill is None or not fulfill(id_):
-                    raise HTTPException(404, "Подтверждение не найдено")
+                service.refunds.fulfill(id_)
             elif kind == "link" and not row["plan_id"]:
                 sales.request_payment(id_)
             else:
