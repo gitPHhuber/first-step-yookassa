@@ -375,7 +375,7 @@ def router(demo: Demo) -> APIRouter:
                     '5555 5555 5555 4444</label>'
                     f'<label class="check-line"><input type="radio" name="card" value="4642"{card_4642}> '
                     '5555 5555 5555 4642</label>'
-                    f'</fieldset>{save}<p><button class="btn wide" type="submit">Оплатить</button></p></form>'
+                    f'</fieldset>{save}<p><button class="btn main wide" type="submit">Оплатить</button></p></form>'
                     '<p role="status" data-checkout-status></p>')
         elif status == "succeeded":
             body = "<p>Деньги получены. Чек появится в чате.</p>"
@@ -383,11 +383,12 @@ def router(demo: Demo) -> APIRouter:
             body = "<p>Платёж закрыт. В чате можно проверить его состояние.</p>"
         amount, _ = parse_amount(operation["amount"])
         title = "Учебная оплата"
+        theme = '<link rel="stylesheet" href="/static/light.css">' if presentation != "1" else ""
         return HTMLResponse(
             '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{title} · Первый шаг</title>'
-            '<link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/buyer.css">'
+            f'<link rel="stylesheet" href="/static/style.css">{theme}<link rel="stylesheet" href="/static/buyer.css">'
             '<script defer src="/static/checkout.js"></script></head><body>'
             f'<main class="checkout-app" data-status="{status}">'
             '<p class="brand"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#plan"/></svg>'
