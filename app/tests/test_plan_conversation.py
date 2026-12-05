@@ -375,7 +375,7 @@ class PlanConversationTests(unittest.TestCase):
         plan = self._approve()
         previous = self._say(f"plan_stage:{plan['id']}:1:1")
         for text, amount in (
-            ("Сколько стоит первый этап с двумя имплантами?", "120 000 ₽"),
+            ("Сколько стоит первый этап с имплантацией?", "120 000 ₽"),
             ("Сколько стоит первый этап установки имплантов?", "120 000 ₽"),
             ("Что входит в первый этап операции?", "120 000 ₽"),
             ("Сколько стоит второй этап с постоянными коронками?", "220 000 ₽"),
@@ -389,6 +389,9 @@ class PlanConversationTests(unittest.TestCase):
         conflict = self._say("Сколько стоит первый этап изготовления постоянных коронок?", previous)
         self.assertIn("Уточните", conflict["text"])
         self.assertNotIn("₽", conflict["text"])
+        unsupported_quantity = self._say("Сколько стоит первый этап с двумя имплантами?", previous)
+        self.assertIn("Уточните", unsupported_quantity["text"])
+        self.assertNotIn("₽", unsupported_quantity["text"])
 
     def test_existing_payment_and_named_stage_balance_keep_price_separate_from_accounting(self):
         plan = self._approve()
