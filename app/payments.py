@@ -4,7 +4,7 @@ import re
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from urllib.parse import urlsplit
 
@@ -92,6 +92,7 @@ class Operation:
     related_id: str | None
     card_last4: str | None
     decline: str | None = None
+    captured_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -151,7 +152,16 @@ def normalize_operation(data: dict, kind: str, demo: bool = False) -> Operation:
     cancellation = data.get("cancellation_details")
     reason = cancellation.get("reason") if isinstance(cancellation, dict) else None
     decline = reason if status == "canceled" and isinstance(reason, str) and reason in BANK_REASONS else None
-    return Operation(id_, status, amount, currency, description, url, method_id, related_id, last4, decline)
+    capture = data.get("captured_at")
+    captured_at = None
+    if isinstance(capture, str):
+        try:
+            stamp = datetime.fromisoformat(capture)
+            if stamp.tzinfo is not None:
+                captured_at = stamp.timestamp()
+        except (ValueError, OverflowError, OSError):
+            pass
+    return Operation(id_, status, amount, currency, description, url, method_id, related_id, last4, decline, captured_at)
 
 
 def normalize_receipt(data: dict) -> Receipt:

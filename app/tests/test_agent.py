@@ -80,7 +80,11 @@ class AgentTests(unittest.TestCase):
         with patch.object(self.service, "gateway", side_effect=gateway):
             reply, _ = self.read("Я вчера вроде платил, а мне опять пишут",
                                  ("get_payments_list", {}), ("finish", {"intent": "check", "topic": "payment"}))
-            self.assertIn("20 000 ₽", reply)
+            lines = reply.splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertRegex(lines[0], r"ЮKassa.*20 000 ₽.*1 марта.*Чек №")
+            self.assertIn("напоминания", lines[1])
+            self.assertRegex(lines[2], r"Следующий платёж.*100 000 ₽")
             tool_result = self.model.requests[-1][1][-1]["content"]
             self.assertIn(op.id, tool_result)
             self.assertNotIn("foreign-payment", tool_result)
@@ -127,6 +131,15 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(self.sales._booked(order["id"]))
         self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
 
+    def test_model_handoff_for_a_plan_fact_leaves_no_queue(self):
+        reply, view = self.read("Сколько осталось по моему плану?",
+                                ("get_plan", {}), ("ask_human", {"question": "Какова сумма остатка?"}),
+                                ("finish", {"intent": "human"}))
+        self.assertIn("Остаток 320 000 ₽", reply)
+        self.assertIsNone(view["offer_id"])
+        self.assertFalse(view["handoffs"])
+        self.assertIn('"rule_hint":', self.model.requests[0][1][0]["content"])
+
     def test_refund_status_and_duplicate_proposal(self):
         root = self.pay()
         operation = self.service.gateway("quiet").call("create_payment", payment_args(
@@ -157,7 +170,7 @@ class AgentTests(unittest.TestCase):
                              ("finish", {"intent": "human"}))
         self.assertIn("Передал", reply)
         self.assertEqual(self.rows("SELECT detail FROM handoffs WHERE chat_id=?", self.chat),
-                         [{"detail": "Есть ли в апреле дата для операции?"}])
+                         [{"detail": "Перенесите операцию на апрель · Есть ли в апреле дата для операции?"}])
 
     def test_mutation_and_foreign_id_are_denied_before_wire(self):
         for text, tool, args in (

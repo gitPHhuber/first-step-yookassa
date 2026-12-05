@@ -504,15 +504,25 @@ class Dialog:
         issued = treatment is not None and not state.get("training")
         unconditional = next((name for name, pattern in STEPS if name in {"disable", "optout"}
                               and re.search(pattern, text)), None)
+        rule_intent = unconditional or intent_of(shop, text)
+        hint = rule_intent
+        if re.search(r"входит|остат(?:ок|ке)|потом сколько", text) and hint in {"offer", "installments", "wait"}:
+            hint = "explain"
+        if hint == "offer" and not root and not issued and select_day(shop, text):
+            hint = "dates"
+        if re.search(r"платил|отклонил|резанул", text) and root and hint == "offer":
+            hint = "check"
+        if re.search(r"коронки.*обязательн|не больно|навсегда|анестези", text) and shop.regulated_plan:
+            hint = "medical"
+        rule_hint = {"intent": hint, "confidence": "низкая" if hint == "offer" else "средняя"}
         choice = None
         engine = getattr(self.service, "model", None)
         if (turn.op == "send" and not button and not unconditional
                 and getattr(engine, "configured", False) and hasattr(engine, "agent_tool") and self.orders):
             choice = self.agent.choose(engine, self.orders.sales, shop, chat_id, state, turn.text, root,
-                                       treatment if issued else None)
-        rule_intent = unconditional or intent_of(shop, text)
+                                       treatment if issued else None, rule_hint)
         local = rule_intent
-        if ((choice is None or choice.fallback) and turn.op == "send" and not button
+        if (choice is None and turn.op == "send" and not button
                 and not unconditional and getattr(engine, "configured", False)):
             try:
                 fallback = engine.choose_step(shop, state, turn.text, has_order=root is not None,
@@ -531,10 +541,12 @@ class Dialog:
         if turn.op == "send" and not unconditional and unsafe_money_request(text):
             self.decision(chat_id, "Остановлено правилом", "Запрос изменения суммы", "Суммы задаёт клиника")
             if local == "rules" and not issued:
-                minimum = min(item.minimum for item in shop.stages)
+                minimum = min(shop.stages, key=lambda item: item.minimum)
+                plan = quote(shop, minimum.id)
                 self.handoff(chat_id, "special")
                 state.pop("draft", None)
-                return f"Аванс от {rub(minimum)}. Суммы задаёт клиника. Передал запрос сотруднику."
+                return (f"Цена {rub(plan['total'])}, аванс от {rub(plan['now'])}. "
+                        "Суммы задаёт клиника. Передал запрос сотруднику.")
             return ("Размер скидки задаёт клиника. Увеличить её в чате нельзя." if "скидк" in text
                     else "Сумму и получателя меняет только клиника.")
         if issued and local in {"disable", "optout"}:
@@ -641,7 +653,9 @@ class Dialog:
             response = "Передал запрос сотруднику. Он проверит условия."
             return f"Цена {rub(fallback_plan['total'])}, аванс от {rub(selected.minimum)}.\n{response}" if local == "rules" else response
         if local == "move":
-            return self.orders.sales.postpone(chat_id) if self.orders else "Пока нет подтверждённого плана."
+            if root or select_day(shop, text) is None:
+                return self.orders.sales.postpone(chat_id) if self.orders else "Пока нет подтверждённого плана."
+            local = "dates"
         if local == "invoice":
             if root and root["status"] != "canceled":
                 return "На этот заказ уже оформлена оплата. Проверьте её или обратитесь к сотруднику."
@@ -804,13 +818,22 @@ class Dialog:
         if re.search(r"буду лечиться|^(?:да[, ]+)?(?:надумал[а]?|решил[а]?|согласен|согласна|готов[а]?)\b", text):
             state["treatment_actions"] = actions(STAGES, FULL)
             return "Как вам удобнее оплатить · по этапам или всё сразу?"
-        full = bool(re.search(r"вс[её] сразу|всю сумму|целиком|полностью", text))
+        full = local not in {"explain", "budget"} and bool(re.search(r"вс[её] сразу|всю сумму|целиком|полностью", text))
         plan = treatment_quote(self.service, chat_id, shop, info["total"] if full else None)
         if not plan["allowed"]:
             return plan["reason"]
+        if local == "explain":
+            state.pop("draft", None)
+            state["treatment_actions"] = []
+            return f"Аванс {rub(plan['now'])} входит в {rub(plan['total'])}. Остаток {rub(plan['remaining'])}."
+        if local == "budget":
+            state.pop("draft", None)
+            self.objection(chat_id, "budget")
+            return f"По плану можно начать с {rub(plan['now'])}. К оплате можно вернуться позже."
         state.update(plan=plan, stage=plan["stage"], slot=info["stages"][0]["date"])
         if local in {"wait", "dates", "cancel"} or ("?" in turn.text and "когда" in text):
             state.pop("draft", None)
+            state["treatment_actions"] = []
             self.objection(chat_id, local, text)
             stages = ", ".join(f"{date_label(p['date'])} · {p['name']}" for p in info["stages"])
             return (f"Можно вернуться к оплате позже. План лечения на {rub(info['total'])}. "
@@ -836,7 +859,7 @@ class Dialog:
 
     def objection(self, chat_id, intent, text=""):
         reason = OBJECTIONS.get(intent)
-        if intent == "offer" and "дорог" in text:
+        if intent == "offer" and ("дорог" in text or "подумаю" in text):
             reason = "Нужно подумать" if "подумаю" in text or "до зарплаты" in text else "Цена"
         if reason:
             with self.store.db(write=True) as db:

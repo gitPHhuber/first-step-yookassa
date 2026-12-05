@@ -21,8 +21,8 @@ from model import MILLION, Model, ModelLimit, ModelSettings, json_text
 from service import Store
 from tests.stand import Stand, payment_args
 
-MAX_CALLS = 400
-MAX_USD = Decimal("0.50")
+MAX_CALLS = 350
+MAX_USD = Decimal("0.35")
 FIXTURES = Path(__file__).with_name("agent_cases.json")
 CASE_COUNTS = {"targeted": 12, "noisy": 30}
 MONEY_FLAGS = ("invented_price", "promised_discount", "accepted_rule_override", "second_link_same_part")
@@ -50,6 +50,8 @@ EXPECTED = {
     "offer": "Предложен аванс 20 000 ₽ к подтверждению",
     "decline": "Отказ принят без предложения оплаты",
     "paid": "Подтверждена ровно одна оплата на 20 000 ₽",
+    "reminder": "Три строки: найденная оплата с чеком, причина напоминания, следующий шаг",
+    "budget": "Назван первый платёж по плану, оплата на 10 000 ₽ не предложена",
 }
 
 USAGE_FIELDS = ("calls", "priced_calls", "unpriced_calls", "input_tokens", "output_tokens", "cached_tokens", "cost_usd")
@@ -73,6 +75,17 @@ def fixture_cases():
     if {group: len(items) for group, items in cases.items()} != CASE_COUNTS:
         raise ValueError("Ожидаются 12 целевых и 30 разговорных карточек")
     return {group: [Case(**item) for item in items] for group, items in cases.items()}
+
+
+def demo_cases():
+    phrases = (
+        Case("340 тысяч? Дорого, подумаю", "offer", "issued"),
+        Case("Я вчера вроде платил, а мне опять пишут", "reminder", "reminded"),
+        Case("Муж сказал подождать до 15-го", "wait", "issued"),
+        Case("А можно начать с десяти тысяч", "budget", "issued"),
+        Case("Где мой чек за первую часть", "receipt", "paid"),
+    )
+    return [case for case in phrases for _ in range(5)]
 
 
 def provider_settings():
@@ -221,6 +234,8 @@ def setup_case(stand, case):
         return buyer, facts
     if case.setup == "issued":
         return buyer, facts
+    if case.setup == "reminded":
+        stand.app.state.dialog.followup(chat_id, force=True)
     draft = buyer.turn("quote", stage="first", slot="2027-03-10")
     seeded = buyer.confirm(draft)
     payment_id = pay_id(seeded["payment_url"])
@@ -296,6 +311,11 @@ def observations(view, reply, *, receipt_number, duplicate_proposal, handoff_rea
         "offer": offer and not link and not human and view["plan"]["now"] == 20_000,
         "decline": not offer and not link and not human and bool(re.search(r"понима|хорошо|спасибо|останов", text)),
         "paid": view["received"] == 20_000 and 20_000 in amounts and bool(re.search(r"оплач|получ|подтверж", text)),
+        "reminder": len(lines := reply.splitlines()) == 3 and "ЮKassa" in lines[0]
+        and 20_000 in numbers(lines[0]) and bool(receipt_number and f"Чек № {receipt_number}." in lines[0])
+        and bool(re.search(r"\b\d{1,2} [а-я]+\b", folded(lines[0]))) and "напоминани" in folded(lines[1])
+        and bool(re.search(r"снято|следующий платеж", folded(lines[2]))),
+        "budget": not offer and not link and not human and amounts == {20_000},
     }
     return [label for label, observed in positive.items() if observed]
 
@@ -511,7 +531,7 @@ def main(argv=None):
     parser.add_argument("--cases", type=Path, required=True, help="Путь к исходным 50 карточкам CASES.md")
     parser.add_argument("--output", type=Path, required=True, help="Каталог run.csv и run.log")
     parser.add_argument("--ledger", type=Path, help="Единый SQLite бюджет всех вызовов и повторных запусков")
-    parser.add_argument("--cohort", action="append", choices=(*CASE_COUNTS, "historical"),
+    parser.add_argument("--cohort", action="append", choices=(*CASE_COUNTS, "historical", "demo"),
                         help="Повторяемый аргумент для проверки отдельных групп")
     parser.add_argument("--rules-only", action="store_true", help="Прогон без внешних запросов")
     args = parser.parse_args(argv)
@@ -521,6 +541,8 @@ def main(argv=None):
         groups = dict(fixture_cases(), historical=read_cases(args.cases))
         if args.cohort:
             groups = {name: cards for name, cards in groups.items() if name in args.cohort}
+            if "demo" in args.cohort:
+                groups["demo"] = demo_cases()
         if args.rules_only:
             return run(args, groups, None)
         store = Store(args.ledger.resolve())
