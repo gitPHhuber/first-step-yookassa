@@ -58,11 +58,10 @@ def quote(shop: Shop, stage: str, amount: int | None = None, *, treatment: dict 
         base = sum(weights)
         prices = [total * weight // base for weight in weights]
         prices[-1] += total - sum(prices)
-        first = advance if explicit else selected.minimum
-        minimum = max(1, (total * first + base // 2) // base)
-        if explicit:
-            minimum = min(minimum, prices[0])
-        paid = minimum if amount is None else amount
+        clinic_total = selected.price + sum(part.price for part in selected.later)
+        minimum = max(1, (total * selected.minimum + clinic_total // 2) // clinic_total)
+        suggested = min(max(minimum, (total * advance + base // 2) // base), prices[0]) if explicit else minimum
+        paid = suggested if amount is None else amount
         if min(prices) < 1 or minimum > prices[0] or type(paid) is not int or not minimum <= paid <= total:
             return {"allowed": False, "reason": "Сумма не подходит для оплаты по правилам клиники."}
         parts = []
@@ -76,9 +75,9 @@ def quote(shop: Shop, stage: str, amount: int | None = None, *, treatment: dict 
         if treatment.get("demo"):
             saved["demo"] = True
         if explicit:
-            saved["advance"] = minimum
+            saved["advance"] = suggested
             for index, (item, price) in enumerate(zip(saved_stages, prices, strict=True)):
-                item["amount"] = price - (minimum if index == 0 else 0)
+                item["amount"] = price - (suggested if index == 0 else 0)
         return {
             "allowed": True, "stage": selected.id, "name": parts[0]["name"], "now": paid, "total": total,
             "remaining": total - paid, "minimum": minimum, "parts": parts, "currency": "RUB",

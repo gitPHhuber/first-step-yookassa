@@ -9,6 +9,7 @@ from pydantic import Field, ValidationError
 
 from config import FollowupOffer, Money, Rules
 from model import CARD_NUMBER, function
+from patient_copy import date_label
 from service import MOSCOW, moscow_day, quote, rub
 
 PLAN_CODE = r"^[A-Za-z0-9_-]{32}$"
@@ -326,10 +327,12 @@ def list_plans(service, shop_id=None):
 
 
 def offer_message(rule, total, until):
-    deadline = datetime.fromtimestamp(until, MOSCOW).strftime("%d.%m.%Y")
+    deadline = date_label(moscow_day(until))
     if rule.kind == "lock":
-        return f"Клиника может закрепить цену {rub(total)} до {deadline}. Принять предложение?"
+        return f"Клиника сохранит для вас цену {rub(total)} до {deadline}. Начнём?"
     if rule.kind == "gift":
-        return f"Клиника предлагает подарок · {rule.text}. Принять предложение?"
+        text = " ".join(rule.text.replace(";", ".").replace("·", ",").split())
+        return f"Клиника предлагает подарок, {text}. Начнём?"
     discounted = discounted_total(total, rule.percent)
-    return f"Клиника предлагает скидку {rule.percent} % до {deadline}. План будет стоить {rub(discounted)}. Принять предложение?"
+    return (f"Клиника просила передать. Если начнёте до {deadline}, план будет стоить "
+            f"{rub(discounted)} вместо {rub(total)}.\nБольше предложений не будет.")
