@@ -39,13 +39,15 @@ svg { display: block; width: 23px; height: 23px; flex: none; }
 .wordmark { width: fit-content; margin-left: clamp(12px,1.3vw,23px); border-radius: 3px; color: #101f3c; line-height: .96; text-decoration: none; }
 .wordmark span { font: 400 clamp(38px,3.8vw,60px)/.95 var(--serif); letter-spacing: -.045em; }
 .wordmark small { display: block; margin-top: 7px; padding-left: 2px; font-size: clamp(8px,.72vw,12px); letter-spacing: .38em; line-height: 1.5; text-transform: uppercase; }
-.portal-nav { display: grid; gap: 7px; margin-top: 26px; }
+.portal-nav { display: grid; gap: 7px; margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--rule); }
 .nav-item { display: flex; align-items: center; gap: 15px; min-height: 49px; padding: 11px clamp(12px,1.4vw,25px); border: 0; border-radius: 9px; background: transparent; text-align: left; text-decoration: none; font-size: clamp(15px,1.18vw,19px); }
 .nav-item:hover { background: #edede9; }
 .nav-item[aria-current=page], .nav-item[aria-current=true] { color: #172f5b; background: #e1e9f6; font-weight: 600; }
-.site-link { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 28px; padding: 10px 13px; border: 1px solid #ccd4df; border-radius: 9px; background: #f0f3f8; color: #203d68; font-size: .9rem; font-weight: 600; text-decoration: none; }
-.site-link:hover { border-color: #9cacc2; background: #e5ecf6; }
-.site-link svg { width: 18px; height: 18px; }
+.site-link { display: flex; align-items: center; align-self: flex-start; gap: 9px; min-height: 44px; margin: 18px clamp(12px,1.3vw,23px) 0; padding-block: 8px; color: var(--navy); font: 400 1.125rem/1.35 var(--serif); letter-spacing: -.015em; text-decoration: none; }
+.site-link span { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .23em; }
+.site-link:hover span { text-decoration-thickness: 2px; }
+.site-link:focus-visible { outline-offset: 5px; }
+.site-link svg { width: 18px; height: 18px; stroke-width: 1.4; }
 .workspace { width: 100%; max-width: 1540px; margin-inline: auto; min-width: 0; padding: clamp(30px,3vw,52px) clamp(26px,3vw,58px) 28px; }
 .workspace:focus { outline: 0; }
 .workspace-head { display: flex; justify-content: space-between; align-items: center; gap: 20px; margin-bottom: clamp(22px,2.4vw,40px); }
@@ -166,8 +168,8 @@ h1 { color: #101a2b; font-size: clamp(38px,4.55vw,78px); line-height: 1.07; lett
   .wordmark { margin: 0; }
   .wordmark span { font-size: 32px; }
   .wordmark small { margin-top: 3px; font-size: 7px; }
-  .site-link { grid-row: 1; grid-column: 2; justify-self: end; max-width: 100%; margin: 0; padding: 10px; gap: 7px; font-size: .82rem; }
-  .portal-nav { grid-column: 1/-1; display: flex; overflow-x: auto; gap: 4px; margin: 0; }
+  .site-link { grid-row: 1; grid-column: 2; justify-self: end; max-width: 100%; margin: 0; gap: 8px; font-size: 1rem; }
+  .portal-nav { grid-column: 1/-1; display: flex; overflow-x: auto; gap: 4px; margin: 0; padding-top: 8px; }
   .nav-item { gap: 6px; min-height: 44px; padding: 7px 10px; font-size: .86rem; white-space: nowrap; }
   .nav-item svg { width: 17px; height: 17px; }
   .workspace { padding: 24px 20px 8px; }
