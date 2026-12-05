@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/demo/cabinet.css">
   <link rel="stylesheet" href="/demo/patient.css">
   <script defer src="/demo/patient.js"></script>
+  <script defer src="/demo/visit-actions.js"></script>
   <script defer src="/demo/cabinet.js"></script>
 </head>
 <body data-page="cabinet">
@@ -25,7 +26,10 @@
     </aside>
     <main id="main" class="workspace" tabindex="-1">
       <header class="workspace-head">
-        <h1 id="page-title">Личный кабинет</h1>
+        <div class="workspace-heading">
+          <a class="home-link" id="public-home" href="/" hidden><span aria-hidden="true">←</span> На главную сайта</a>
+          <h1 id="page-title">Личный кабинет</h1>
+        </div>
         <div class="today"><svg aria-hidden="true"><use href="/demo/icons.svg#calendar"/></svg><span id="today"></span></div>
       </header>
       <div id="portal-feedback" role="status" aria-live="polite"></div>
@@ -59,7 +63,16 @@
       </section>
       <section id="panel-visits" aria-label="Мои визиты" hidden>
         <p id="visits-note"></p>
-        <ul class="visits" id="visit-list"></ul>
+        <div id="visit-list">
+          <section class="visits-group" id="upcoming-group" aria-labelledby="upcoming-title" hidden>
+            <h2 id="upcoming-title">Предстоящие</h2>
+            <ul class="visits" id="upcoming-list"></ul>
+          </section>
+          <section class="visits-group" id="history-group" aria-labelledby="history-title" hidden>
+            <h2 id="history-title">История визитов</h2>
+            <ul class="visits" id="history-list"></ul>
+          </section>
+        </div>
         <button class="primary-action visit-action" id="visits-book" type="button">Записаться на приём</button>
       </section>
       <section id="assistant-off" class="off-note" hidden>
@@ -71,5 +84,15 @@
       <div id="assistant-container"></div>
     </main>
   </div>
+  <dialog class="visit-dialog" id="visit-dialog" aria-labelledby="visit-dialog-title" aria-describedby="visit-dialog-description">
+    <button class="visit-dialog-close" id="visit-dialog-close" type="button" aria-label="Закрыть">×</button>
+    <p class="visit-dialog-eyebrow">Мой приём</p>
+    <h2 id="visit-dialog-title" tabindex="-1"></h2>
+    <p class="visit-dialog-description" id="visit-dialog-description"></p>
+    <div class="visit-dialog-summary" id="visit-dialog-summary"></div>
+    <div id="visit-dialog-options"></div>
+    <p class="visit-dialog-status" id="visit-dialog-status" role="status" aria-live="polite" tabindex="-1"></p>
+    <div class="visit-dialog-actions" id="visit-dialog-actions"></div>
+  </dialog>
 </body>
 </html>

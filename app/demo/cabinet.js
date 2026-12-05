@@ -29,6 +29,14 @@
   let actionPending = false;
   let assistantScript = null;
   let assistantReady = null;
+  const visitActions = window.AtlasVisitActions?.({
+    clinic, patient,
+    async reload() {
+      let result = await refreshCabinet();
+      while (activeRequest) result = await activeRequest;
+      return result;
+    },
+  });
 
   function feedback(message = "", retry = false) {
     element("portal-feedback").textContent = message;
@@ -52,6 +60,8 @@
   function visitRow(visit) {
     const row = document.createElement("li");
     row.className = "visit-row";
+    row.dataset.visitId = visit.id;
+    row.tabIndex = -1;
     row.dataset.visitStatus = visit.visit_status;
     row.dataset.paymentStatus = visit.payment_status;
     const start = new Date(visit.starts_at);
@@ -65,10 +75,13 @@
     const details = textNode("div", "visit-details", "");
     details.append(
       textNode("span", "visit-amount", rubles.format(visit.amount)),
-      textNode("span", "visit-status", visitStates.get(visit.visit_status) ?? "Статус визита уточняется"),
+      textNode("span", "visit-status", visit.visit_status !== "cancelled" && start.getTime() <= Date.now()
+        ? "Время визита прошло" : visitStates.get(visit.visit_status) ?? "Статус визита уточняется"),
       textNode("span", "visit-payment", paymentStates.get(visit.payment_status) ?? "Статус оплаты уточняется"),
     );
     row.append(when, main, details);
+    const controls = visitActions?.controls(visit);
+    if (controls) row.append(controls);
     return row;
   }
 
@@ -93,9 +106,9 @@
         ? (visitStates.get(next.visit_status) ?? "") + " · Время московское"
         : "";
     }
-    element("hero-action").textContent = !assistantEnabled && verified
-      ? "Подключить ассистента"
-      : next ? "Управлять визитом" : verified ? "Выбрать время" : "Войти и записаться";
+    element("hero-action").textContent = next ? "Управлять визитом"
+      : !assistantEnabled && verified ? "Подключить ассистента"
+      : verified ? "Выбрать время" : "Войти и записаться";
     const showAssistant = verified && assistantEnabled;
     element("secondary-title").textContent = showAssistant ? "Ассистент клиники" : "Мои визиты";
     element("secondary-text").textContent = showAssistant
@@ -106,8 +119,15 @@
     const visits = verified ? (cabinet.visits ?? []) : [];
     element("visits-note").textContent = !verified
       ? "Войдите, чтобы увидеть свои записи и оплату."
-      : visits.length ? "История записей и оплаты. Время приёмов указано по Москве." : "У вас пока нет записей. Выберите время первого визита.";
-    element("visit-list").replaceChildren(...visits.map(visitRow));
+      : visits.length ? "Подтвердите приём или измените планы. История записей и оплаты сохранится. Время московское." : "У вас пока нет записей. Выберите время первого визита.";
+    const upcoming = visits.filter((visit) => visit.visit_status !== "cancelled" && Date.parse(visit.starts_at) > Date.now())
+      .sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
+    const history = visits.filter((visit) => !upcoming.includes(visit))
+      .sort((a, b) => Date.parse(b.starts_at) - Date.parse(a.starts_at));
+    element("upcoming-group").hidden = !upcoming.length;
+    element("history-group").hidden = !history.length;
+    element("upcoming-list").replaceChildren(...upcoming.map(visitRow));
+    element("history-list").replaceChildren(...history.map(visitRow));
     element("visits-book").textContent = !assistantEnabled && verified
       ? "Подключить ассистента" : verified ? "Записаться на приём" : "Войти и записаться";
   }
@@ -118,6 +138,7 @@
       token = current;
       cabinet = null;
       requestVersion += 1;
+      visitActions?.reset();
       feedback();
       render();
     }
@@ -140,6 +161,7 @@
         cabinet = result?.verified === true ? result : null;
         feedback();
         render();
+        return cabinet;
       } catch {
         if (version !== requestVersion) return;
         if (requestedToken !== patient.getToken(clinic)) {
@@ -240,8 +262,10 @@
 
   document.title = "Личный кабинет · " + clinics.get(clinic);
   element("brand-name").textContent = clinics.get(clinic);
+  element("public-home").hidden = clinic !== "atlas";
   element("integration-link").href = "/integration?" + new URLSearchParams({ clinic });
   element("clinic-home").href = clinic === "atlas" ? "/" : element("integration-link").href;
+  element("clinic-home").hidden = clinic === "atlas";
   if (clinic !== "atlas") {
     (element("clinic-home").querySelector("span") ?? element("clinic-home")).textContent = "К стенду клиники";
   }
@@ -264,7 +288,11 @@
     button.addEventListener("click", () => showView(button.dataset.view, true));
   });
   window.addEventListener("popstate", () => showView(currentView()));
-  element("hero-action").addEventListener("click", () => access(upcomingVisit() ? "visits" : "book"));
+  element("hero-action").addEventListener("click", () => {
+    if (!upcomingVisit()) return access("book");
+    showView("visits", true);
+    element("main")?.focus({ preventScroll: true });
+  });
   element("visits-book").addEventListener("click", () => access("book"));
   element("secondary-action").addEventListener("click", () => {
     if (cabinet?.verified && assistantEnabled) access("chat");
@@ -277,7 +305,7 @@
   element("phone-access").addEventListener("click", () => access("chat", "phone"));
   element("telegram-access").addEventListener("click", () => access("chat", "telegram"));
   element("retry-load").addEventListener("click", refreshCabinet);
-  for (const eventName of ["atlas:patient-changed", "atlas:session-changed"]) {
+  for (const eventName of ["atlas:patient-changed", "atlas:session-changed", "atlas:visit-changed"]) {
     window.addEventListener(eventName, (event) => { if (event.detail?.clinic === clinic) scheduleRefresh(); });
   }
   window.addEventListener("focus", scheduleRefresh);

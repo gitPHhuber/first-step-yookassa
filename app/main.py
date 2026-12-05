@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from clinic_assistant import ClinicAssistant
 from identity import IdentityStore, LINK_TTL
+from payment_context import VisitPaymentContext, build_payment_context
 from phone_auth import PhoneAuth
 from settings import APP_DIR, PROFILES, db_path
 
@@ -98,7 +99,13 @@ def app_factory(database: Path | None = None) -> FastAPI:
     def patient(clinic: str, auth: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
         owner = identities.web_patient(clinic, auth.credentials) if auth else None
         if owner is None:
-            raise HTTPException(401, "Откройте новую демо-сессию", headers={"WWW-Authenticate": "Bearer"})
+            raise HTTPException(401, "Откройте новую демо-сессию",
+                                headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})
+        return owner
+
+    def verified_patient(clinic: str, owner: str = Depends(patient)) -> str:
+        if not (phones.connected(clinic, owner) or identities.telegram_connected(clinic, owner)):
+            raise HTTPException(403, "Подтвердите телефон или подключите Telegram", headers={"Cache-Control": "no-store"})
         return owner
 
     @app.get("/health")
@@ -130,7 +137,7 @@ def app_factory(database: Path | None = None) -> FastAPI:
         response.headers["Cache-Control"] = "no-store"
         phone_connected = phones.connected(clinic, owner)
         telegram_connected = identities.telegram_connected(clinic, owner)
-        visit_fields = ("service_name", "doctor", "starts_at", "amount", "visit_status", "payment_status")
+        visit_fields = ("id", "revision", "service_name", "doctor", "starts_at", "amount", "visit_status", "payment_status")
         return {
             "visits": [
                 {field: visit[field] for field in visit_fields}
@@ -140,6 +147,16 @@ def app_factory(database: Path | None = None) -> FastAPI:
             "telegram_connected": telegram_connected,
             "verified": phone_connected or telegram_connected,
         }
+
+    @app.get("/api/clinics/{clinic}/visits/{visit_id}/payment-context", response_model=VisitPaymentContext)
+    def visit_payment_context(clinic: str, visit_id: str, response: Response,
+                              owner: str = Depends(verified_patient)):
+        """Read the selected consultation's snapshot; this neither grants consent nor creates a payment."""
+        response.headers["Cache-Control"] = "no-store"
+        visit = next((visit for visit in assistant.appointments(clinic, owner) if visit["id"] == visit_id), None)
+        if visit is None:
+            raise HTTPException(404, "Запись не найдена", headers={"Cache-Control": "no-store"})
+        return build_payment_context(visit, assistant._now())
 
     @app.get("/api/clinics/{clinic}/phone")
     def phone_status(clinic: str, response: Response, owner: str = Depends(patient)):

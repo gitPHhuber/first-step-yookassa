@@ -39,6 +39,7 @@ let authPromise = null;
 let authCandidate = null;
 let reminderId = null;
 let reminderLoading = false;
+let visitVersion = 0;
 
 function getParentOrigin() {
     try {
@@ -313,15 +314,19 @@ async function refreshReminder() {
     if (!registered || (!externalEmbed && (!ready || !opened)) || busy || reminderLoading || document.hidden) return;
     reminderLoading = true;
     const version = conversationVersion;
+    const visits = visitVersion;
     try {
         const { reminder } = await request("/reminder", { authenticated: true });
-        if (version !== conversationVersion || !registered) return;
+        if (version !== conversationVersion || visits !== visitVersion || !registered) return;
         if (externalEmbed) notifyParent("reminder", { due: Boolean(reminder) });
         if (!reminder) { if (reminderId) clearReminder(); }
         else if (reminderId !== reminder.id) { reminderId = reminder.id; showReminder(reminder); }
     } catch {
         // Background connection failures do not replace the patient's current reply.
-    } finally { reminderLoading = false; }
+    } finally {
+        reminderLoading = false;
+        if (visits !== visitVersion) void refreshReminder();
+    }
 }
 
 async function connect(intent = "chat") {
@@ -399,6 +404,10 @@ window.addEventListener("message", (event) => {
     if (data.type === "open" && acceptsIntent(data.intent)) void openChat(data.intent);
     else if (data.type === "close") opened = false;
     else if (data.type === "session") void authorize();
+    else if (data.type === "visit-changed" && parentOrigin === location.origin) {
+        visitVersion++;
+        void refreshReminder();
+    }
 });
 window.addEventListener("storage", (event) => {
     if (event.key === storageKey || event.key === null) void authorize();

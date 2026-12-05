@@ -105,6 +105,16 @@
     if (getToken(clinic) !== token) throw new Error("Вход изменился в другой вкладке. Повторите действие.");
   }
 
+  async function visitAction(clinic, text, requestId) {
+    const token = getToken(clinic);
+    if (!token) throw new Error("Войдите в кабинет, чтобы изменить запись.");
+    const reply = await request(clinic, "/chat", {
+      method: "POST", data: { text, request_id: requestId }, token,
+    });
+    requireCurrentSession(clinic, token);
+    return reply;
+  }
+
   function telegramAddress(value) {
     if (typeof value !== "string") return null;
     try {
@@ -380,6 +390,7 @@
   window.AtlasPatient = Object.freeze({
     getToken,
     getCabinet,
+    visitAction,
     signIn: (clinic) => openAccess(clinic),
     manage: (clinic, channel) => openAccess(clinic, channel === "telegram" ? "telegram" : "phone"),
   });

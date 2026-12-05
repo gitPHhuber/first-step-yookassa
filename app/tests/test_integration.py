@@ -137,7 +137,7 @@ class EmbeddedAssistantTests(unittest.TestCase):
             new_time = datetime.fromisoformat(moved[0]["starts_at"])
             self.assertIn(new_time.strftime("%d.%m в %H:%M"), own_slots[0]["label"])
             self.assertNotEqual(moved[0]["starts_at"], before["starts_at"])
-            self.assertEqual(moved[0], {**before, "starts_at": moved[0]["starts_at"]})
+            self.assertEqual(moved[0], {**before, "starts_at": moved[0]["starts_at"], "revision": before["revision"] + 1})
 
     def test_same_patient_can_choose_and_manage_visits_with_different_doctors(self):
         headers = {"Authorization": f"Bearer {self.session()}"}
@@ -299,7 +299,7 @@ class EmbeddedAssistantTests(unittest.TestCase):
         empty = {"visits": [], "phone_connected": False, "telegram_connected": False, "verified": False}
         self.assertEqual(self.client.get(path, headers=atlas_headers).json(), empty)
         self.assertEqual(self.client.get("/api/clinics/demo-clinic/cabinet", headers=atlas_headers).status_code, 401)
-        fields = {"service_name", "doctor", "starts_at", "amount", "visit_status", "payment_status"}
+        fields = {"id", "revision", "service_name", "doctor", "starts_at", "amount", "visit_status", "payment_status"}
         for clinic, headers in (
             ("atlas", atlas_headers),
             ("demo-clinic", {"Authorization": f"Bearer {self.session('demo-clinic')}"}),

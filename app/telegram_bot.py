@@ -27,6 +27,8 @@ from typing import Any, Protocol
 
 import httpx
 
+from clinic_assistant import CHAT_COMMANDS
+
 
 class Assistant(Protocol):
     def reply(
@@ -287,7 +289,7 @@ class TelegramAdapter:
         if not isinstance(text, str):
             text = ""
         parts = text.strip().split(maxsplit=1)
-        command = parts[0].split("@", 1)[0] if parts else ""
+        command = parts[0].split("@", 1)[0].casefold() if parts else ""
         if callback is None and command == "/start" and len(parts) == 2:
             try:
                 patient = self.identities.redeem_link(self.clinic, telegram_id, parts[1])
@@ -299,15 +301,16 @@ class TelegramAdapter:
             return patient, "start", None
         patient = self.identities.lookup_telegram(self.clinic, telegram_id)
         if patient is None:
-            if callback is None and text.strip().casefold() in {"начать", "/register"}:
+            if callback is None and (text.strip().casefold() == "начать" or (command == "/register" and len(parts) == 1)):
                 patient = self.identities.telegram_patient(self.clinic, telegram_id)
                 return patient, "start", None
             return None, "", {
                 "text": (
-                    "Здравствуйте! Здесь можно узнать цены, записаться и оплатить этап лечения. "
-                    "Для доступа к записям сайта откройте личный кабинет и отправьте команду "
-                    "/start с полученным кодом привязки. "
-                    "Для отдельной регистрации через Telegram напишите «Начать»."
+                    "Здравствуйте! Я помогу выбрать врача, узнать цены и управлять записью. "
+                    "Оплата в этом стенде учебная, без списания денег.\n"
+                    "Если у вас уже есть кабинет на сайте, откройте его и нажмите «Связать Telegram»: "
+                    "ссылка со /start привяжет бота к вашим записям.\n"
+                    "Для отдельной регистрации через Telegram напишите «Начать» или /register. После входа справка доступна по /help."
                 ),
                 "actions": [],
             }
@@ -320,7 +323,7 @@ class TelegramAdapter:
                     "actions": [{"label": "Мои записи", "value": "visits"}],
                 }
             return patient, action, None
-        if command in {"/start", "/help", "/register"} or text.strip().casefold() == "начать":
+        if text.strip().casefold() == "начать":
             return patient, "start", None
         if not text.strip():
             return patient, "", {
@@ -332,6 +335,8 @@ class TelegramAdapter:
                 "text": "Сократите сообщение до 2000 символов, пожалуйста.",
                 "actions": [{"label": "Мои записи", "value": "visits"}],
             }
+        if len(parts) == 1 and command in CHAT_COMMANDS:
+            return patient, CHAT_COMMANDS[command], None
         return patient, text, None
 
     def queue_reminders(self) -> None:

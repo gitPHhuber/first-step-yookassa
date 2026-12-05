@@ -22,7 +22,13 @@ from zoneinfo import ZoneInfo
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 DEFAULT_SLOT_TIMES = ("10:00", "12:00", "15:00", "17:00")
-MENU = [("Записаться", "book"), ("Услуги и цены", "prices"), ("Мои записи", "visits")]
+MENU = [("Записаться", "book"), ("Услуги и цены", "prices"), ("Мои записи", "visits"), ("Помощь", "help")]
+CHAT_COMMANDS = {
+    "/start": "start", "/register": "start", "/help": "help", "/book": "book",
+    "/visits": "visits", "/prices": "prices", "/doctors": "doctors",
+    "/firstvisit": "first_visit", "/payment": "payment_help", "/history": "history",
+    "/cancel": "cancel_visit", "/move": "move_visit",
+}
 PRICE_STOPWORDS = {
     "сколько", "стоит", "стоят", "стоимость", "цена", "цены", "цену", "прайс", "какая",
     "какие", "какой", "пожалуйста", "подскажите", "узнать", "хочу", "услуга", "услуги",
@@ -285,6 +291,7 @@ class ClinicAssistant:
                     "doctor": row["doctor"],
                     "starts_at": row["starts_at"],
                     "amount": row["amount_kopecks"] // 100,
+                    "amount_kopecks": row["amount_kopecks"],
                     "currency": "RUB",
                     "visit_status": row["visit_status"],
                     "payment_status": row["payment_status"],
@@ -314,14 +321,21 @@ class ClinicAssistant:
     def _visit_reply(self, visit: sqlite3.Row) -> dict:
         states = {"scheduled": "ожидает подтверждения", "confirmed": "подтверждён вами", "cancelled": "отменён"}
         payments = {"not_created": "ещё не создана", "pending": "ожидает оплаты", "succeeded": "успешна", "cancelled": "отменена"}
+        past = datetime.fromisoformat(visit["starts_at"]) <= self._now()
+        state = "Время визита прошло" if past and visit["visit_status"] != "cancelled" else f"Визит {states[visit['visit_status']]}"
         text = (
             f"{visit['service_name']}. Врач — {visit['doctor']}.\n"
-            f"{self._when(visit)}. Визит {states[visit['visit_status']]}.\n"
+            f"{self._when(visit)}. {state}.\n"
             f"Стоимость по демонстрационному прайсу — {rubles(visit['amount_kopecks'])}.\n"
             f"Учебная оплата {payments[visit['payment_status']]}."
         )
         if visit["visit_status"] == "cancelled":
-            return answer(text, MENU)
+            text += "\nЗапись сохранена в истории."
+            if visit["payment_status"] == "succeeded":
+                text += " Успешная учебная оплата сохранена. Возврат требует отдельного решения администратора."
+            return answer(text, [("История записей", "history"), *MENU])
+        if past:
+            return answer(text + "\nДля уточнений обратитесь к администратору клиники.", [("История записей", "history"), *MENU])
         context = f"{visit['id']}:{visit['revision']}"
         return answer(text, [
             ("Подтвердить визит", f"confirm:{context}"),
@@ -329,7 +343,67 @@ class ClinicAssistant:
             ("Не смогу прийти", f"decline:{context}"),
             ("Учебная оплата", f"pay:{context}"),
             ("Мои записи", "visits"),
+            ("История записей", "history"),
+            ("Ещё одна консультация", "book"),
         ])
+
+    def _choose_visit_action(self, db: sqlite3.Connection, profile: dict, patient: str, visits: list[sqlite3.Row], action: str, now: datetime) -> dict:
+        if not visits:
+            return answer("Предстоящих записей пока нет. Можно выбрать время или посмотреть историю.", [("Записаться", "book"), ("История записей", "history")])
+        if len(visits) == 1:
+            visit = visits[0]
+            return self._change_visit(db, profile, patient, [action, visit["id"], str(visit["revision"])], now)
+        purpose = {"decline": "отменить", "move": "перенести", "confirm": "подтвердить"}[action]
+        return answer(f"Какой визит вы хотите {purpose}? Выберите врача и время.", [
+            (f"{row['doctor']} · {row['service_name']} · {self._when(row)}", f"{action}:{row['id']}:{row['revision']}")
+            for row in visits
+        ] + [("Мои записи", "visits")])
+
+    def _history(self, db: sqlite3.Connection, clinic: str, patient: str, now: datetime, page: int = 0) -> dict:
+        visits = [
+            visit for visit in self._visits(db, clinic, patient)
+            if visit["visit_status"] == "cancelled" or datetime.fromisoformat(visit["starts_at"]) <= now
+        ]
+        if not visits:
+            return answer("В истории пока нет прошедших или отменённых записей.", MENU)
+        start = page * 6
+        if start >= len(visits):
+            start = page = 0
+        actions = [
+            (f"{'Отменён' if row['visit_status'] == 'cancelled' else 'Прошедший визит'} · {row['doctor']} · {self._when(row)}", f"visit:{row['id']}")
+            for row in visits[start:start + 6]
+        ]
+        if start + 6 < len(visits):
+            actions.append(("Более ранние записи", f"history:{page + 1}"))
+        return answer("История записей. Откройте визит, чтобы посмотреть его детали и статус учебной оплаты.", actions + [("Предстоящие записи", "visits"), ("Записаться", "book")])
+
+    @staticmethod
+    def _help() -> dict:
+        return answer(
+            "Помогу выбрать врача и время, найти услугу в прайсе, подтвердить, перенести или отменить визит.\n"
+            "Напишите «мои записи», «перенести запись» или «отменить запись». Если визитов несколько, сначала выберем нужный.\n"
+            "После привязки Telegram к кабинету записи будут общими для сайта и бота.",
+            [("Выбрать врача", "doctors"), ("Мои записи", "visits"), ("Услуги и цены", "prices"),
+             ("Первый визит", "first_visit"), ("Подтверждение визита", "confirmation_help"),
+             ("Как работает оплата", "payment_help"), ("История записей", "history")],
+        )
+
+    def _doctors(self, profile: dict) -> dict:
+        services = {service["id"]: service for service in profile["services"] if service["bookable"]}
+        if not services:
+            return answer("В этой клинике онлайн-запись ещё готовится. Посмотрите услуги и цены.", [("Услуги и цены", "prices")])
+        lines, actions = [], []
+        for service_id, service in services.items():
+            doctor = self._doctor(profile, service_id)
+            specialty = f" · {doctor['specialty']}" if doctor.get("specialty") else ""
+            lines.append(f"{doctor['name']}{specialty}\n{service['name']} — {rubles(service['price'] * 100)}.")
+            if doctor.get("description"):
+                lines[-1] += " " + doctor["description"]
+            actions.append((f"{doctor['name']}{specialty}", f"service:{service_id}"))
+        return answer(
+            f"Врачи клиники «{profile['name']}». Выберите направление консультации. Стоимость указана по демонстрационному прайсу.\n\n" + "\n\n".join(lines),
+            actions + [("Все услуги и цены", "prices"), ("Первый визит", "first_visit")],
+        )
 
     def _reminder(self, visit: sqlite3.Row, *, demonstration: bool = False) -> dict:
         context = f"{visit['id']}:{visit['revision']}"
@@ -390,7 +464,8 @@ class ClinicAssistant:
 
     def _reply(self, db: sqlite3.Connection, profile: dict, patient: str, text: str, now: datetime) -> dict:
         clinic = profile["id"]
-        command = text.casefold()
+        command = text.casefold().rstrip(" .!?")
+        command = CHAT_COMMANDS.get(command, command)
         parts = text.split(":")
         if parts[0] == "b" and len(parts) == 2:
             return self._book(db, profile, patient, parts[1], now)
@@ -399,7 +474,7 @@ class ClinicAssistant:
             if visit is None:
                 return answer("Эта запись недоступна. Откройте свои записи.", [("Мои записи", "visits")])
             return self._visit_reply(visit)
-        if parts[0] in ("confirm", "decline", "cancel", "move", "reslot") or (parts[0] == "pay" and len(parts) > 1):
+        if parts[0] in ("confirm", "decline", "cancel", "move", "reslot", "pay") and len(parts) > 1:
             return self._change_visit(db, profile, patient, parts, now)
         if parts[0] == "agree" and len(parts) == 2:
             return self._create_payment(db, clinic, patient, parts[1], now)
@@ -409,13 +484,62 @@ class ClinicAssistant:
             if len(parts) == 3 and all(re.fullmatch(r"[0-9]{1,3}", part) for part in parts[1:]):
                 return self._category_prices(profile, int(parts[1]), int(parts[2]))
             return self._price_categories(profile)
+        if command in ("start", "меню", "начать", "привет", "здравствуйте"):
+            return answer(
+                f"Здравствуйте! Я помощник клиники «{profile['name']}». Помогу выбрать врача и время, "
+                "узнать цены и управлять записью. Здесь также можно пройти учебную оплату без списания денег.\n"
+                "С чего начнём?",
+                MENU + [("Первый визит", "first_visit")],
+            )
+        if command in ("help", "помощь", "что ты умеешь", "что умеешь"):
+            return self._help()
+        if command in ("first_visit", "первый визит", "первый прием", "первый приём", "как проходит первый прием", "как проходит первый приём", "как подготовиться", "что взять с собой"):
+            return answer(
+                "Первый визит начинается с консультации. Подготовьте вопросы, которые хотите обсудить с врачом. "
+                "Если у вас есть предыдущий план лечения или снимки, их можно взять с собой.\n"
+                "Обследования, варианты лечения и их стоимость обсуждаются с врачом. "
+                "Цена консультации в записи указана отдельно от дальнейшего лечения.\n"
+                "Дату, время и врача можно проверить в «Моих записях». Для уточнения подготовки обратитесь к администратору клиники.",
+                [("Выбрать врача", "doctors"), ("Мои записи", "visits"), ("Услуги и цены", "prices")],
+            )
+        if command in ("payment_help", "как оплатить", "как работает оплата", "как оплатить запись", "как происходит оплата", "оплата"):
+            return answer(
+                "Сейчас оплата учебная: деньги не списываются.\n"
+                "1. Выберите запись. Я покажу врача, время и точную сумму.\n"
+                "2. Только после вашего согласия будет создан учебный платёж.\n"
+                "3. Кнопка имитации успешной оплаты обновит статус в записи.\n"
+                "Подтверждение визита и оплата — отдельные действия. При отмене оплаченного визита история платежа сохранится; "
+                "автоматический возврат здесь не выполняется.",
+                [("Выбрать запись для оплаты", "pay"), ("Мои записи", "visits"), ("Помощь", "help")],
+            )
+        if "возврат" in command or "вернуть деньги" in command or command in ("отменить оплату", "отменить платеж", "отменить платёж"):
+            return answer(
+                "Здесь показывается учебная оплата без списания денег. Отмена визита сохраняет историю успешной оплаты "
+                "и не выполняет автоматический возврат. Вопрос о возврате реальной оплаты нужно решать с администратором клиники.",
+                [("Мои записи", "visits"), ("История записей", "history"), ("Как работает оплата", "payment_help")],
+            )
+        if command in ("confirmation_help", "как подтвердить визит", "как подтвердить запись"):
+            return answer(
+                "В «Моих записях» откройте нужный визит и нажмите «Подтвердить визит». "
+                "В напоминании используйте «Да, приду» или «Нет, не смогу». "
+                "После ответа «Нет» можно выбрать перенос или отдельно подтвердить отмену.\n"
+                "Подтверждение означает, что вы планируете прийти. Оно не создаёт платёж и не списывает деньги.",
+                [("Мои записи", "visits"), ("Пример напоминания", "reminder"), ("Помощь", "help")],
+            )
+        if command in ("doctors", "врачи", "выбрать врача", "какие врачи"):
+            return self._doctors(profile)
+        if command in ("history", "история", "история записей", "история визитов"):
+            return self._history(db, clinic, patient, now)
+        if parts[0] == "history":
+            page = int(parts[1]) if len(parts) == 2 and re.fullmatch(r"[0-9]{1,6}", parts[1]) else 0
+            return self._history(db, clinic, patient, now, page)
         if "оплат" in command or command == "pay":
             return self._offer_payment(db, clinic, patient, now)
         if command in ("prices", "цены", "прайс"):
             return self._price_categories(profile)
         if any(word in command for word in ("сколько", "стоим", "стоит", "цен")):
             return self._search_prices(profile, command)
-        if command == "doctor" or "врачу" in command or "врачом" in command:
+        if command == "doctor" or command in ("хочу поговорить с врачом", "обсудить с врачом"):
             return answer("Состав лечения и изменения плана можно обсудить с врачом на консультации. Подобрать удобное время?", [("Выбрать время", "book"), ("Мои записи", "visits")])
         if command == "think" or "подума" in command or "позже" in command:
             return answer("Хорошо. Вы можете вернуться к записи и оплате в этом чате. Если уже выбрали время, управление визитом доступно в разделе «Мои записи».", MENU)
@@ -423,14 +547,20 @@ class ClinicAssistant:
             return answer("Стоимость консультации указана отдельно от дальнейшего лечения. План и сумму этапов врач определит после приёма. Можно посмотреть прайс или выбрать время для консультации.", [("Посмотреть цены", "prices"), ("Выбрать время", "book"), ("Я подумаю", "think")])
         visits = self._upcoming(db, clinic, patient, now)
         visit = visits[0] if visits else None
-        if command in ("visits", "мои записи", "записи", "мой приём", "мой прием"):
+        if command in ("cancel_visit", "cancel", "decline", "отменить", "отменить запись", "отмени запись", "отмена записи", "хочу отменить запись", "удалить запись", "хочу удалить запись", "отменить визит", "не смогу прийти", "нет, не смогу", "не приду"):
+            return self._choose_visit_action(db, profile, patient, visits, "decline", now)
+        if command in ("move_visit", "move", "перенести", "перенести запись", "перенеси запись", "перенос записи", "хочу перенести запись", "перенести визит", "другое время"):
+            return self._choose_visit_action(db, profile, patient, visits, "move", now)
+        if command in ("confirm", "подтвердить", "подтвердить запись", "подтверди запись", "подтвердить визит", "да, приду", "да приду", "я приду", "приду"):
+            return self._choose_visit_action(db, profile, patient, visits, "confirm", now)
+        if command in ("visits", "мои записи", "мои визиты", "записи", "мой приём", "мой прием", "когда прием", "когда приём"):
             if visit is None:
-                return answer("Предстоящих записей пока нет. Подобрать время для консультации?", [("Записаться", "book")])
+                return answer("Предстоящих записей пока нет. Подобрать время для консультации?", [("Записаться", "book"), ("История записей", "history")])
             if len(visits) > 1:
                 return answer("У вас несколько предстоящих приёмов. Выберите запись.", [
                     (f"{row['doctor']} · {row['service_name']} · {self._when(row)}", f"visit:{row['id']}")
                     for row in visits
-                ])
+                ] + [("История записей", "history"), ("Ещё одна консультация", "book")])
             return self._visit_reply(visit)
         if command in ("reminder", "напоминание"):
             if visit is None:
@@ -451,18 +581,13 @@ class ClinicAssistant:
                     return self._visit_reply(existing)
                 return self._slot_menu(db, profile, patient, selected, now)
             if multiple_doctors:
-                return answer("Выберите врача и направление консультации.", [
-                    (f"{doctor['name']} · {doctor['specialty']}", f"service:{doctor['service_id']}")
-                    for doctor in profile["doctors"]
-                ])
+                return self._doctors(profile)
             if visit is not None:
                 return self._visit_reply(visit)
             return self._slot_menu(db, profile, patient, services[0], now)
-        if command in ("start", "/start", "привет", "здравствуйте"):
-            return answer(f"Здравствуйте! Я помощник клиники «{profile['name']}». Помогу узнать цены, выбрать время и пройти учебную оплату. С чего начнём?", MENU)
         if any(stem in command for stem in PRICE_WORDS):
             return self._search_prices(profile, command)
-        return answer("Я помогу с ценами, записью, подтверждением визита и учебной оплатой. Выберите нужное действие.", MENU)
+        return answer("Не удалось определить нужное действие. Напишите, например, «цены», «мои записи», «перенести запись» или «помощь», либо воспользуйтесь кнопками.", MENU)
 
     @staticmethod
     def _categories(profile: dict) -> list[str]:
@@ -563,6 +688,10 @@ class ClinicAssistant:
             doctor = visit["doctor"]
             actions = [(self._when(slot), prefix + slot["id"]) for slot in slots]
         prompt = "Выберите свободное время." if slots else "Свободных окон на ближайшие пять дней пока нет."
+        if visit is not None:
+            prompt = f"Перенос записи с {self._when(visit)}. " + prompt
+            prompt += " Пока новое время не выбрано, текущая запись сохранена."
+            actions.append(("Оставить текущее время", f"visit:{visit['id']}"))
         return answer(
             f"{service['name']}. Врач — {doctor}.\n"
             f"Демонстрационная стоимость — {rubles(amount)}. {prompt}",
@@ -639,7 +768,16 @@ class ClinicAssistant:
             return self._offer_payment(db, profile["id"], patient, now, visit)
         if action == "decline":
             context = f"{visit['id']}:{visit['revision']}"
-            return answer("Хотите подобрать другое время или отменить визит?", [("Перенести", f"move:{context}"), ("Отменить визит", f"cancel:{context}"), ("Оставить запись", "visits")])
+            text = (
+                f"{visit['service_name']}. Врач — {visit['doctor']}, {self._when(visit)}.\n"
+                "Хотите подобрать другое время или отменить этот визит? Пока запись сохранена. "
+                "После отмены она останется в истории."
+            )
+            if visit["payment_status"] == "succeeded":
+                text += f"\nУчебная оплата на {rubles(visit['amount_kopecks'])} уже успешна и сохранится в истории. Автоматического возврата нет; вопрос возврата решается отдельно с администратором."
+            elif visit["payment_status"] == "pending":
+                text += "\nПри отмене визита ожидающий учебный платёж тоже будет отменён."
+            return answer(text, [("Перенести", f"move:{context}"), ("Отменить визит", f"cancel:{context}"), ("Оставить запись", f"visit:{visit['id']}")])
         if action == "confirm":
             db.execute("UPDATE clinic_appointments SET visit_status = 'confirmed' WHERE id = ?", (visit["id"],))
         elif action == "cancel":
@@ -659,10 +797,7 @@ class ClinicAssistant:
                 (parts[3], visit["id"]),
             )
         updated = self._owned_visit(db, profile["id"], patient, visit["id"])
-        response = self._visit_reply(updated)
-        if action == "cancel" and updated["payment_status"] == "succeeded":
-            response["text"] += "\nУспешная учебная оплата сохранена в истории. Возврат требует отдельного решения администратора."
-        return response
+        return self._visit_reply(updated)
 
     def _offer_payment(self, db: sqlite3.Connection, clinic: str, patient: str, now: datetime, visit: sqlite3.Row | None = None) -> dict:
         if visit is None:

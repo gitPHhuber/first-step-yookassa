@@ -52,6 +52,7 @@
     let authCandidate = null;
     let reminderDue = false;
     let reminderCheck = null;
+    let visitVersion = 0;
 
     function currentToken() {
         if (!sameOrigin) return null;
@@ -108,6 +109,7 @@
         const candidate = currentToken();
         if (!candidate || candidate !== checkedToken) return;
         const version = authVersion;
+        const visits = visitVersion;
         const check = (async () => {
             try {
                 const response = await fetch(new URL(`/api/clinics/${clinic}/reminder`, providerOrigin), {
@@ -116,14 +118,17 @@
                 });
                 if (!response.ok) return;
                 const result = await response.json();
-                if (registered && version === authVersion && currentToken() === candidate) setReminder(Boolean(result.reminder));
+                if (registered && version === authVersion && visits === visitVersion && currentToken() === candidate) setReminder(Boolean(result.reminder));
             } catch {
                 // Keep the last known due indicator during a transient read failure.
             }
         })();
         reminderCheck = check;
         try { await check; }
-        finally { if (reminderCheck === check) reminderCheck = null; }
+        finally {
+            if (reminderCheck === check) reminderCheck = null;
+            if (visits !== visitVersion) void refreshReminder();
+        }
     }
 
     function createFrame() {
@@ -248,6 +253,12 @@
         });
         window.addEventListener("atlas:patient-changed", (event) => {
             if (event.detail?.clinic === clinic) void refreshReminder();
+        });
+        window.addEventListener("atlas:visit-changed", (event) => {
+            if (event.detail?.clinic !== clinic) return;
+            visitVersion++;
+            post("visit-changed");
+            void refreshReminder();
         });
         window.addEventListener("storage", (event) => {
             if (event.key === storageKey || event.key === null) {
