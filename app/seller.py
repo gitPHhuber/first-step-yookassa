@@ -158,13 +158,14 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
     now = service.now_for(SHOW) if scope.chat and hasattr(service, "now_for") else service.now()
     order_filter, parameters = scope.filter("o")
     chat_filter, chat_parameters = scope.filter("c", "id")
+    issued_filter, issued_parameters = scope.filter("p")
     shops = {id_: shop.name for id_, shop in service.shops.items() if not scope.shop and id_ != SHOW or id_ == scope.shop}
 
     with service.store.db() as db:
         db.execute("BEGIN")
         orders = list(map(dict, db.execute(
             f"""SELECT o.id,o.chat_id,o.shop,o.amount,o.status,o.payment_id,o.slot,o.created,o.verified_at,
-                i.plan_id,i.seq,i.due,i.service_day,
+                i.plan_id,i.seq,i.due,i.service_day,i.stage_index,
                 COALESCE(i.name,json_extract(o.offer,'$.name')) AS name,
                 declined.created AS declined_at,declined_mandate.retry_due,
                 (SELECT a.mode FROM attempts a WHERE a.order_id=o.id AND a.status='succeeded'
@@ -180,10 +181,30 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
         )))
         plans = list(map(dict, db.execute(
             f"""SELECT p.id,o.chat_id,o.shop,o.slot,p.status,p.agreed,p.automatic,
+                json_array_length(o.offer,'$.parts') AS stage_count,
                 (SELECT COUNT(*) FROM installments i WHERE i.plan_id=p.id) AS parts
                 FROM plans p JOIN orders o ON o.id=p.id WHERE {order_filter}
                 ORDER BY o.created DESC,o.rowid DESC""", parameters
         )))
+        issued_plans = list(map(dict, db.execute(
+            f"""SELECT p.chat_id,p.shop,p.created,p.expires,p.stopped,
+                json_extract(p.draft,'$.patient') AS patient, json_extract(p.draft,'$.doctor') AS doctor,
+                json_extract(p.draft,'$.service') AS service, json_extract(p.draft,'$.total') AS total,
+                json_array_length(p.draft,'$.stages') AS stages
+                FROM treatment_plans p WHERE {issued_filter} AND p.expires>0
+                ORDER BY p.created DESC,p.rowid DESC""", issued_parameters
+        )))
+        deferred = db.execute(
+            f"""SELECT COUNT(*), COUNT(CASE WHEN EXISTS(
+                    SELECT 1 FROM orders o WHERE o.chat_id=c.id AND o.shop=c.shop AND o.verified_at IS NOT NULL
+                ) THEN 1 END)
+                FROM objections b JOIN chats c ON c.id=b.chat_id
+                WHERE {chat_filter} AND b.reason='Нужно подумать'""", chat_parameters,
+        ).fetchone()
+        receipts = db.execute(
+            f"""SELECT COUNT(*) FROM receipts r JOIN orders o ON o.id=r.order_id
+                WHERE {order_filter} AND r.status='succeeded' AND r.number<>''""", parameters,
+        ).fetchone()[0]
         bookings = list(map(dict, db.execute(
             f"""SELECT b.* FROM bookings b JOIN orders o ON o.id=b.order_id
                 WHERE {order_filter} ORDER BY b.created DESC""", parameters
@@ -236,15 +257,26 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
             for shop_id in shops
         }
 
-    received = sum(order["amount"] for order in orders if order["verified_at"] is not None)
-    returned = sum(refund["amount"] for refund in refunds if refund["status"] == "succeeded") / 100
+    paid = [order for order in orders if order["verified_at"] is not None]
+    received = sum(order["amount"] for order in paid)
+    completed_refunds = [refund for refund in refunds if refund["status"] == "succeeded"]
+    returned = sum(refund["amount"] for refund in completed_refunds) / 100
     waiting = sum(report["waiting"] for report in workload.values())
-    recent = [row for row in orders if row["verified_at"] is not None and row["verified_at"] >= now - PERIOD]
+    recent = [row for row in paid if now - PERIOD <= row["verified_at"] <= now]
     paid_plans = {row["plan_id"] or row["id"] for row in recent}
     booked = {item["order_id"] for item in bookings}
+    paid_ids = {row["id"] for row in paid}
     for plan in plans:
+        first_paid = plan["id"] in paid_ids
+        stages = worker.stages_paid(plan["id"]) if first_paid else {}
+        stage_count = plan.pop("stage_count")
+        # A stage without an installment is covered by the first payment.
+        plan["stage_payments"] = [
+            stages.get(index, first_paid if stage_count else False)
+            for index in range(stage_count or plan["parts"] + 1)
+        ]
         plan["confirmed_service"] = (
-            plan["id"] in booked and plan["status"] == "active" and worker.stages_paid(plan["id"]).get(0, False)
+            plan["id"] in booked and plan["status"] == "active" and stages.get(0, False)
         )
     for item in handoffs:
         code = item["reason"]
@@ -259,10 +291,12 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
         "now": now, "demo": service.demo and not scope.shop, "training_data": service.demo,
         "money": {"received": received, "returned": returned, "waiting": waiting},
         "economics": {"days": 30, "model_rub": usage["rub"], "waiting": waiting,
-                      "paid_plans": len(paid_plans), "received": sum(row["amount"] for row in recent)},
+                      "paid_plans": len(paid_plans), "received": sum(row["amount"] for row in recent),
+                      "payments": len(recent), "deferred": deferred[0], "returned_after_deferral": deferred[1]},
+        "journal": {"payments": len(paid), "refunds": len(completed_refunds), "receipts": receipts},
         "usage": usage, "model_conversations": model.conversations(scope.shop, scope.chat),
         "model_daily_exhausted": exhausted,
-        "orders": orders, "plans": plans, "bookings": bookings,
+        "orders": orders, "plans": plans, "issued_plans": issued_plans, "bookings": bookings,
         "installments": installments, "approvals": queue, "fulfillable": fulfillable, "refunds": refunds,
         **seller_notifications(service.store, now, scope.shop, refunds=refunds, approvals=queue,
                                reason_text=lambda reason: REASONS.get(reason, "Нужна проверка сотрудника")),
@@ -381,6 +415,11 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             with store.lock:
                 scene = scene_worker(scope)
                 return seller_view(scene.service, scene, model, scope)
+        shop = request.query_params.get("shop")
+        if shop and not scope.shop:
+            if shop == SHOW or shop not in service.shops:
+                raise HTTPException(404, "Магазин не найден")
+            return seller_view(service, worker, model, Scope(shop)) | {"demo": service.demo}
         return seller_view(service, worker, model, scope)
 
     def scene_worker(scope):

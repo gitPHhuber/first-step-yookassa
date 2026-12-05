@@ -183,6 +183,53 @@ class SellerTests(unittest.TestCase):
         scene = self.client.get("/api/seller?chat=scene-chat", auth=ADMIN).json()["model_conversations"]
         self.assertEqual([row["chat_id"] for row in scene["latest"]], ["scene-chat"])
 
+    def test_cabinet_metrics_and_issued_plans_stay_in_shop_scope(self):
+        now = self.service.now()
+        with self.store.db(write=True) as db:
+            db.execute("DELETE FROM handoffs WHERE chat_id='quiet-chat'")
+            db.executemany("INSERT INTO objections VALUES(?, 'Нужно подумать')",
+                           [("quiet-chat",), ("warm-chat",), ("scene-chat",)])
+            db.executemany(
+                """INSERT INTO treatment_plans(code,shop,draft,created,expires,chat_id,follow_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                [(f"sample-{shop}", shop, json.dumps({"patient": patient, "doctor": "Врач",
+                  "service": "Лечение", "total": 120000, "stages": [{}], "phone": "+1234567890"}),
+                  now, now + 1000, chat, now + 100)
+                 for shop, patient, chat in [("quiet", "Анна", None), ("warm", "Олег", "warm-chat")]],
+            )
+            db.executemany(
+                "INSERT INTO receipts(id,order_id,status,number,issued_at) VALUES(?,?,'succeeded',?,?)",
+                [(f"receipt-{shop}", f"{shop}-order", shop, now) for shop in ("quiet", "warm", "scene")],
+            )
+            db.execute(
+                """INSERT INTO orders(id,chat_id,shop,offer,slot,amount,currency,created,expires,status,verified_at)
+                   VALUES('older','quiet-chat','quiet','{}','2027-03-10',2000,'RUB',?,?,'succeeded',?)""",
+                [now - 31 * 86400] * 3,
+            )
+        response = self.client.get("/api/seller?shop=quiet", auth=ADMIN)
+        self.assertEqual(response.status_code, 200)
+        view = response.json()
+        self.assertTrue(view["demo"])
+        self.assertEqual(set(view["shops"]), {"quiet"})
+        self.assertEqual(view["journal"], {"payments": 2, "refunds": 0, "receipts": 1})
+        self.assertEqual(view["money"]["received"], 22000)
+        e = view["economics"]
+        self.assertEqual((e["payments"], e["paid_plans"], e["received"]), (1, 1, 20000))
+        self.assertEqual((e["deferred"], e["returned_after_deferral"], e["waiting"]), (1, 1, 100000))
+        self.assertEqual(view["workload"]["quiet"]["waiting_patients"], 1)
+        self.assertEqual(view["plans"][0]["stage_payments"], [True, False])
+        self.assertEqual([plan["patient"] for plan in view["issued_plans"]], ["Анна"])
+        self.assertNotIn("phone", view["issued_plans"][0])
+        self.assertNotIn("code", view["issued_plans"][0])
+        self.assertEqual(self.client.get("/api/seller?shop=show-room", auth=ADMIN).status_code, 404)
+        owner = self.client.get("/api/seller?shop=quiet", headers={"X-Seller-Key": WARM_KEY}).json()
+        self.assertEqual(set(owner["shops"]), {"warm"})
+        self.assertEqual([plan["patient"] for plan in owner["issued_plans"]], ["Олег"])
+        empty = self.client.get("/api/seller?shop=showcase", auth=ADMIN).json()
+        self.assertEqual(empty["journal"], {"payments": 0, "refunds": 0, "receipts": 0})
+        self.assertEqual(empty["economics"]["payments"], 0)
+        self.assertEqual(empty["workload"]["showcase"]["waiting_patients"], 0)
+
     def test_manager_can_gate_both_link_and_autocharge(self):
         data = self.client.get("/api/seller", auth=ADMIN).json()
         self.assertEqual({(item["id"], item["kind"]) for item in data["approvals"]},

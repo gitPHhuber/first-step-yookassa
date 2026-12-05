@@ -90,7 +90,7 @@ def plan_value(db, shop, now, *, chat_id=None):
         WHERE first_paid.paid_at BETWEEN :since AND :now AND o.verified_at BETWEEN :since AND :now
         """, params).fetchone()
     waiting = db.execute("""
-        SELECT COALESCE(SUM(o.amount),0) FROM installments i
+        SELECT COALESCE(SUM(o.amount),0), COUNT(DISTINCT o.chat_id) FROM installments i
         JOIN orders o ON o.id=i.id JOIN plans p ON p.id=i.plan_id JOIN bookings b ON b.order_id=p.id
         WHERE o.shop=:shop AND (:chat IS NULL OR o.chat_id=:chat)
           AND p.status='active' AND o.verified_at IS NULL AND i.due BETWEEN :now AND :until
@@ -98,8 +98,9 @@ def plan_value(db, shop, now, *, chat_id=None):
               SELECT 1 FROM handoffs h WHERE h.chat_id=o.chat_id
               AND h.reason IN ('busy','mismatch','payment_error','dispute','retry_failed','pending_expired')
           )
-        """, params).fetchone()[0]
-    return {"returned_patients": returned[0], "returned_paid": returned[1], "waiting": waiting}
+        """, params).fetchone()
+    return {"returned_patients": returned[0], "returned_paid": returned[1],
+            "waiting": waiting[0], "waiting_patients": waiting[1]}
 
 
 def monthly_projection(estimated_minutes: int, measured_plans: int, monthly_plans: int) -> dict:
