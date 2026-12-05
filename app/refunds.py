@@ -569,7 +569,8 @@ class Refunds:
             shop = orders[-1]["shop"]
             poll = self.polls.setdefault(shop, Poll())
             now = self._now(shop)
-            if poll.started < now and poll.cursor is None:
+            if poll.started < now:
+                poll.reset()
                 poll.last_at = float("-inf")
             for _ in range(5):
                 self._background(shop, orders)

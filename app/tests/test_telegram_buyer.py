@@ -2,6 +2,7 @@ import json
 import unittest
 from urllib.parse import urlsplit
 
+from refunds import Poll
 from telegram_buyer import UNAVAILABLE, TelegramBuyer
 from telegram_seller import TelegramError
 from tests.showcase import checkout, http
@@ -244,7 +245,14 @@ class BuyerTelegramTests(unittest.TestCase):
             bot.notify()
             self.assertIn("Завтра должно пройти списание", fake.sent[-1]["text"])
             turn(callback=callback(fake.sent[-1:], "Да, списать 100 000 ₽ 7 марта"))
+            due = stand.app.state.sales.parts(view["order_id"])[0]["due"]
+            stand.app.state.showroom.live = True
+            refunds = stand.service.refunds
+            refunds.polls["quiet"] = Poll(
+                last_at=refunds.monotonic(), started=due - 86400, completed=due - 86400, cursor="stale",
+            )
             follow("due", chat)
+            self.assertTrue(refunds.reconciled_since("quiet", due))
             bot.notify()
             self.assertIn("Банк отклонил списание", fake.sent[-1]["text"])
             self.assertTrue(self.button(fake, "Запасная ссылка"))
