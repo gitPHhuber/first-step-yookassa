@@ -38,7 +38,7 @@ REVIEWABLE = {
     "dispute", "busy", "mismatch", "payment_error", "retry_failed", "late", "receipt",
     "refund_review", "pending_expired", "stage_unconfirmed", "terms_changed",
 }
-BLOCKING = {"busy", "mismatch", "payment_error", "dispute", "retry_failed", "pending_expired", "refund", "terms_changed"}
+BLOCKING = {"busy", "mismatch", "payment_error", "dispute", "retry_failed", "pending_expired", "refund", "terms_changed", "stop"}
 TOOL_INFO = {
     "create_payment": ("Подготовил оплату части", "Подготовить оплату части", "Сумма и срок из плана"),
     "get_payment": ("Проверил состояние платежа", "Убедиться, что деньги поступили", "Оплата только после сверки"),

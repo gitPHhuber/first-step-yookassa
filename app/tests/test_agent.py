@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from agent import MAX_STEPS, convert_schema
 from dialog import Turn
-from payments import Page
+from payments import MCPError, Page
 from tests.stand import AUTH, Stand, payment_args
 from tests.test_treatment import DRAFT
 from tests.test_workflow import open_chat, turn
@@ -47,11 +47,13 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.model.steps, [])
         return view["messages"][-1]["text"], view
 
-    def pay(self, *, status="succeeded", reconcile=True):
+    def pay(self, *, status="succeeded", reconcile=True, mode="link"):
         draft = turn(self.stand, self.chat, "Начать с 20 000 ₽", op="action")
         view = turn(self.stand, self.chat, op="confirm", offer_id=draft["offer_id"], email="own@example.com",
-                    mode="link")
+                    mode=mode)
         root = self.sales.root(self.chat)
+        if mode == "auto":
+            self.assertEqual(self.stand.client.post(view["payment_url"], data={"card": "4444", "save": "1"}).status_code, 303)
         with self.stand.store.db(write=True) as db:
             db.execute("UPDATE demo_operations SET status=? WHERE id=?", (status, view["payment_id"]))
         return self.sales.check(root["id"]) if reconcile else root
@@ -206,6 +208,96 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(convert_schema(schema)["properties"]["id"], {"type": "string", "minLength": 1})
         with self.assertRaises(ValueError):
             convert_schema({"type": "object", "allOf": []})
+
+    def test_free_text_selects_a_patient_action_even_during_an_objection(self):
+        turn(self.stand, self.chat, "Пока думаю", op="action")
+        for intent, text, expected in (
+            ("budget", "Можно разбить аванс на две части?", "миним"),
+            ("later_date", "Смогу вернуться к оплате через несколько дней", "позже"),
+            ("discount_ask", "Есть льгота для студентов?", "только клиник"),
+            ("offtopic", "Где здесь ближайший банкомат?", "по плану"),
+            ("pay_all", "Хочу закрыть всю стоимость за один перевод", "340 000 ₽"),
+            ("other_payer", "Деньги внесёт мой опекун", "Другой человек"),
+            ("medical", "Попросите врача уточнить, можно ли заменить материал", "врачу"),
+        ):
+            with self.subTest(intent=intent):
+                reply, view = self.read(text, ("finish", {"intent": intent}))
+                self.assertIn(expected, reply)
+                self.assertIsNone(view["payment_url"])
+                if intent == "pay_all":
+                    self.assertEqual(view["plan"]["now"], 340_000)
+                elif intent == "other_payer":
+                    self.assertTrue(view["invoice_requested"])
+                else:
+                    self.assertIsNone(view["offer_id"])
+        self.assertEqual(self.rows("SELECT id FROM demo_operations"), [])
+
+    def test_other_payer_invoice_is_created_only_after_confirmation(self):
+        _, view = self.read("Наша ассоциация оплатит за меня", ("finish", {"intent": "other_payer"}))
+        self.assertEqual(self.rows("SELECT kind FROM demo_operations"), [])
+        turn(self.stand, self.chat, op="confirm", mode="invoice", offer_id=view["offer_id"], email="own@example.com")
+        self.assertEqual(self.rows("SELECT kind FROM demo_operations"), [{"kind": "invoice"}])
+
+    def test_model_date_is_checked_against_clinic_limits(self):
+        _, view = self.read("Можете связаться со мной через два дня?",
+                            ("finish", {"intent": "later_date", "date": "2027-03-03"}))
+        action, = view["actions"]
+        turn(self.stand, self.chat, action["value"], op="action")
+        _, _, state = self.dialog.chat(self.chat)
+        self.assertIn("patient_reminder", state)
+        _, view = self.read("Я смогу начать в апреле",
+                            ("finish", {"intent": "later_date", "date": "2027-04-04"}))
+        self.assertEqual(view["actions"], [])
+        self.assertIsNone(self.dialog.chat(self.chat)[2].get("patient_reminder"))
+        self.assertEqual(self.rows("SELECT reason FROM handoffs"), [{"reason": "reschedule"}])
+
+    def test_refusal_shows_the_clinic_offer_only_once(self):
+        first, _ = self.read("Я решил отказаться от этого лечения", ("finish", {"intent": "refuse"}))
+        second, view = self.read("Решение окончательное", ("finish", {"intent": "refuse"}))
+        self.assertIn("Клиника", first)
+        self.assertIn("ваше решение", second)
+        self.assertNotIn("Клиника", second)
+        self.assertIsNone(view["offer_id"])
+        self.assertEqual(view["actions"], [])
+
+    def test_paid_patient_can_stop_in_their_own_words(self):
+        root = self.pay(mode="auto")
+        mandates = [m["id"] for m in self.sales.mandates(root["id"]) if m["status"] == "pending"]
+        self.assertTrue(mandates)
+        self.sales.consent(self.chat, mandates)
+        self.assertEqual([m["id"] for m in self.sales.mandates(root["id"]) if m["status"] == "active"], mandates)
+        self.assertTrue(self.sales.confirm_stage(self.sales.parts(root["id"])[0]["id"]))
+        reply, view = self.read("Я отзываю согласие на любые платежи по графику", ("finish", {"intent": "stop"}))
+        self.assertIn("Остановил", reply)
+        self.assertTrue(view["patient_stopped"])
+        self.assertTrue(self.sales._plan(root["id"])["auto_disabled"])
+        self.assertTrue(all(m["status"] == "revoked" for m in self.sales.mandates(root["id"])))
+        self.assertTrue(view["handoffs"])
+        self.sales.move_time("due", root["id"])
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
+
+    def test_patient_can_stop_when_the_mcp_catalog_is_unavailable(self):
+        with patch.object(self.dialog.agent, "declarations", side_effect=MCPError("catalog unavailable")):
+            _, view = self.read("Я отзываю согласие на регулярную оплату", ("finish", {"intent": "stop"}))
+        self.assertTrue(view["patient_stopped"])
+        self.assertEqual(self.rows("SELECT reason FROM handoffs"), [{"reason": "stop"}])
+
+    def test_model_can_request_refund_calculation_without_approving_it(self):
+        self.pay()
+        reply, _ = self.read("Прошу закрыть лечение, прошу деньги обратно",
+                             ("finish", {"intent": "refund"}))
+        self.assertIn("Возврат до вычета расходов: 20 000 ₽", reply)
+        self.assertEqual(self.rows("SELECT status,approved_at FROM refunds"),
+                         [{"status": "proposed", "approved_at": None}])
+        self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='refund'"), [])
+
+    def test_model_can_select_a_payment_and_receipt_check_in_one_step(self):
+        self.pay()
+        for intent, expected in (("paid_dispute", "20 000 ₽"), ("receipt", "Чек №")):
+            with self.subTest(intent=intent):
+                reply, _ = self.read("Сверьте документы для моего платежа", ("finish", {"intent": intent}))
+                self.assertIn(expected, reply)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
 
 
 if __name__ == "__main__":

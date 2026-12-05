@@ -27,7 +27,7 @@ class RecoveryWorker(AutoWorker):
                           "Согласие можно отозвать в любое время.", root["id"])
             return "Будущие списания отключены. План сохраняется, оплачивать можно по ссылкам."
 
-    def postpone(self, chat_id):
+    def postpone(self, chat_id, *, requested_day=None):
         unavailable = "Перенос недоступен. Его можно сделать один раз до списания."
         with self.store.lock:
             root = self.root(chat_id)
@@ -50,6 +50,11 @@ class RecoveryWorker(AutoWorker):
                     or not mandate["consent_text"] or not details_match(mandate, earliest, order, plan)):
                 return unavailable
             due = earliest["due"] + shop.move_days * DAY_SECONDS
+            if requested_day is not None:
+                delay = (requested_day - moscow_day(earliest["due"])).days
+                if not 0 < delay <= shop.move_days:
+                    return unavailable
+                due = earliest["due"] + delay * DAY_SECONDS
             if moscow_day(due) >= date.fromisoformat(earliest["service_day"]):
                 return "Перенос выходит за срок оплаты до этапа."
             self._update_part(order, plan, earliest, shop, now, order["amount"], due,

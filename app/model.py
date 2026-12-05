@@ -111,6 +111,7 @@ Intent = Literal[
     "offer", "explain", "budget", "dates", "wait", "stop", "decline", "prices_stop", "check", "expired",
     "dispute", "refund", "invoice", "move", "medical", "urgent", "human", "special", "terms", "installments",
     "secret", "rules", "rule_stop",
+    "later_date", "refuse", "discount_ask", "offtopic", "pay_all", "paid_dispute", "receipt", "other_payer",
 ]
 
 

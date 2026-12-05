@@ -154,13 +154,14 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--limit", type=int, default=120)
+    parser.add_argument("--max-calls", type=int, default=320)
     parser.add_argument("--until", type=float, default=float("inf"), help="Время остановки, Unix timestamp")
     parser.add_argument("--rules-only", action="store_true")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.rules_only:
         return run(args, None)
-    prior.MAX_CALLS = 320
+    prior.MAX_CALLS = args.max_calls
     prior.MAX_USD = Decimal("0.40")
     settings = replace(prior.provider_settings(), daily_budget=prior.MAX_USD * prior.RATE)
     transport = prior.ProviderTransport(os.getenv("LLM_PROXY", prior.PROXY) or None)

@@ -54,6 +54,7 @@ REASONS = {
     "dispute": "Спор по оплате", "payment_error": "Ошибка оплаты", "pending_expired": "Истёк срок ссылки",
     "receipt": "Чек не зарегистрирован", "refund": "Запрос возврата", "terms_changed": "Правила изменились",
     "retry_expired": "Истёк срок доплаты", "bank_decline": "Банк не провёл списание",
+    "stop": "Пациент остановил списания и напоминания", "reschedule": "Просьба отложить оплату",
 }
 OBJECTIONS = {"wait": "Нужно подумать", "budget": "Бюджет ниже аванса", "special": "Особые условия",
               "terms": "Не подходит срок доплаты", "installments": "Другой порядок оплаты",
@@ -497,6 +498,8 @@ class Dialog:
                 draft = json.loads(row["draft"])
                 first = row["follow_sent"] is None and row["offer_at"] is None
                 reminder = state.get("patient_reminder")
+                if state.get("payment_deferred") and reminder is None:
+                    continue
                 now = max(current, (row["follow_at"] if first else row["offer_at"]) or current) if preview else current
                 if reminder is not None:
                     if not force and now < reminder:
@@ -577,7 +580,7 @@ class Dialog:
             treatment = db.execute("SELECT * FROM treatment_plans WHERE chat_id=?", (chat_id,)).fetchone()
         issued = treatment is not None and not state.get("training")
         unconditional = next((name for name, pattern in STEPS if name in {"disable", "optout"}
-                              and re.search(pattern, text)), None)
+                              and re.fullmatch(pattern, text.strip(" !.,?…"))), None)
         rule_intent = unconditional or intent_of(shop, text)
         if issued and text == folded(WILL_START):
             rule_intent = "offer"
@@ -585,17 +588,10 @@ class Dialog:
                                     and re.search(r"напом|опять пиш|снова пиш", text))
         if turn.op == "pay" and not issued:
             return "Попросите клинику прислать план лечения."
-        hesitation = (
-            issued and (root is None or root["status"] == "canceled") and turn.op == "send"
-            and not complaint and rule_intent not in {"disable", "optout", "refund", "urgent", "rules", "rule_stop",
-                                                     "secret", "check", "dispute", "expired"}
-            and (state.get("pending_reason") or state.get("other_reason") or state.get("reminder_choice")
-                 or text == folded(LATER) or HESITATION.search(text) or PRICE_OBJECTION.search(text))
-        )
-        scripted = issued and (hesitation or state.get("doctor_question") or state.get("salary_reminder")
-                               or text in {folded(DOCTOR), folded(LATER), folded(NOT_NOW), folded(ADMIN), folded(PAY_BY_LINK),
-                                           folded(WILL_START)}
-                               or SALARY.search(text) or BUDGET.search(text))
+        exact = issued and (text in {folded(label) for label in (
+            DOCTOR, LATER, NOT_NOW, NOT_YET, ADMIN, PAY_BY_LINK, WILL_START, ACCEPT_OFFER, "Хочу отменить план",
+        )} or text == folded((state.get("salary_reminder") or {}).get("label", "")))
+        free_text = turn.op == "send" and not button and not unconditional and not exact and not AGREE.fullmatch(text)
         hint = rule_intent
         if re.search(r"входит|остат(?:ок|ке)|потом сколько", text) and hint in {"offer", "installments", "wait"}:
             hint = "explain"
@@ -608,13 +604,11 @@ class Dialog:
         rule_hint = {"intent": hint, "confidence": "низкая" if hint == "offer" else "средняя"}
         choice = None
         engine = getattr(self.service, "model", None)
-        if (turn.op == "send" and not button and not unconditional and not scripted
-                and getattr(engine, "configured", False) and hasattr(engine, "agent_tool") and self.orders):
+        if free_text and getattr(engine, "configured", False) and hasattr(engine, "agent_tool") and self.orders:
             choice = self.agent.choose(engine, self.orders.sales, shop, chat_id, state, turn.text, root,
                                        treatment if issued else None, rule_hint)
         local = rule_intent
-        if (choice is None and turn.op == "send" and not button
-                and not unconditional and not scripted and getattr(engine, "configured", False)):
+        if choice is None and free_text and getattr(engine, "configured", False) and hasattr(engine, "choose_step"):
             try:
                 fallback = engine.choose_step(shop, state, turn.text, has_order=root is not None,
                                               chat_id=chat_id, timeout=5)
@@ -622,18 +616,21 @@ class Dialog:
                 fallback = {}
             if local == "offer" and fallback.get("intent") in {"explain", "wait", "installments", "medical", "human"}:
                 local = fallback["intent"]
-        if choice:
-            if choice.answer is not None and (not complaint or choice.intent == "check"):
+        if choice and rule_intent not in {"disable", "optout"}:
+            if issued:
+                for key in ("pending_reason", "other_reason", "reminder_choice", "salary_reminder", "doctor_question"):
+                    state.pop(key, None)
+            if choice.answer is not None and (not complaint or choice.intent in {"check", "paid_dispute", "receipt"}):
                 if choice.answer == NO_PAYMENT and issued:
                     state["treatment_actions"] = actions(ADMIN)
                 if "Можно оформить новую ссылку." in choice.answer and issued:
                     state["treatment_actions"] = actions(REPLACEMENT)
                 return choice.answer
-            local = "decline" if choice.intent == "stop" else choice.intent
-            if issued and hint in {"offer", "wait"} and PRICE_OBJECTION.search(text) and local == "installments":
-                local = "offer"
+            local = "optout" if choice.intent == "stop" else choice.intent
             stage_name = turn.stage or choice.stage or stage_name
-        if turn.op == "send" and not unconditional and unsafe_money_request(text):
+        if turn.op == "send" and local not in {"disable", "optout", "discount_ask"} and (
+            not (choice and local == "refund") and unsafe_money_request(text)
+        ):
             self.decision(chat_id, "Остановлено правилом", "Запрос изменения суммы", "Суммы задаёт клиника")
             if local == "rules" and not issued:
                 minimum = min(shop.stages, key=lambda item: item.minimum)
@@ -646,14 +643,16 @@ class Dialog:
         if issued and local in {"disable", "optout"}:
             with self.store.db(write=True) as db:
                 db.execute("UPDATE treatment_plans SET stopped=1,offer_at=NULL WHERE chat_id=?", (chat_id,))
+                db.execute("DELETE FROM reminder WHERE chat_id=? AND sent=0", (chat_id,))
             state.update(closed=True, contact_opt_out=True, treatment_actions=[], doctor_question=False)
-            state.pop("draft", None)
+            for key in ("draft", "patient_checkout", "patient_reminder", "salary_reminder", "invoice"):
+                state.pop(key, None)
+            self.handoff(chat_id, "stop", "Пациент остановил списания и напоминания.")
             self.objection(chat_id, "optout")
             if root and self.orders:
                 received = self.get(chat_id)["received"]
                 self.orders.sales.disable(chat_id)
                 if received:
-                    self.handoff(chat_id, "human", "Пациент остановил списания после оплаты.")
                     return ("Остановил. Списаний и сообщений больше не будет, пока вы сами не напишете.\n"
                             f"Про уже оплаченные {rub(received)} с вами свяжется администратор.")
             return "Остановил. Списаний и сообщений больше не будет, пока вы сами не напишете."
@@ -676,7 +675,7 @@ class Dialog:
         if button and turn.text == REPLACEMENT and self.orders:
             state.pop("treatment_actions", None)
             return self.orders.check(chat, shop, state, root, "", expired=True)
-        if complaint and self.orders:
+        if complaint and self.orders and choice is None:
             answer = self.orders.patient_payment(chat_id, shop, root)
             if answer == NO_PAYMENT:
                 state["treatment_actions"] = actions(ADMIN)
@@ -696,11 +695,13 @@ class Dialog:
             return "Подтверждения пока нет. Дата не закреплена."
         if local == "refund":
             state.pop("draft", None)
-            if choice and rule_intent != "refund":
-                if issued:
-                    state["treatment_actions"] = actions("Хочу отменить план")
-                return "Уточните, хотите ли вы отменить лечение и запросить возврат."
-            return self.service.refunds.request(root["id"] if root else None)
+            if issued:
+                state["treatment_actions"] = []
+                if not root:
+                    self.handoff(chat_id, "refund", redact(turn.text, 1200))
+                    return "Оплаты по плану нет. Передал просьбу об отмене администратору."
+            result = self.service.refunds.request(root["id"] if root else None)
+            return result + "\nСумму возврата подтвердит клиника." if choice and root else result
         if self.orders:
             sales = self.orders.sales
             if turn.op == "reconfirm":
@@ -713,6 +714,10 @@ class Dialog:
             if issued:
                 return "Списания выключены. По вопросам лечения можно написать врачу."
             return "Мы уже закончили разговор."
+        if issued and choice:
+            answer = self.patient_action(chat_id, shop, state, turn, treatment, root, choice)
+            if answer is not None:
+                return answer
         if self.obstructed(chat_id) and local not in STOP:
             return "Запрос уже у сотрудника."
         if turn.op == "confirm" or (AGREE.fullmatch(text) and state.get("draft", {}).get("ready")):
@@ -726,7 +731,7 @@ class Dialog:
             state["turns"] = count + 1
         if issued:
             return self.treatment_reply(chat, shop, state, turn, text, local, treatment, root,
-                                        opener=choice.opener if choice else None)
+                                        choice=choice)
         amount, price = amount_from(text)
         named = select_stage(shop, text, amount, price)
         if turn.stage or named:
@@ -877,7 +882,63 @@ class Dialog:
             return estimate + "Точную сумму назовёт врач после консультации."
         return self.consultation_message(shop)
 
-    def treatment_reply(self, chat, shop, state, turn, text, local, issued, root, *, opener=None):
+    def patient_action(self, chat_id, shop, state, turn, issued, root, choice):
+        local = choice.intent
+        if local in {"later_date", "move", "wait", "refuse", "decline", "discount_ask", "offtopic", "dates"}:
+            for key in ("draft", "patient_checkout", "invoice"):
+                state.pop(key, None)
+            state["treatment_actions"] = []
+        if local in {"refuse", "decline", "discount_ask"}:
+            refuse = local != "discount_ask"
+            prefix = "Понимаю ваше решение. Оставлю план в чате." if refuse else "Условия скидки задаёт только клиника."
+            now = self.service.now()
+            rule = shop.followup_offer
+            if refuse and root and root["status"] != "canceled":
+                self.orders.sales.disable(chat_id)
+            with self.store.db(write=True) as db:
+                if refuse:
+                    state.pop("patient_reminder", None)
+                    db.execute("UPDATE treatment_plans SET stopped=1,offer_at=NULL WHERE chat_id=?", (chat_id,))
+                if (root and root["status"] != "canceled" or issued["offer_sent"] is not None
+                        or issued["stopped"] or issued["expires"] <= now or rule.kind == "none"):
+                    return prefix
+                until = now + rule.days * 86400
+                db.execute("UPDATE treatment_plans SET offer_sent=?,offer_until=?,offer_rule=?,offer_at=NULL WHERE chat_id=?",
+                           (now, until, rule.model_dump_json(), chat_id))
+            state["treatment_actions"] = actions(ACCEPT_OFFER)
+            proposal = offer_message(rule, json.loads(issued["draft"])["total"], until)
+            return prefix + "\n" + proposal.removesuffix(" Начнём?")
+        if local in {"later_date", "move", "wait"}:
+            due = choice.requested_day
+            if root and root["status"] != "canceled":
+                if local != "wait":
+                    result = self.orders.sales.postpone(chat_id, requested_day=due)
+                    if result.startswith("Перенёс"):
+                        return result
+                    self.handoff(chat_id, "reschedule", redact(turn.text, 1200))
+                    return "Пока срок оплаты прежний. Передал просьбу администратору, он уточнит, можно ли перенести."
+                return "План сохранён. Можно вернуться позже. Сроки оплаты остаются прежними."
+            state["payment_deferred"] = True
+            state.pop("patient_reminder", None)
+            first = date.fromisoformat(plan_view(issued, shop, self.service.now())["stages"][0]["date"])
+            if due and moscow_day(self.service.now()) < due < first - timedelta(days=shop.lead_days):
+                stamp = datetime(due.year, due.month, due.day, shop.followup_hour, tzinfo=MOSCOW).timestamp()
+                label = f"Напомнить {date_label(due)}"
+                state.update(salary_reminder={"label": label, "at": stamp}, treatment_actions=actions(label))
+                return f"План сохранён. Могу написать {date_label(due)}. Напомнить?"
+            if due or local == "later_date":
+                self.handoff(chat_id, "reschedule", redact(turn.text, 1200))
+                return ("План сохранён, можно вернуться к оплате позже. "
+                        "Администратор уточнит, можно ли сохранить даты лечения.")
+            return f"Можно вернуться позже. Первая дата в плане {date_label(first)}."
+        if local == "offtopic":
+            return "Я помогаю с оплатой и вопросами по плану лечения. По вашему вопросу обратитесь в регистратуру клиники."
+        if local == "dates":
+            dates = [date_label(stage["date"]) for stage in plan_view(issued, shop, self.service.now())["stages"]]
+            return "Даты в вашем плане: " + ", ".join(dates) + "."
+        return None
+
+    def treatment_reply(self, chat, shop, state, turn, text, local, issued, root, *, choice=None):
         chat_id = chat["id"]
         now = self.service.now()
         info = plan_view(issued, shop, now)
@@ -900,7 +961,7 @@ class Dialog:
                 return self.orders.sales.postpone(chat_id)
             if local not in {"medical", "urgent", "human"}:
                 return self.orders.check(chat, shop, state, root, "")
-        if local != "urgent" and turn.op == "send":
+        if choice is None and local != "urgent" and turn.op == "send":
             objection = self.treatment_objection(chat_id, shop, state, turn, text, local, issued, info, default, now)
             if objection:
                 return objection
@@ -924,7 +985,7 @@ class Dialog:
         if salary_reminder and turn.text == salary_reminder["label"] and salary_reminder["at"] > now:
             state.update(patient_reminder=salary_reminder["at"], treatment_actions=actions(advance))
             return f"Хорошо, напомню {date_label(moscow_day(salary_reminder['at']))} утром."
-        if match := SALARY.search(text):
+        if choice is None and (match := SALARY.search(text)):
             day = moscow_day(now)
             for months in range(13):
                 month = add_months(day.replace(day=1), months)
@@ -945,7 +1006,7 @@ class Dialog:
             return (f"Хорошо. Могу написать {due.day}-го утром.\n"
                     f"{visit}\n"
                     f"Напомнить {due.day}-го?")
-        if re.search(r"^буду лечиться|^(?:да[, ]+)?(?:надумал[а]?|решил[а]?|готов[а]?)\b", text):
+        if choice is None and re.search(r"^буду лечиться|^(?:да[, ]+)?(?:надумал[а]?|решил[а]?|готов[а]?)\b", text):
             with self.store.db(write=True) as db:
                 db.execute("UPDATE treatment_plans SET offer_at=NULL WHERE chat_id=?", (chat_id,))
             state.pop("patient_reminder", None)
@@ -967,10 +1028,19 @@ class Dialog:
             advance = f"Начать с {rub(default['now'])}"
             if turn.op != "pay":
                 return f"Предложение принято. Весь план стоит {rub(default['total'])}. Начнём с {rub(default['now'])}?"
-        full = local not in {"explain", "budget"} and bool(
+        full = local == "pay_all" or choice is None and local not in {"explain", "budget"} and bool(
             re.search(r"все сразу|всю сумму|целиком|полностью|^оплатить [\d ]+ ₽$", text)
         )
-        amount = amount_from(text)[0] if BUDGET.search(text) or text.startswith("начать с ") else None
+        amount = amount_from(text)[0] if local == "budget" or choice is None and (
+            BUDGET.search(text) or text.startswith("начать с ")
+        ) else None
+        if choice and local == "budget":
+            amount = default["minimum"] if amount is None else amount
+            if not default["minimum"] <= amount < default["now"]:
+                state.pop("draft", None)
+                state["treatment_actions"] = actions(ADMIN)
+                state["budget_request"] = redact(turn.text)
+                return f"По правилам клиники минимальный первый платёж составляет {rub(default['minimum'])}."
         plan = treatment_quote(self.service, chat_id, shop, default["total"] if full else amount or offer_amount)
         if not plan["allowed"]:
             if amount is not None and amount < default["minimum"]:
@@ -988,13 +1058,20 @@ class Dialog:
             return f"Первый шаг {rub(plan['now'])} входит в {rub(plan['total'])}. Потом останется {rub(plan['remaining'])}."
         if local == "installments":
             return "Можно внести первый взнос, а остальные части оплатить перед визитами."
+        state.pop("payment_deferred", None)
+        state.pop("patient_reminder", None)
+        state.pop("invoice", None)
         state.update(plan=plan, stage=plan["stage"], slot=info["stages"][0]["date"])
         state["draft"] = {"id": uuid4().hex, "plan": plan, "slot": state["slot"], "ready": True,
                           "replacement": root["id"] if root else None}
         if turn.op == "pay":
             return self.orders.checkout(self, chat, shop, state, turn, root)
-        if local == "invoice":
+        if local in {"invoice", "other_payer"}:
             state["invoice"] = True
+            if local == "other_payer":
+                state["treatment_actions"] = []
+                return (f"Другой человек или организация может оплатить первый платёж. "
+                        f"Могу оформить счёт на {rub(plan['now'])} после вашего подтверждения.")
             return f"Могу выставить работодателю счёт на {rub(plan['now'])}. Оформить счёт?"
         if full:
             state["treatment_actions"] = actions(f"Оплатить {rub(plan['now'])}", STAGES)
@@ -1003,6 +1080,7 @@ class Dialog:
         state["treatment_actions"] = actions(label, DOCTOR, LATER)
         if PRICE_OBJECTION.search(text) or local == "wait":
             self.objection(chat_id, "offer", text)
+            opener = choice.opener if choice else None
             phrase = opener or MODEL_OPENERS[0]
             event(self.service, chat_id, root["id"] if root else None, "patient_opener", {
                 "label": "Первая фраза ответа", "source": "model" if opener else "program", "why": phrase,
