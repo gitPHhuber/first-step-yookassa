@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Личный кабинет · Клиника АТЛАС</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/demo/demo.css">
+  <script src="/demo/demo.js" defer></script>
+</head>
+<body data-page="cabinet">
+  <a class="skip-link" href="#main">К содержанию</a>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <span class="brand">АТЛАС</span>
+      <nav aria-label="Навигация">
+        <a href="/">Сайт «АТЛАС»</a>
+        <a id="integration-link" href="/integration">Интеграция</a>
+      </nav>
+    </div>
+  </header>
+  <main class="shell main" id="main">
+    <header class="intro">
+      <h1>Личный кабинет</h1>
+      <p>Учебный профиль пациента</p>
+    </header>
+    <section id="assistant-off" class="empty-state" aria-labelledby="assistant-off-title" hidden>
+      <h2 id="assistant-off-title">Ассистент отключён</h2>
+      <p>Здесь появится чат, когда клиника подключит модуль «Первый шаг».</p>
+      <a class="button" id="enable-assistant" href="/cabinet?clinic=atlas">Подключить ассистента</a>
+    </section>
+    <section id="assistant-container" aria-label="Ассистент клиники"></section>
+    <noscript>Для показа ассистента включите JavaScript.</noscript>
+  </main>
+</body>
+</html>

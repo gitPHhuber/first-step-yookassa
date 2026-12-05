@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="АТЛАС — демонстрационный сайт стоматологической клиники с каталогом услуг и записью на приём.">
+    <meta name="theme-color" content="#f6f5f0">
+    <title>АТЛАС — стоматология</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/site/site.css">
+    <script defer src="/site/site.js"></script>
+</head>
+<body>
+    <a class="skip-link" href="#main">К содержанию</a>
+    <header class="site-header">
+        <div class="page-width header-layout">
+            <a class="wordmark" href="/" aria-label="АТЛАС — главная">
+                АТЛАС <span>Стоматология</span>
+            </a>
+            <nav aria-label="Основная навигация">
+                <a class="nav-price" href="#prices">Услуги и цены</a>
+                <a class="button button-primary" href="/cabinet?clinic=atlas">Личный кабинет <span aria-hidden="true">↗</span></a>
+            </nav>
+        </div>
+    </header>
+    <main id="main">
+        <section class="hero page-width" aria-labelledby="clinic-title">
+            <div class="hero-copy">
+                <h1 id="clinic-title">Стоматология<br>с понятным<br>планом</h1>
+                <p>Услуги, цены и запись на приём в одном месте.</p>
+                <div class="hero-actions">
+                    <a class="button button-primary" href="/cabinet?clinic=atlas&amp;intent=book">Записаться на приём <span aria-hidden="true">↗</span></a>
+                    <a class="price-link" href="#prices">Посмотреть цены <span aria-hidden="true">↓</span></a>
+                </div>
+            </div>
+            <img class="hero-image" src="/site/clinic-interior.webp" alt="Светлый интерьер стоматологии с кабинетом за аркой" width="1448" height="1086" fetchpriority="high">
+        </section>
+        <section class="page-width catalog" id="prices" aria-labelledby="price-title">
+            <div class="catalog-header">
+                <div>
+                    <h2 id="price-title">Услуги и цены</h2>
+                    <p>Демонстрационный прайс клиники.</p>
+                </div>
+                <label class="price-search" for="price-search">
+                    <span>Поиск по услугам</span>
+                    <input type="search" id="price-search" placeholder="Например, гигиена" disabled>
+                </label>
+            </div>
+            <div class="catalog-layout">
+                <div class="filters" id="price-filters" role="group" aria-label="Направления стоматологии"></div>
+                <div class="catalog-body">
+                    <p id="price-status" role="status"></p>
+                    <button class="button button-outline" id="price-retry" type="button" hidden>Обновить прайс</button>
+                    <div class="price-results" id="price-results" aria-busy="true"></div>
+                    <noscript>Для просмотра прайса включите JavaScript.</noscript>
+                </div>
+            </div>
+        </section>
+    </main>
+    <footer class="page-width site-footer">
+        <a class="wordmark" href="/" aria-label="АТЛАС — главная">АТЛАС</a>
+        <p>Демонстрационный сайт стоматологии</p>
+    </footer>
+</body>
+</html>
