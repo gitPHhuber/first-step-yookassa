@@ -208,14 +208,17 @@ class AutoWorker(Worker):
             if (plan and plan["status"] == "active" and plan["first_mode"] == "first_save"
                     and (plan["automatic"] or attempt["mode"] == "fallback") and not plan["auto_disabled"]
                     and operation.status == "succeeded" and operation.method_id):
-                # Attest the provider's method, retaining one conservative limit key for all real cards.
-                data = self.service.gateway(order["shop"]).rest_details(operation.id, "succeeded")
-                method = data.get("payment_method") if isinstance(data, dict) else None
-                if isinstance(method, dict) and method.get("saved") is True and method.get("id") == operation.method_id:
-                    card = method.get("card")
-                    digits = card.get("last4") if isinstance(card, dict) else None
-                    if isinstance(digits, str) and re.fullmatch(r"[0-9]{4}", digits):
-                        card_key = LIVE_CARD
+                if getattr(self.service, "hackathon_show", False):
+                    # The hackathon MCP exposes a saved method ID on the verified payment.
+                    card_key = LIVE_CARD
+                else:
+                    data = self.service.gateway(order["shop"]).rest_details(operation.id, "succeeded")
+                    method = data.get("payment_method") if isinstance(data, dict) else None
+                    if isinstance(method, dict) and method.get("saved") is True and method.get("id") == operation.method_id:
+                        card = method.get("card")
+                        digits = card.get("last4") if isinstance(card, dict) else None
+                        if isinstance(digits, str) and re.fullmatch(r"[0-9]{4}", digits):
+                            card_key = LIVE_CARD
             operation = replace(operation, card_last4=card_key)
         if attempt and attempt["mode"] in {"auto", "retry"} and operation.url:
             operation = replace(operation, url=None)

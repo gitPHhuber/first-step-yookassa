@@ -536,7 +536,7 @@ function renderHistory() {
     const row = node("div", "rowi " + state);
     const title = receipt.refund_id ? "Чек возврата" : "Чек об оплате";
     const detail = receipt.number ? "№ " + receipt.number
-      : receipt.status === "canceled" ? "Чек не зарегистрирован" : "Чек формируется";
+      : receipt.status === "canceled" ? "Чек не зарегистрирован" : "Чек готовится";
     rowWithIcon(row, "receipt", title, detail);
     return row;
   }));

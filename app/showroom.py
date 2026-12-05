@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import time
 from datetime import date
 from typing import Literal
 from urllib.parse import urlsplit
@@ -10,13 +12,14 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from dialog import START as CHAT_OPENING, Turn
-from payments import Gateway, parse_amount
+from payments import LIVE_NAMES, Gateway
 from http_policy import require_admin
 from service import DAY, HERE, Service, at_ten, iso, moscow_day
 
 SHOW = "show-room"
 SHOW_TOKEN = "first-step-show-room"
 SHOW_TENANT = hashlib.sha256(SHOW_TOKEN.encode()).hexdigest()
+HACKATHON_MCP = "https://mcp.yookassa.ru/hackathon"
 START = date(2027, 3, 5)
 OPENING = "340 тысяч? Дорого, подумаю. До зарплаты денег нет"
 
@@ -34,20 +37,22 @@ def is_local_mcp(url: str) -> bool:
 
 
 class SceneService(Service):
-    def __init__(self, service, shop, mcp_url):
+    def __init__(self, service, shop, mcp_url, live):
         self.store = service.store
-        self.demo = True
+        self.demo = not live
+        self.hackathon_show = live
         self.model = None
         self.shops = {SHOW: shop}
-        self.tokens = {SHOW: SHOW_TOKEN}
+        self.tokens = {SHOW: service.tokens["quiet"] if live else SHOW_TOKEN}
         self.mcp_url = mcp_url
 
     def now(self) -> float:
         with self.store.db() as db:
-            return db.execute("SELECT stamp FROM show_clock WHERE id=1").fetchone()["stamp"]
+            row = db.execute("SELECT stamp,origin FROM show_clock WHERE id=1").fetchone()
+        return row["stamp"] + (max(0, time.time() - row["origin"]) if not self.demo and row["origin"] else 0)
 
     def gateway(self, shop_id):
-        return Gateway(self.mcp_url, self.tokens[shop_id], demo=True)
+        return Gateway(self.mcp_url, self.tokens[shop_id], demo=self.demo)
 
 
 class Showroom:
@@ -57,6 +62,8 @@ class Showroom:
         self.service = service
         self.store = service.store
         self.demo = demo
+        self.live = (not service.demo and os.getenv("YOOKASSA_TEST_SHOW") == "1"
+                     and mcp_url == HACKATHON_MCP and bool(service.tokens.get("quiet")))
         self.mcp_url = mcp_url
         self.worker_factory = worker_factory
         self.dialog_factory = dialog_factory
@@ -77,25 +84,28 @@ class Showroom:
         return row["id"] if row else None
 
     def initialize(self):
-        if self.demo is None or "quiet" not in self.service.shops or SHOW in self.service.shops:
+        if "quiet" not in self.service.shops or SHOW in self.service.shops:
             return
-        if not is_local_mcp(self.mcp_url) or SHOW_TOKEN in self.service.tokens.values():
+        if not self.live and (self.demo is None or not is_local_mcp(self.mcp_url)
+                              or SHOW_TOKEN in self.service.tokens.values()):
             return
         with self.store.db(write=True) as db:
             if db.execute("SELECT 1 FROM merchants WHERE id=? OR token=?", (SHOW, SHOW_TOKEN)).fetchone():
                 return
             db.execute("CREATE TABLE IF NOT EXISTS show_clock(id INTEGER PRIMARY KEY CHECK(id=1), stamp REAL NOT NULL)")
-            db.execute("INSERT OR IGNORE INTO show_clock VALUES(1,?)", (at_ten(START),))
+            if not any(row["name"] == "origin" for row in db.execute("PRAGMA table_info(show_clock)")):
+                db.execute("ALTER TABLE show_clock ADD COLUMN origin REAL")
+            db.execute("INSERT OR IGNORE INTO show_clock(id,stamp,origin) VALUES(1,?,?)", (at_ten(START), time.time()))
         shop = self.service.shops["quiet"].model_copy(deep=True, update={
             "id": SHOW, "slots": [date(2027, 3, 10), date(2027, 3, 12)], "telegram_chat_id": None,
         })
-        self.scene_service = SceneService(self.service, shop, self.mcp_url)
+        self.scene_service = SceneService(self.service, shop, self.mcp_url, self.live)
         self.worker = self.worker_factory(self.scene_service)
         self.dialog = self.dialog_factory(self.scene_service)
 
     def set_time(self, stamp):
         with self.store.db(write=True) as db:
-            db.execute("UPDATE show_clock SET stamp=? WHERE id=1", (stamp,))
+            db.execute("UPDATE show_clock SET stamp=?,origin=? WHERE id=1", (stamp, time.time()))
 
     def is_scene_chat(self, chat_id):
         with self.store.db() as db:
@@ -115,6 +125,9 @@ class Showroom:
         return row
 
     def verify(self, chat):
+        if self.live:
+            self.worker.tick()
+            return
         # The scene clock is discrete, so explicit verification can follow payment within the same second.
         with self.store.db() as db:
             rows = db.execute(
@@ -152,12 +165,13 @@ class Showroom:
                     "UPDATE orders SET status='stopped' WHERE chat_id=? AND verified_at IS NULL "
                     "AND status IN ('new','scheduled','awaiting_approval')", (previous,),
                 )
-            db.execute("UPDATE show_clock SET stamp=? WHERE id=1", (at_ten(START),))
+            db.execute("UPDATE show_clock SET stamp=?,origin=? WHERE id=1", (at_ten(START), time.time()))
             history = [{"role": "assistant", "text": CHAT_OPENING}, {"role": "user", "text": OPENING}]
             state = json.dumps({"history": history, "turns": 1}, ensure_ascii=False)
             db.execute("INSERT INTO chats(id,shop,state) VALUES(?,?,?)", (uuid4().hex, SHOW, state))
-        self.demo.drop_tenants.discard(SHOW_TENANT)
-        self.demo.decline_tenants.discard(SHOW_TENANT)
+        if self.demo is not None:
+            self.demo.drop_tenants.discard(SHOW_TENANT)
+            self.demo.decline_tenants.discard(SHOW_TENANT)
 
     def next_part(self, chat_id):
         with self.store.db() as db:
@@ -184,6 +198,8 @@ class Showroom:
                     shop = self.scene_service.shops[SHOW]
                     self.dialog.turn(chat, Turn(op="quote", stage=shop.default_stage, slot=shop.slots[0].isoformat()))
             elif action in {"drop", "decline"}:
+                if self.demo is None:
+                    raise HTTPException(409, "Действие доступно с учебной кассой")
                 flags = self.demo.drop_tenants if action == "drop" else self.demo.decline_tenants
                 if SHOW_TENANT in flags:
                     flags.remove(SHOW_TENANT)
@@ -191,7 +207,7 @@ class Showroom:
                     flags.add(SHOW_TENANT)
             elif action == "tomorrow":
                 self.set_time(at_ten(moscow_day(self.scene_service.now()) + DAY))
-                self.worker.tick(chat)
+                self.worker.tick(None if self.live else chat)
             elif action in {"due", "stage"}:
                 part = self.next_part(chat)
                 if part is None:
@@ -204,8 +220,9 @@ class Showroom:
                     if not part["reminded"]:
                         raise HTTPException(409, "Сначала отправьте напоминание кнопкой «Завтра»")
                     self.set_time(max(self.scene_service.now(), part["due"]))
-                    self.worker.tick(chat)
-                    self.worker.tick(chat)
+                    self.worker.tick(None if self.live else chat)
+                    if not self.live:
+                        self.worker.tick(chat)
             else:
                 self.verify(chat)
             return self.snapshot()
@@ -215,7 +232,9 @@ class Showroom:
         result = {
             "date": moscow_day(self.scene_service.now()).isoformat(), "start": START.isoformat(), "chat_id": chat,
             "parts": {}, "payments": [], "events": [], "next_part": None,
-            "drop": SHOW_TENANT in self.demo.drop_tenants, "decline": SHOW_TENANT in self.demo.decline_tenants,
+            "live": self.live,
+            "drop": bool(self.demo and SHOW_TENANT in self.demo.drop_tenants),
+            "decline": bool(self.demo and SHOW_TENANT in self.demo.decline_tenants),
         }
         if not chat:
             return result
@@ -238,16 +257,15 @@ class Showroom:
                     "returned": row["returned"] / 100 if row["returned"] else None,
                 }
             rows = db.execute(
-                "SELECT d.id,d.args,d.status,a.mode FROM attempts a JOIN orders o ON o.id=a.order_id "
-                "JOIN demo_operations d ON d.id=COALESCE((SELECT related FROM demo_operations "
-                "WHERE id=a.remote_id AND kind='invoice'),a.remote_id) "
-                "WHERE o.chat_id=? AND o.shop=? AND d.kind='payment' AND d.tenant=? "
-                "AND d.status IN ('succeeded','canceled') ORDER BY a.rowid", (chat, SHOW, SHOW_TENANT),
+                "SELECT CASE WHEN a.mode='invoice' THEN o.payment_id ELSE a.remote_id END id, "
+                "o.amount,a.status,a.mode FROM attempts a JOIN orders o ON o.id=a.order_id "
+                "WHERE o.chat_id=? AND o.shop=? AND a.remote_id IS NOT NULL AND "
+                "(a.status='canceled' AND a.mode<>'invoice' OR a.status='succeeded' AND o.verified_at IS NOT NULL) "
+                "ORDER BY a.rowid", (chat, SHOW),
             )
             for row in rows:
-                amount, _ = parse_amount(json.loads(row["args"])["amount"])
                 result["payments"].append({
-                    "id": row["id"], "amount": int(amount), "mode": row["mode"], "status": row["status"],
+                    "id": row["id"], "amount": row["amount"], "mode": row["mode"], "status": row["status"],
                 })
             rows = db.execute(
                 "SELECT * FROM mcp_log WHERE id IN (SELECT MIN(id) FROM mcp_log WHERE chat_id=? "
@@ -264,8 +282,9 @@ class Showroom:
                 mandate = args.get("mandate_id")
                 reason = (f"Этап подтверждён, полномочие №{mandate}"
                           if row["tool"] == "create_payment" and mandate else why)
+                tool = None if row["tool"] == "decision" else row["tool"]
                 result["events"].append({
-                    "id": row["id"], "tool": None if row["tool"] == "decision" else row["tool"], "result": summary,
+                    "id": row["id"], "tool": LIVE_NAMES.get(tool, tool) if self.live else tool, "result": summary,
                     "created": iso(row["created"]), "label": args.get("label", "Проверка"), "why": why,
                     "rule": args.get("rule", ""), "mandate_id": mandate, "reason": " ".join(reason.split()),
                 })

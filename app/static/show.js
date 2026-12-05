@@ -107,6 +107,7 @@ function renderControls() {
   const active = Boolean(scene?.chat_id) && !busy;
   for (const button of controls) {
     const action = button.dataset.action;
+    if (action === "drop" || action === "decline") button.hidden = Boolean(scene?.live);
     button.disabled = !active ||
       (action === "stage" && (!scene.next_part || scene.next_part.stage_confirmed));
     if (action === "drop" || action === "decline") button.setAttribute("aria-pressed", String(Boolean(scene?.[action])));
@@ -119,6 +120,7 @@ function renderControls() {
 function render(data) {
   const switched = scene?.chat_id !== data.chat_id;
   scene = data;
+  document.querySelector(".show-environment").textContent = data.live ? "Тестовый магазин ЮKassa" : "Учебный стенд";
   $("today").dateTime = data.date;
   $("today").textContent = formatDay(data.date, calendar);
   if (switched) {
@@ -509,7 +511,7 @@ async function initialize() {
     $("unavailable").hidden = false;
     $("error-title").textContent = starting ? "Не удалось начать сцену" : error.message;
     $("error-help").textContent = error.status === 404
-      ? "Откройте показ на стенде с учебным MCP" : "Обновите страницу для повторной попытки";
+      ? "Откройте показ на стенде с настроенным MCP" : "Обновите страницу для повторной попытки";
   } finally {
     $("loading").hidden = true;
   }

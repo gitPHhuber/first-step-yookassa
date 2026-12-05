@@ -552,7 +552,7 @@ class Refunds:
 
     def _receipt(self, order_id, refund_id):
         stamp = self.monotonic()
-        if stamp - self.receipt_reads.get(refund_id, float("-inf")) >= 60:
+        if stamp - self.receipt_reads.get(refund_id, float("-inf")) >= (60 if self.service.demo else 10):
             self.receipt_reads[refund_id] = stamp
             self.sales.check_receipts(order_id, refund_id)
 

@@ -1,12 +1,32 @@
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from config import load_shops
 from service import HERE, moscow_day
+from showroom import HACKATHON_MCP, SHOW, Showroom
 from tests.stand import AUTH, Stand
 
 
 class ShowroomTests(unittest.TestCase):
+    def test_live_scene_requires_explicit_hackathon_configuration(self):
+        with Stand() as stand:
+            service = stand.service
+            service.demo = False
+            service.mcp_url = HACKATHON_MCP
+            service.tokens["quiet"] = "sandbox-fixture"
+            with patch.dict("os.environ", {"YOOKASSA_TEST_SHOW": "0"}):
+                disabled = Showroom(service, None, HACKATHON_MCP, lambda scene: scene, lambda scene: scene)
+                disabled.initialize()
+                self.assertFalse(disabled.enabled)
+            with patch.dict("os.environ", {"YOOKASSA_TEST_SHOW": "1"}):
+                live = Showroom(service, None, HACKATHON_MCP, lambda scene: scene, lambda scene: scene)
+                live.initialize()
+            self.assertTrue(live.snapshot()["live"])
+            self.assertFalse(live.scene_service.demo)
+            self.assertEqual(live.scene_service.gateway(SHOW).token, "sandbox-fixture")
+            self.assertEqual(live.act("reset", None)["date"], "2027-03-05")
+
     def action(self, stand, action, chat=None):
         response = stand.client.post("/api/show", json={"action": action, "chat": chat}, auth=AUTH)
         response.raise_for_status()

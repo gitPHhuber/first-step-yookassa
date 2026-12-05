@@ -509,7 +509,7 @@ def chat_router(dialog, showroom=None, password=''):
             from http_policy import require_admin
             require_admin(request, password)
             selected = showroom.scene_service.shops[shop]
-            return {"demo": True, "show": True, "shops": [showroom.dialog.shop_view(selected)]}
+            return {"demo": not showroom.live, "show": True, "shops": [showroom.dialog.shop_view(selected)]}
         return {"demo": service.demo, "show": bool(showroom and showroom.enabled), "shops": [
             dialog.shop_view(item) for item in service.shops.values() if item.id != "show-room"
         ]}

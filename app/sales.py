@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -428,7 +429,10 @@ class Sales:
             "receipt": receipt(plan, json.loads(order["offer"])["name"], order["amount"]),
         }
         if attempt["mode"] == "invoice":
-            args["expires_at"] = iso(attempt["expires"])
+            expires = attempt["expires"]
+            if getattr(self.service, "hackathon_show", False):
+                expires = time.time() + expires - self.service.now()
+            args["expires_at"] = iso(expires)
             args["cart"] = [{"description": args["receipt"]["items"][0]["description"], "price": args["amount"], "quantity": 1}]
             tool = "create_invoice"
         else:
@@ -477,10 +481,13 @@ class Sales:
         def scoped(item):
             return bool(item.description and (item.description.startswith(f"ПШ:{order['shop']}:")
                                               or item.description == description))
+        # The scene's virtual date does not bound the provider's creation date.
+        filters = {} if getattr(self.service, "hackathon_show", False) else {
+            "created_at_gte": iso(attempt["created"] - 300),
+        }
         matches = {}
         for item in self.pages(
-            order["shop"], order["chat_id"], order["id"], "get_payments_list",
-            {"created_at_gte": iso(attempt["created"] - 300)}, page_filter=scoped,
+            order["shop"], order["chat_id"], order["id"], "get_payments_list", filters, page_filter=scoped,
         ):
             if item.description == description or item.id == remote:
                 self._match(order, item, description=description, expected_id=remote)

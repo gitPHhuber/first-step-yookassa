@@ -58,7 +58,7 @@ class Worker(Sales):
             return row[0] is not None and now - row[0] < interval
 
     def _poll_receipt(self, order, now):
-        if not self._recent_read(order["id"], ("get_receipts",), 60, now):
+        if not self._recent_read(order["id"], ("get_receipts",), 60 if self.service.demo else 10, now):
             self.check_receipts(order["id"])
 
     def _poll(self, order, now):

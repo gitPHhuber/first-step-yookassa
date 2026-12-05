@@ -125,6 +125,8 @@ def app_factory(*, interval: float = 5) -> FastAPI:
                 telegram_task = asyncio.create_task(telegram.run())
             stop = asyncio.Event()
             task = asyncio.create_task(run_worker(worker, stop, interval)) if interval > 0 else None
+            scene_task = (asyncio.create_task(run_worker(showroom.worker, stop, interval))
+                          if interval > 0 and showroom.enabled and showroom.live else None)
             try:
                 if buyer_tg_token:
                     run_buyer_bot("quiet", buyer_tg_token, origin)
@@ -145,6 +147,8 @@ def app_factory(*, interval: float = 5) -> FastAPI:
                         await telegram_task
                 if task:
                     await task
+                if scene_task:
+                    await scene_task
 
     app = FastAPI(title="Первый шаг", lifespan=lifespan)
     app.state.service = service
