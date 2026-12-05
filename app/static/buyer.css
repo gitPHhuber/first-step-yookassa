@@ -1,4 +1,4 @@
-.app{grid-template-rows:auto minmax(0,1fr) auto}
+.app{grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr)}
 .shop{align-items:center;padding-top:12px}
 .shop-identity{display:flex;align-items:center;gap:12px;min-width:0}
 .shop-name{min-width:0;overflow-wrap:anywhere}
