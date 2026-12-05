@@ -793,7 +793,8 @@ class Dialog:
             answer = self.patient_action(chat_id, shop, state, turn, treatment, root, choice)
             if answer is not None:
                 return answer
-        if self.obstructed(chat_id) and local not in STOP | {"medical", "urgent"}:
+        if (self.obstructed(chat_id) and local not in STOP | {"medical", "urgent"}
+                and not (issued and root and local == "explain")):
             return "Запрос уже у сотрудника."
         if turn.op == "confirm" or (AGREE.fullmatch(text) and state.get("draft", {}).get("ready")):
             if self.orders:
@@ -1014,6 +1015,58 @@ class Dialog:
             return "Даты в вашем плане: " + ", ".join(dates) + "."
         return None
 
+    def treatment_payment_explanation(self, chat_id):
+        # Reuse the patient projection: it applies the accepted schedule, verified payments,
+        # financial blocks and link validity without querying the gateway or creating a payment.
+        view = self.get(chat_id)
+        root = self.orders.sales.order(view["order_id"])
+        plan = view["plan"]
+        received = view["received"]
+        if (root["verified_at"] is not None and root["amount"] < plan["total"]
+                and view["plan_status"] == "active" and not view["refunded"]):
+            paid = f"Аванс {rub(root['amount'])} уже учтён."
+            if received > root["amount"]:
+                paid += f" Всего по плану оплачено {rub(received)}."
+        elif received:
+            paid = f"По плану подтверждена оплата {rub(received)}."
+        else:
+            paid = f"Первый платёж {rub(root['amount'])} пока не подтверждён."
+        if view["refunded"]:
+            paid += f" Возвращено {rub(view['refunded'])}."
+        if view["plan_status"] == "canceled":
+            return paid + "\nПлан отменён. Новые платежи недоступны. Дальнейшие действия уточните в клинике."
+        if view["plan_status"] == "cancel_requested":
+            return paid + "\nОтмена плана и возврат на проверке у клиники. Повторно оплачивать не нужно."
+        if view["refunded"]:
+            return paid + "\nДальнейшую оплату уточните в клинике."
+        if received and plan["remaining"] == 0:
+            return f"План полностью оплачен: {rub(received)}. Доплат нет."
+        if self.obstructed(chat_id):
+            return paid + "\nПо плану есть незавершённая проверка у клиники. До её завершения повторно не оплачивайте."
+        payment = view["payment_part"]
+        if payment and view["payment_url"]:
+            return (paid + f"\nДля этапа «{payment['name']}» открыт платёж на {rub(payment['amount'])}. "
+                    "Если этот этап ещё не оплачен, используйте действующую кнопку оплаты в чате: "
+                    "на странице ЮKassa можно оплатить другой картой. "
+                    "Если деньги уже списались, сначала проверьте оплату.")
+        if root["verified_at"] is None:
+            if root["status"] == "canceled":
+                return "Первый платёж отменён. Подтверждённой оплаты нет. Дальнейшие действия уточните в клинике."
+            return paid + "\nСтатус платежа проверяется. Повторно не оплачивайте до результата проверки."
+        part = next((p for p in view["schedule"] if p["status"] != "succeeded"), None)
+        if part is None:
+            return paid + "\nСледующий платёж пока не подготовлен. Уточните план в клинике."
+        following = f"\nСледующая часть плана: «{part['name']}», {rub(part['amount'])}, до {date_label(part['due'])}."
+        if part["status"] in {"creating", "unknown", "pending", "waiting_for_capture"}:
+            return paid + following + "\nСтатус платежа проверяется. Повторно не оплачивайте до результата проверки."
+        if part["status"] in {"canceled", "stopped"}:
+            return paid + following + "\nОплата этой части остановлена. Дальнейшие действия уточните в клинике."
+        if datetime.fromisoformat(part["due_at"]).timestamp() > self.service.now():
+            return paid + following + "\nСрок оплаты ещё не наступил. Сейчас доплата не требуется."
+        if not part["approved"]:
+            return paid + following + "\nКлиника ещё не подтвердила готовность этапа. Ссылка на оплату пока недоступна."
+        return paid + following + "\nЭтап подтверждён клиникой, но ссылка на оплату пока недоступна."
+
     def treatment_reply(self, chat, shop, state, turn, text, local, issued, root, *, choice=None):
         chat_id = chat["id"]
         now = self.service.now()
@@ -1033,6 +1086,8 @@ class Dialog:
             self.handoff(chat_id, "human", state.pop("budget_request", None))
             state["treatment_actions"] = []
             return "Передал вашу просьбу администратору. Ответ придёт сюда."
+        if root and local == "explain":
+            return self.treatment_payment_explanation(chat_id)
         if root and root["status"] != "canceled":
             if local == "move":
                 return self.orders.sales.postpone(chat_id)
