@@ -225,6 +225,7 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
             )
         ]
         usage = scoped_usage(model, scope, db)
+        exhausted = [shop_id for shop_id in shops if model.daily_shop_exhausted(db, shop_id)]
         workload = {
             shop_id: workload_report(db, service.shops[shop_id], since=now - PERIOD, until=now,
                                      chat_id=scope.chat, settings_shop="quiet" if scope.chat else None)
@@ -257,6 +258,7 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
         "economics": {"days": 30, "model_rub": usage["rub"], "waiting": waiting,
                       "paid_plans": len(paid_plans), "received": sum(row["amount"] for row in recent)},
         "usage": usage, "model_conversations": model.conversations(scope.shop, scope.chat),
+        "model_daily_exhausted": exhausted,
         "orders": orders, "plans": plans, "bookings": bookings,
         "installments": installments, "approvals": queue, "fulfillable": fulfillable, "refunds": refunds,
         **seller_notifications(service.store, now, scope.shop, refunds=refunds, approvals=queue,

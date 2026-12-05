@@ -3,7 +3,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from threading import Lock
 from typing import Annotated, Literal
@@ -59,6 +59,7 @@ class ModelSettings:
     usd_rub: Decimal = Decimal(100)
     daily_budget: Decimal = Decimal(50)
     max_calls: int = 0
+    daily_shop_calls: int = 3000
 
     @classmethod
     def from_env(cls):
@@ -79,11 +80,18 @@ class ModelSettings:
                 raise ValueError
         except ValueError:
             raise ValueError("Укажите неотрицательное целое число в LLM_MAX_CALLS") from None
+        try:
+            daily_shop_calls = int(os.getenv("LLM_DAILY_SHOP_CALLS") or "3000")
+            if daily_shop_calls < 1:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Укажите положительное целое число в LLM_DAILY_SHOP_CALLS") from None
         return cls(
             base_url=base_url.rstrip("/"), api_key=api_key, model=model, proxy=os.getenv("LLM_PROXY") or None,
             input_rate=input_rate, output_rate=decimal_setting(output_key, "0"),
             cached_rate=decimal_setting("LLM_CACHED_USD_PER_M", str(input_rate)), usd_rub=usd_rub,
             daily_budget=decimal_setting("LLM_DAILY_BUDGET_RUB", "50"), max_calls=max_calls,
+            daily_shop_calls=daily_shop_calls,
         )
 
     @property
@@ -217,6 +225,18 @@ class Model:
                     + max_tokens * rates.output_rate) * rates.usd_rub
         return int(estimate.to_integral_value(rounding=ROUND_CEILING))
 
+    @staticmethod
+    def day_start(now):
+        return datetime.fromtimestamp(now, MOSCOW).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def daily_shop_exhausted(self, db, shop, midnight=None):
+        midnight = self.day_start(self.clock()) if midnight is None else midnight
+        calls = db.execute(
+            "SELECT COUNT(*) FROM model_usage WHERE shop=? AND created>=? AND created<?",
+            (shop, midnight.timestamp(), (midnight + timedelta(days=1)).timestamp()),
+        ).fetchone()[0]
+        return calls >= self.settings.daily_shop_calls
+
     def _reserve(self, shop: str, body: bytes, max_tokens: int, *, chat_id=None, operation=None, input_units=None) -> int:
         rates = self.settings
         reserve = self.reservation(body, max_tokens, input_units=input_units)
@@ -225,8 +245,10 @@ class Model:
             if not limit or (rates.max_calls and self._calls >= rates.max_calls):
                 raise ModelLimit()
             now = self.clock()
-            midnight = datetime.fromtimestamp(now, MOSCOW).replace(hour=0, minute=0, second=0, microsecond=0)
+            midnight = self.day_start(now)
             with self.store.db(write=True) as db:
+                if self.daily_shop_exhausted(db, shop, midnight):
+                    raise ModelLimit()
                 used = db.execute(
                     "SELECT COALESCE(SUM(reserved_microrub),0) FROM model_usage WHERE created>=?",
                     (midnight.timestamp(),),

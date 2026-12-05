@@ -194,6 +194,7 @@ class Store:
                     if name not in existing:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
             db.execute("CREATE INDEX IF NOT EXISTS model_usage_chat ON model_usage(chat_id, id)")
+            db.execute("CREATE INDEX IF NOT EXISTS model_usage_shop_day ON model_usage(shop, created)")
 
 
 EXISTING_TELEGRAM_EVENTS = """

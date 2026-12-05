@@ -557,6 +557,8 @@ function renderSecondary(data) {
 }
 
 function render(data) {
+  const exhausted = data.model_daily_exhausted || [];
+  message("model-limit", exhausted.map(id => shopName(data, id) + " · потолок на сегодня исчерпан").join(". "));
   renderWorkload(data);
   renderAssistant(data);
   renderMoney(data);

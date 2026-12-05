@@ -1,5 +1,9 @@
+from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
+
+from tests.test_model_v2 import reply
 from tests.stand import AUTH, Stand
 from treatment import PlanDraft, issue_plan
 
@@ -69,3 +73,27 @@ def test_demo_office_reads_only_showroom_and_rejects_all_writes():
         assert stand.client.get("/api/show?demo=1").json()["chat_id"] == chat
         assert stand.client.get("/api/seller", auth=AUTH).status_code == 200
         assert stand.client.post("/api/show", json={"action": "reset", "chat": chat}, auth=AUTH).status_code == 200
+
+
+def test_model_shop_ceiling_still_allows_plain_language_and_shows_shop_in_office():
+    with Stand(consultation=True) as stand:
+        calls = []
+
+        def recorded(request):
+            calls.append(request.url.path)
+            return reply(request, {"intent": "offer"})
+
+        model = stand.app.state.model
+        model.settings = replace(model.settings, base_url="https://model.example", model="fixture", api_key="fixture",
+                                 daily_shop_calls=1)
+        model.transport = httpx.MockTransport(recorded)
+        model.choose_step(stand.service.shops["quiet"], {}, "Когда оплатить?")
+        plan = stand.client.post("/api/chats", json={"shop": "quiet", "public_demo": True}).json()
+        path = f"/api/chats/{plan['id']}/messages"
+        response = stand.client.post(path, json={"text": "Дорого, я подумаю"})
+        assert response.status_code == 200
+        assert "Начать можно с 20 000 ₽" in response.json()["messages"][-1]["text"]
+        assert calls == ["/chat/completions"]
+        summary = stand.client.get("/api/seller", auth=AUTH)
+        assert summary.status_code == 200
+        assert summary.json()["model_daily_exhausted"] == ["quiet"]

@@ -53,6 +53,34 @@ class ModelTests(unittest.TestCase):
     def choose(self, model, shop="quiet"):
         return model.choose_step(self.shops[shop], {"stage": "first"}, "Сколько стоит?")
 
+    def test_shop_call_ceiling_counts_attempts_across_workers_until_moscow_midnight(self):
+        sent = Event()
+        complete = Event()
+
+        def inflight(request):
+            sent.set()
+            assert complete.wait(5)
+            return httpx.Response(503)
+
+        settings = {"daily_budget": Decimal("20"), "daily_shop_calls": 1}
+        first = self.model(inflight, **settings)
+        other = self.model(lambda request: reply(request, {"intent": "offer"}), **settings)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            running = pool.submit(self.choose, first)
+            try:
+                self.assertTrue(sent.wait(5))
+                with self.assertRaises(ModelLimit):
+                    self.choose(other, "quiet")
+                self.assertEqual(self.choose(other, "warm")["intent"], "offer")
+            finally:
+                complete.set()
+            with self.assertRaises(ValueError):
+                running.result(timeout=5)
+        with self.assertRaises(ModelLimit):
+            self.choose(other, "quiet")
+        self.now += 60
+        self.assertEqual(self.choose(other, "quiet")["intent"], "offer")
+
     def test_budget_is_atomic_persists_and_resets_at_moscow_midnight(self):
         sent = Event()
         complete = Event()
