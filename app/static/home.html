@@ -5,46 +5,71 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Помощник по оплате лечения в Telegram-боте клиники">
   <title>Первый шаг · Помощник по оплате лечения</title>
+  <link rel="stylesheet" href="/static/light.css">
   <link rel="stylesheet" href="/static/home.css">
   <script defer src="/static/qrcodegen.js"></script>
   <script defer src="/static/telegram-integration.js"></script>
   <script defer src="/static/home.js"></script>
 </head>
 <body>
-  <main>
-    <header>
-      <p class="brand">Первый шаг</p>
-      <h1>«Дорого, я подумаю» превращается в оплаченный план лечения</h1>
-      <p class="intro">Помощник в Telegram-боте клиники. После консультации врача сам возвращается к пациенту, берёт посильный первый платёж через ЮKassa и ведёт оплату по этапам до конца</p>
-      <div class="entry">
-        <a class="button primary" id="demo-bot" href="__TELEGRAM_URL__">Открыть бот клиники как пациент</a>
-        <figure id="qr" hidden>
-          <figcaption>Или наведите камеру телефона</figcaption>
-        </figure>
-        <a class="site-link" href="/?shop=quiet&amp;demo=1">Нет Telegram? Тот же путь на сайте</a>
+<header class="home-top">
+  <div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19h5v-5h5V9h6"/></svg></span>Первый шаг</div>
+</header>
+
+<main class="home">
+  <section class="hero">
+    <div>
+      <h1 class="h-xl">«Дорого, я подумаю»<br class="d"> превращается в оплаченный<br class="d"> план лечения</h1>
+      <p class="lead-l">Помощник в Telegram-боте клиники. После консультации врача сам возвращается к пациенту, берёт посильный первый платёж через ЮKassa и ведёт оплату по этапам до&nbsp;конца</p>
+      <div class="cta">
+        <a id="demo-bot" class="btn main" href="${telegram_url}">Открыть бот клиники как пациент</a>
+        <figure class="qr-mini" id="qr" hidden><span class="q"></span><figcaption class="cap">Или наведите камеру телефона</figcaption></figure>
       </div>
-    </header>
-    <section aria-labelledby="patient">
-      <h2 id="patient">Что вы увидите за две минуты</h2>
-      <ol>
-        <li>План лечения на 340 000 ₽ по шагам: 20 000 ₽ сейчас, остальное перед этапами</li>
-        <li>Ответьте своими словами: дорого, я подумаю</li>
-        <li>Внесите первый платёж тестовой картой, чек придёт в чат</li>
-        <li>Спросите «я платил, а мне опять пишут»: помощник сам проверит в ЮKassa</li>
-      </ol>
-    </section>
-    <section aria-labelledby="clinic">
-      <h2 id="clinic">Что видит клиника</h2>
-      <div class="clinic-links">
-        <a class="button" href="/seller?demo=1">Кабинет клиники</a>
-        <a class="button" href="/show?demo=1">Разговор и ЮKassa рядом</a>
+      <a class="site" href="/?shop=quiet&amp;demo=1">Нет Telegram? Тот же путь на сайте</a>
+    </div>
+
+    <aside class="chat" aria-label="Пример учебного плана">
+      <div class="chat-top"><span class="ava">${initial}</span><div><b>${clinic}</b><span>бот клиники</span></div></div>
+      <span class="chat-day">сегодня</span>
+      <div class="bubble">
+        <p>${patient}, здравствуйте. Доктор ${doctor} составил вам план лечения: ${treatment}, ${total}. Платить всё сразу не&nbsp;нужно</p>
+        <div class="pl">
+          <div><span>Первый платёж, сегодня</span><b class="money">${advance}</b></div>
+          ${stage_rows}
+        </div>
       </div>
-      <p>Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату</p>
-      <p>Подходит клиникам, где лечение идёт по плану: стоматология и ортодонтия, лазерная коррекция зрения, косметология, пластическая хирургия, ЭКО, реабилитация</p>
-    </section>
-    <footer>Учебный стенд хакатона ЮKassa, деньги не списываются <span aria-hidden="true">·</span>
-      <a href="https://github.com/gitPHhuber/first-step-yookassa">Код на GitHub</a>
-    </footer>
-  </main>
+      <div class="kb">
+        <span class="wide">Начать с ${advance}</span>
+        <span>Вопрос врачу</span>
+        <span>Оплатить всё сразу</span>
+      </div>
+    </aside>
+  </section>
+
+  <section class="sec">
+    <h2>Что вы увидите за две минуты</h2>
+    <ol class="box steps">
+      <li><span aria-hidden="true" class="no">1</span><span>План лечения на ${total} по шагам: ${advance} сейчас, остальное перед этапами</span></li>
+      <li><span aria-hidden="true" class="no">2</span><span>Ответьте своими словами: дорого, я подумаю</span></li>
+      <li><span aria-hidden="true" class="no">3</span><span>Внесите первый платёж тестовой картой, чек придёт в чат</span></li>
+      <li><span aria-hidden="true" class="no">4</span><span>Спросите «я платил, а мне опять пишут»: помощник сам проверит в ЮKassa</span></li>
+    </ol>
+  </section>
+
+  <section class="sec">
+    <h2>Что видит клиника</h2>
+    <div class="two">
+      <a class="btn" href="/seller?demo=1">Кабинет клиники</a>
+      <a class="btn" href="/show?demo=1">Разговор и ЮKassa рядом</a>
+    </div>
+  </section>
+
+  <div class="notes">
+    <p>Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату</p>
+    <p>Подходит клиникам, где лечение идёт по плану: стоматология и ортодонтия, лазерная коррекция зрения, косметология, пластическая хирургия, ЭКО, реабилитация</p>
+  </div>
+
+  <p class="fine">Учебный стенд хакатона ЮKassa, деньги не списываются · <a href="https://github.com/gitPHhuber/first-step-yookassa">Код на GitHub</a></p>
+</main>
 </body>
 </html>

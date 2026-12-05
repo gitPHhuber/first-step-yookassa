@@ -227,14 +227,17 @@ class Dialog:
         return (f"Здравствуйте! Это {shop.name}. Если врач уже составил вам план лечения, "
                 "откройте ссылку из сообщения клиники. Если ещё нет, запишу на консультацию.")
 
-    def public_demo_plan(self, shop_id, *, patient="Анна", telegram_chat=None):
-        if not self.service.public_demo_for(shop_id):
-            raise HTTPException(404, "Учебный план недоступен.")
+    def public_demo_draft(self, patient="Анна"):
         first = moscow_day(self.service.now()) + timedelta(days=14)
-        draft = PlanDraft(patient=patient, doctor="Смирнов", service="имплантация", total=340_000, advance=20_000,
+        return PlanDraft(patient=patient, doctor="Смирнов", service="имплантация", total=340_000, advance=20_000,
                           stages=[{"name": "Операция", "date": first, "amount": 100_000},
                                   {"name": "Коронки", "date": add_months(first, 3), "amount": 220_000}],
                           email=DEMO_EMAIL, source="Учебный план")
+
+    def public_demo_plan(self, shop_id, *, patient="Анна", telegram_chat=None):
+        if not self.service.public_demo_for(shop_id):
+            raise HTTPException(404, "Учебный план недоступен.")
+        draft = self.public_demo_draft(patient)
         return issue_plan(self.service, shop_id, draft, telegram_chat=telegram_chat, demo=True)
 
     def open_plan(self, shop_id, code, chat_id=None, *, telegram_chat=None):

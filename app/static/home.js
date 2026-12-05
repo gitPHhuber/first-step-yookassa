@@ -2,5 +2,5 @@
 
 const telegram = document.getElementById("demo-bot");
 const qr = document.getElementById("qr");
-qr.prepend(shareQr(telegram.href, "QR-код учебного плана в Telegram"));
+qr.querySelector(".q").append(shareQr(telegram.href, "QR-код учебного плана в Telegram"));
 qr.hidden = false;

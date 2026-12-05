@@ -3,7 +3,9 @@ import logging
 import os
 import re
 from contextlib import asynccontextmanager, suppress
+from html import escape
 from pathlib import Path
+from string import Template
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
@@ -16,7 +18,7 @@ from config import env_dict
 from connect import connect_router
 from demo import Demo, router
 from demo_admin import demo_admin_router
-from dialog import Dialog, chat_router
+from dialog import Dialog, chat_router, date_label
 from http_policy import DEMO_READ_ONLY, demo_view, public_origin, validate_origin
 from model import Model
 from order_dialog import OrderDialog
@@ -24,7 +26,7 @@ from recovery import RecoveryWorker
 from refunds import Refunds
 from seller import Scope, seller_router, seller_view
 from seller_assistant import SellerAssistant
-from service import HERE, Service, Store
+from service import HERE, Service, Store, rub
 from showroom import Showroom, show_router
 from telegram_buyer import TelegramBuyer
 from telegram_seller import TelegramError, TelegramSeller, TelegramTransport, seller_destinations
@@ -301,8 +303,21 @@ def app_factory(*, interval: float = 4) -> FastAPI:
     def buyer_page(request: Request):
         if request.url.path == "/" and not ({"shop", "start", "chat", "presentation"} & request.query_params.keys()):
             username = service.buyer_username("quiet") or "stom_clinic_demo_bot"
-            page = (HERE / "static" / "home.html").read_text(encoding="utf-8")
-            return HTMLResponse(page.replace("__TELEGRAM_URL__", f"https://t.me/{username}?start=demo", 1))
+            draft = app.state.dialog.public_demo_draft()
+            shop = service.shops.get("quiet")
+            clinic = shop.name if shop else "Учебная клиника"
+            rows = "".join(
+                f'<div><span>{escape(stage.name)}, {date_label(stage.date)}</span>'
+                f'<b class="money">{rub(stage.amount)}</b></div>'
+                for stage in draft.stages
+            )
+            page = Template((HERE / "static" / "home.html").read_text(encoding="utf-8"))
+            return HTMLResponse(page.substitute(
+                telegram_url=f"https://t.me/{escape(username)}?start=demo",
+                clinic=escape(clinic), initial=escape(clinic[:1]), patient=escape(draft.patient),
+                doctor=escape(draft.doctor), treatment=escape(draft.service),
+                total=rub(draft.total), advance=rub(draft.advance), stage_rows=rows,
+            ))
         if request.url.path == "/" and (username := buyer_username(request.query_params.get("shop", "quiet"))):
             page = (HERE / "static" / "index.html").read_text(encoding="utf-8")
             link = f'<a class="link small" href="https://t.me/{username}">Открыть в Telegram</a>'
