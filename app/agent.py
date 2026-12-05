@@ -9,7 +9,7 @@ from threading import Lock
 from uuid import uuid4
 
 from model import CARD_NUMBER, STEP_PROMPT, Step, function, json_text, recent_messages
-from patient_copy import MODEL_OPENERS, NO_PAYMENT, model_opener
+from patient_copy import MODEL_OPENERS, NO_PAYMENT, model_opener, stage_words
 from payments import BANK_REASONS, LIVE_NAMES, MCP_DEADLINE, TOOLS, MCPError, Operation, Receipt
 from sales import TOOL_INFO, date_label
 from service import iso, moscow_day, quote, rub
@@ -768,13 +768,16 @@ class BuyerTools:
                 if not offer.get("treatment"):
                     label = "услугу" if len(stages) == 1 else "услуги"
                     return f"Назначение: {kind} за {label} {names}."
-                label = "этап" if len(stages) == 1 else "этапы"
-                return f"Назначение: {kind}{plan or ' по плану лечения'}, {label} {names}."
+                visits = " и ".join(stage_words(stage)[0] for stage in stages)
+                return f"Назначение: {kind} за {visits}{plan or ' по плану лечения'}."
             if plan:
                 return f"Назначение: {kind}{plan}."
             return f"Назначение: {kind} по заказу. Услугу нужно уточнить в клинике."
         elif name:
-            return f"Назначение: {name}{plan}."
+            for part in json.loads(self.root["offer"]).get("parts", []):
+                if part.get("name") and name == f"Остаток за этап «{part['name']}»":
+                    return f"Назначение: оставшаяся оплата за {stage_words(part['name'])[0]}{plan}."
+            return f"Назначение: оплата за {stage_words(name)[0]}{plan}."
         return f"Оплата{plan}. Этап нужно уточнить в клинике." if plan else "Назначение нужно уточнить в клинике."
 
     def payment_confirmation(self, item):
@@ -788,7 +791,7 @@ class BuyerTools:
         if requested is not None:
             paid = [order for order in paid if order["amount"] == requested]
         if not paid:
-            return "Сохранённого подтверждения этой оплаты нет. Нужна сверка с ЮKassa; обратитесь в клинику."
+            return "Сохранённого подтверждения этой оплаты нет. Нужна сверка с ЮKassa. Обратитесь в клинику."
         lines = ["По сохранённой проверке в кабинете:"]
         with self.service.store.db() as db:
             for order in paid:

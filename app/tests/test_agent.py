@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from agent import MAX_STEPS, convert_schema
 from dialog import Turn
+from patient_copy import FORBIDDEN
 from payments import MCPError, Page
 from tests.stand import AUTH, Stand, payment_args
 from tests.test_treatment import DRAFT
@@ -322,9 +323,10 @@ class AgentTests(unittest.TestCase):
                                     ("finish", {"intent": "paid_dispute", "topic": "payment"}))
             self.assertIn("20 000 ₽", reply)
             self.assertIn("аванс", reply.lower())
+            self.assertIsNone(FORBIDDEN.search(reply))
             self.assertIn("имплантация", reply)
-            self.assertIn("Операция", reply)
-            self.assertNotIn("Коронки", reply)
+            self.assertIn("операцию", reply)
+            self.assertNotIn("корон", reply.lower())
             self.assertNotIn("вчера", reply.lower())
             self.assertIsNone(view["offer_id"])
         self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
@@ -338,11 +340,12 @@ class AgentTests(unittest.TestCase):
                              ("get_payment", {"id": part["payment_id"]}),
                              ("finish", {"intent": "check", "topic": "payment"}))
         self.assertIn("100 000 ₽", reply)
-        self.assertIn("Операция", reply)
+        self.assertIn("операцию", reply)
         self.assertIn("имплантация", reply)
         self.assertNotIn("аванс", reply.lower())
-        self.assertNotIn("Коронки", reply)
+        self.assertNotIn("корон", reply.lower())
         self.assertNotIn("20 000 ₽", reply)
+        self.assertIsNone(FORBIDDEN.search(reply))
 
     def test_several_paid_stages_are_not_misattributed_to_yesterdays_charge(self):
         self.pay_next_part(self.pay())
@@ -350,7 +353,7 @@ class AgentTests(unittest.TestCase):
                              ("finish", {"intent": "paid_dispute", "topic": "payment"}))
         self.assertIn("несколько", reply.lower())
         self.assertRegex(reply, r"20 000 ₽[^\n]*[Аа]ванс[^\n]*имплантация")
-        self.assertRegex(reply, r"100 000 ₽[^\n]*Операция[^\n]*имплантация")
+        self.assertRegex(reply, r"100 000 ₽[^\n]*операцию[^\n]*имплантация")
         self.assertIn("Уточните", reply)
         self.assertNotIn("вчера", reply.lower())
         self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 2)
@@ -361,7 +364,7 @@ class AgentTests(unittest.TestCase):
             with self.subTest(text=text):
                 reply, _ = self.read(text, ("finish", {"intent": "paid_dispute"}))
                 self.assertIn("100 000 ₽", reply)
-                self.assertIn("Операция", reply)
+                self.assertIn("операцию", reply)
                 self.assertIn("имплантация", reply)
                 self.assertNotIn("20 000 ₽", reply)
                 self.assertNotIn("Уточните", reply)
@@ -377,7 +380,7 @@ class AgentTests(unittest.TestCase):
         reply, _ = self.read("За что списали 20 тысяч?", ("finish", {"intent": "paid_dispute"}))
         self.assertIn("Уточните", reply)
         self.assertIn("аванс", reply)
-        self.assertIn("Операция", reply)
+        self.assertIn("операцию", reply)
         self.assertEqual(reply.count("20 000 ₽"), 2)
         with patch.object(self.model, "configured", False), patch.object(
             self.service, "gateway", side_effect=AssertionError("Offline reply must not call MCP"),
@@ -385,7 +388,7 @@ class AgentTests(unittest.TestCase):
             reply, _ = self.read("За что списали 20 тысяч?")
         self.assertIn("Уточните дату", reply)
         self.assertIn("аванс", reply)
-        self.assertIn("Операция", reply)
+        self.assertIn("операцию", reply)
         self.assertEqual(reply.count("20 000 ₽"), 2)
 
     def test_payment_amount_must_be_unambiguous_and_confirmed(self):
@@ -420,10 +423,11 @@ class AgentTests(unittest.TestCase):
         self.assertIn("20 000 ₽", reply)
         self.assertIn("аванс", reply)
         self.assertIn("имплантация", reply)
-        self.assertIn("Операция", reply)
-        self.assertNotIn("Коронки", reply)
+        self.assertIn("операцию", reply)
+        self.assertNotIn("корон", reply.lower())
         self.assertIn("Чек", reply)
         self.assertIn("Текущий статус в ЮKassa требует отдельной сверки", reply)
+        self.assertIsNone(FORBIDDEN.search(reply))
 
     def test_offline_payment_purpose_selects_a_unique_amount_without_mcp(self):
         self.pay_next_part(self.pay())
@@ -434,7 +438,7 @@ class AgentTests(unittest.TestCase):
                 with self.subTest(text=text):
                     reply, _ = self.read(text)
                     self.assertIn("100 000 ₽", reply)
-                    self.assertIn("Операция", reply)
+                    self.assertIn("операцию", reply)
                     self.assertIn("имплантация", reply)
                     if "100" in text:
                         self.assertNotIn("20 000 ₽", reply)
@@ -452,6 +456,7 @@ class AgentTests(unittest.TestCase):
             reply, _ = self.read("За что списали деньги?")
         self.assertIn("Нужна сверка", reply)
         self.assertNotIn("подтверждена", reply)
+        self.assertIsNone(FORBIDDEN.search(reply))
         self.assertIsNone(self.sales.root(self.chat)["verified_at"])
 
     def test_one_off_consultation_is_not_called_a_treatment_plan(self):
@@ -482,8 +487,9 @@ class AgentTests(unittest.TestCase):
         self.assertIn("340 000 ₽", reply)
         self.assertIn("полная оплата", reply.lower())
         self.assertIn("имплантация", reply)
-        self.assertIn("Операция", reply)
-        self.assertIn("Коронки", reply)
+        self.assertIn("операцию", reply)
+        self.assertIn("установку коронок", reply)
+        self.assertIsNone(FORBIDDEN.search(reply))
         self.assertNotIn("аванс", reply.lower())
 
     def test_legacy_payment_without_an_issued_plan_keeps_its_saved_stage_name(self):
@@ -505,8 +511,9 @@ class AgentTests(unittest.TestCase):
                              ("finish", {"intent": "paid_dispute", "topic": "payment"}))
         self.assertIn("340 000 ₽", reply)
         self.assertIn("полная оплата", reply)
-        self.assertIn("Операция", reply)
-        self.assertIn("Коронки", reply)
+        self.assertIn("операцию", reply)
+        self.assertIn("установку коронок", reply)
+        self.assertIsNone(FORBIDDEN.search(reply))
         self.assertNotIn("аванс", reply.lower())
         self.assertNotIn("имплантация", reply)
 
