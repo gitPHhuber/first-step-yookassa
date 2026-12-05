@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from config import env_dict
 from connect import connect_router
 from demo import Demo, router
 from demo_admin import demo_admin_router
@@ -19,9 +20,10 @@ from model import Model
 from order_dialog import OrderDialog
 from recovery import RecoveryWorker
 from refunds import Refunds
-from seller import seller_router
+from seller import Scope, seller_router, seller_view
 from service import HERE, Service, Store
 from showroom import Showroom, show_router
+from telegram_seller import TelegramSeller, TelegramTransport, seller_destinations
 
 
 async def run_worker(worker, stop, interval):
@@ -50,6 +52,9 @@ def app_factory(*, interval: float = 5) -> FastAPI:
     origin = validate_origin(os.getenv("PUBLIC_BASE_URL", ""))
     service = Service(store, os.getenv("YOOKASSA_DEMO") == "1", os.getenv("DEMO_START_DATE", ""))
 
+    tg_token = os.getenv("SELLER_TG_BOT_TOKEN", "").strip()
+    tg_ids = env_dict("SELLER_TG_CHAT_IDS", value_type=int)
+
     worker = RecoveryWorker(service)
     service.refunds = Refunds(service, worker)
 
@@ -75,12 +80,26 @@ def app_factory(*, interval: float = 5) -> FastAPI:
             service.initialize()
             showroom.initialize()
             worker.restore_declines()
+            telegram_task = None
+            if tg_token:
+                telegram = TelegramSeller(
+                    store, lambda: seller_destinations(service.shops, tg_ids),
+                    lambda shop: seller_view(service, worker, service.model, Scope(shop=shop))["notifications"],
+                    lambda shop, id_, cents: service.refunds.approve(id_, cents, shop=shop),
+                    TelegramTransport(tg_token), service.now,
+                )
+                telegram.initialize()
+                telegram_task = asyncio.create_task(telegram.run())
             stop = asyncio.Event()
             task = asyncio.create_task(run_worker(worker, stop, interval)) if interval > 0 else None
             try:
                 yield
             finally:
                 stop.set()
+                if telegram_task:
+                    telegram_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await telegram_task
                 if task:
                     await task
 

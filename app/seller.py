@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from http_policy import public_origin, require_admin
 from sales import REASONS, REVIEWABLE, TOOL_INFO
+from telegram_seller import seller_notifications
 
 COOKIE = "first_step_seller"
 SHOW = "show-room"
@@ -242,7 +243,9 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
                       "paid_plans": len(paid_plans), "received": sum(row["amount"] for row in recent)},
         "usage": usage, "orders": orders, "plans": plans, "bookings": bookings,
         "installments": installments, "approvals": queue, "fulfillable": fulfillable, "refunds": refunds,
-        "summary": None, "notifications": [], "handoffs": handoffs, "mcp_log": logs,
+        **seller_notifications(service.store, now, scope.shop, refunds=refunds, approvals=queue,
+                               reason_text=lambda reason: REASONS.get(reason, "Нужна проверка сотрудника")),
+        "handoffs": handoffs, "mcp_log": logs,
         "objections": objections, "shops": shops,
     }
 
