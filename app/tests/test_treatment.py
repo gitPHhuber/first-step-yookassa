@@ -158,7 +158,8 @@ class TreatmentTests(unittest.TestCase):
                 dialog.followup()
                 self.assertEqual(len(dialog.get(chat)["messages"]), 2)
                 self.assertIn("Как прошла консультация", dialog.get(chat)["messages"][-1]["text"])
-                dialog.turn(chat, Turn(text="Пока не готова"))
+                declined = dialog.turn(chat, Turn(op="action", text="Пока думаю"))
+                self.assertEqual(declined["messages"][-1]["text"], "Понимаю. Что повлияло на решение?")
                 dialog.turn(chat, Turn(text="Дорого для моего бюджета"))
                 with stand.store.db() as db:
                     next_offer = db.execute("SELECT offer_at FROM treatment_plans WHERE chat_id=?", (chat,)).fetchone()[0]

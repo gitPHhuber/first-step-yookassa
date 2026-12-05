@@ -826,7 +826,9 @@ class Dialog:
                 now <= issued["offer_until"]
             ) else actions(DOCTOR)
             return "Размер скидки задаёт клиника. Увеличить её в чате нельзя."
-        if local == "decline" or re.search(r"пока не готов|пока не буду|не буду лечиться|отказываюсь|^не сейчас\b", text):
+        if local == "decline" or text == folded(LATER) or re.search(
+            r"пока не готов|пока не буду|не буду лечиться|отказываюсь|^не сейчас\b", text
+        ):
             state.pop("draft", None)
             state["treatment_actions"] = []
             state["treatment_reason"] = True
@@ -849,7 +851,7 @@ class Dialog:
             self.objection(chat_id, "budget")
             return f"По плану можно начать с {rub(plan['now'])}. К оплате можно вернуться позже."
         state.update(plan=plan, stage=plan["stage"], slot=info["stages"][0]["date"])
-        if local in {"wait", "dates", "cancel"} or text == folded(LATER) or ("?" in turn.text and "когда" in text):
+        if local in {"wait", "dates", "cancel"} or ("?" in turn.text and "когда" in text):
             state.pop("draft", None)
             state["treatment_actions"] = []
             self.objection(chat_id, local, text)
