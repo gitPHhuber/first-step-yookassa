@@ -72,8 +72,8 @@ def amount_from(text):
     )
     if match:
         before, after = text[:match.start()], text[match.end():]
-        is_price = re.match(r"[ ,\-–—]*(?:\?|дорог|много|не потян)", after) or re.search(
-            r"(?:цена|стоит)\s*[:\-–—]?\s*$", before,
+        is_price = re.match(r"[ ,\-–\u2014]*(?:\?|дорог|много|не потян)", after) or re.search(
+            r"(?:цена|стоит)\s*[:\-–\u2014]?\s*$", before,
         )
         whole = int(re.sub(r"\s", "", match[1]))
         fraction = match[2] or ""

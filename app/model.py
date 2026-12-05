@@ -208,11 +208,15 @@ class Model:
     def configured(self) -> bool:
         return bool(self.settings.base_url and self.settings.model and self.settings.api_key)
 
-    def _reserve(self, shop: str, body: bytes, max_tokens: int) -> int:
+    def reservation(self, body: bytes, max_tokens: int) -> int:
         rates = self.settings
         input_rate = max(rates.input_rate, rates.cache_price)
         estimate = ((len(body) + 1024) * input_rate + max_tokens * rates.output_rate) * rates.usd_rub
-        reserve = int(estimate.to_integral_value(rounding=ROUND_CEILING))
+        return int(estimate.to_integral_value(rounding=ROUND_CEILING))
+
+    def _reserve(self, shop: str, body: bytes, max_tokens: int) -> int:
+        rates = self.settings
+        reserve = self.reservation(body, max_tokens)
         limit = int((rates.daily_budget * MILLION).to_integral_value(rounding=ROUND_FLOOR))
         with self._counter_lock:
             if not limit or (rates.max_calls and self._calls >= rates.max_calls):
@@ -359,7 +363,7 @@ class Model:
             if isinstance(question, str):
                 question = question.strip()
                 if 5 <= len(question) <= 280 and not CARD_NUMBER.search(question):
-                    return {"question": re.sub(r"\s*—\s*", ": ", question)}
+                    return {"question": re.sub(r"\s*\u2014\s*", ": ", question)}
             return {"question": QUESTION_FALLBACK}
         return dict(rules, **fields, demo_minutes=False)
 
