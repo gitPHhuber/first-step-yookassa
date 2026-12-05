@@ -3,6 +3,7 @@ import re
 from dataclasses import replace
 from datetime import date, datetime
 
+from patient_copy import stage_words
 from payments import money
 from sales import PaymentMismatch, date_label, receipt
 from service import CARD_DAY, CARD_MONTH, MOSCOW, iso, moscow_day, rub
@@ -169,6 +170,12 @@ class AutoWorker(Worker):
                                    (now, document(m, shop), m["id"]))
                     else:
                         db.execute("UPDATE mandates SET reconfirmed=? WHERE id=?", (now, m["id"]))
+            if json.loads(root["offer"]).get("treatment"):
+                self.decision(chat_id, "Получил согласие покупателя", "Покупатель подтвердил условия с номером",
+                              "Сумма, дата, услуга и карта из полномочия", root["id"])
+                if targets[0]["status"] == "active":
+                    return "Хорошо, спишу в согласованную дату."
+                return "Хорошо, спишу по плану. За день предупрежу. Отменить можно словом «стоп»."
             agreements = ", ".join(map(summary, targets))
             self.decision(chat_id, "Получил согласие пациента", "Пациент подтвердил условия с номером",
                           "Сумма, дата, услуга и карта из полномочия", root["id"])
@@ -343,6 +350,24 @@ class AutoWorker(Worker):
         when = "Через минуту" if shop.demo_minutes else (
             "Завтра" if moscow_day(now) < moscow_day(part["due"]) else "Сегодня"
         )
+        with self.store.db() as db:
+            root = db.execute("SELECT offer FROM orders WHERE id=?", (plan["id"],)).fetchone()
+        if json.loads(root["offer"]).get("treatment"):
+            due = date_label(moscow_day(part["due"]))
+            before = stage_words(service_name(part["name"]))[1]
+            card = card_reference(mandate["card_last4"], "•")
+            when = f"{when}, {due}," if not shop.demo_minutes else when
+            if part["stage_confirmed"]:
+                action = "подтвердите оплату кнопкой «Хорошо»" if order["amount"] >= shop.large_payment_rub else None
+                verb = "могу списать" if action else "спишу"
+                text = f"{when} {verb} {rub(order['amount'])} {card} {before} {date_label(part['service_day'])}."
+            else:
+                action = None
+                text = (f"{when} по плану {rub(order['amount'])} {before}.\n"
+                        "Клиника ещё проверяет дату. Пока платить не нужно.")
+            if action:
+                text += f"\nЕсли всё в силе, {action}."
+            return text + "\nЧтобы отменить списание, ответьте «стоп»."
         if part["stage_confirmed"]:
             text = f"{when} должно пройти списание на {rub(order['amount'])}."
         else:

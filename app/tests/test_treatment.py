@@ -108,7 +108,7 @@ class TreatmentTests(unittest.TestCase):
             issued = self.issue(stand)
             a = dialog.open_plan("quiet", issued["code"], telegram_chat=711)
             self.assertEqual(a["id"], dialog.open_plan("quiet", issued["code"], telegram_chat=711)["id"])
-            self.assertIn("доктор Смирнов", a["messages"][0]["text"])
+            self.assertIn("Доктор Смирнов", a["messages"][0]["text"])
             self.assertEqual([x["amount"] for x in a["issued_plan"]["stages"]], [100000, 220000])
             for shop, chat in (("quiet", 712), ("warm", 711)):
                 with self.assertRaisesRegex(Exception, "Ссылка на план"):
@@ -171,13 +171,12 @@ class TreatmentTests(unittest.TestCase):
                 dialog.followup()
                 self.assertEqual(len(dialog.get(chat)["messages"]), 2)
                 self.assertIn("Как прошла консультация", dialog.get(chat)["messages"][-1]["text"])
-                declined = dialog.turn(chat, Turn(op="action", text="Пока думаю"))
-                self.assertEqual(declined["messages"][-1]["text"], "Понимаю. Что повлияло на решение?")
-                dialog.turn(chat, Turn(text="Дорого для моего бюджета"))
+                declined = dialog.turn(chat, Turn(text="Не буду платить"))
+                self.assertIn("оставлю план в чате", declined["messages"][-1]["text"])
                 with stand.store.db() as db:
                     next_offer = db.execute("SELECT offer_at FROM treatment_plans WHERE chat_id=?", (chat,)).fetchone()[0]
                     self.assertIsNotNone(db.execute(
-                        "SELECT 1 FROM objections WHERE chat_id=? AND reason=?", (chat, "Дорого для моего бюджета"),
+                        "SELECT 1 FROM objections WHERE chat_id=? AND reason='Отказ'", (chat,),
                     ).fetchone())
             with patch.object(stand.service, "now", return_value=next_offer):
                 dialog.followup()
@@ -186,7 +185,7 @@ class TreatmentTests(unittest.TestCase):
                                  ["treatment", "treatment"])
                 self.assertEqual(list_plans(stand.service, "quiet")[0]["offer_status"], "made")
                 changed = dialog.turn(chat, Turn(text="Сделайте скидку 30 %"))
-                self.assertIn("Увеличить её", changed["messages"][-1]["text"])
+                self.assertIn("Сумму и получателя меняет только клиника", changed["messages"][-1]["text"])
                 self.assertEqual(changed["issued_plan"]["total"], 340000)
                 dialog.turn(chat, Turn(text="Принять предложение"))
                 self.assertEqual(list_plans(stand.service, "quiet")[0]["offer_status"], "accepted")
@@ -212,7 +211,7 @@ class TreatmentTests(unittest.TestCase):
             dialog.followup(chat, force=True)
             view = dialog.get(chat)
             self.assertEqual(len(view["messages"]), 3)
-            self.assertEqual(view["actions"], [{"text": "Принять предложение", "value": "Принять предложение"}])
+            self.assertEqual([action["text"] for action in view["actions"]], ["Начать с 20 000 ₽", "Не сейчас"])
 
     def test_stop_cancels_both_scheduled_messages(self):
         with Stand(consultation=True) as stand:

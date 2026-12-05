@@ -9,6 +9,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from config import Shop
+from patient_copy import payment_received
 from payments import MCPError, Operation, Page, money
 from service import iso, moscow_day, quote, rub, schedule
 from treatment import treatment_quote
@@ -169,10 +170,10 @@ class Sales:
         return bool(cursor.rowcount)
 
     @staticmethod
-    def _message(db, chat_id: str, text: str):
+    def _message(db, chat_id: str, text: str, **fields):
         row = db.execute("SELECT state FROM chats WHERE id=?", (chat_id,)).fetchone()
         state = json.loads(row["state"])
-        state.setdefault("history", []).append({"role": "assistant", "text": text})
+        state.setdefault("history", []).append({"role": "assistant", "text": text, **fields})
         db.execute("UPDATE chats SET state=? WHERE id=?", (dump(state), chat_id))
 
     def message(self, chat_id, text):
@@ -633,6 +634,7 @@ class Sales:
                     return
                 db.execute("UPDATE orders SET status='succeeded',payment_id=?,verified_at=? WHERE id=?",
                            (operation.id, now, order_id))
+                paid_notice = None
                 if not allowed:
                     self._handoff(db, chat_id, order_id, "terms_changed", now)
                     message = f"Оплата {rub(order['amount'])} подтверждена. Условия изменились, оплату проверит клиника."
@@ -658,12 +660,20 @@ class Sales:
                     root = db.execute("SELECT * FROM orders WHERE id=?", (plan["id"],)).fetchone()
                     group = self._stages(db, plan, root)
                     index = self._stage_index(plan, root, part)
-                    if index in group and group[index]["paid"]:
+                    confirmed = index in group and group[index]["paid"]
+                    if confirmed:
                         message += f"\nЭтап «{group[index]['name']}» подтверждён."
+                    treatment = json.loads(root["offer"]).get("treatment")
+                    if treatment and index in group:
+                        name = group[index]["name"] if confirmed or not part else None
+                        paid_notice = {"amount": order["amount"], "slot": order["slot"],
+                                       "name": name, "confirmed": confirmed}
+                        message = payment_received(**paid_notice)
                     suffix = self._after_succeeded(db, order, plan, part, attempt, operation, now)
-                    if suffix:
+                    if suffix and (not paid_notice or suffix == "Следующие части можно оплатить по ссылкам."):
                         message += f"\n{suffix}"
-                self._message(db, chat_id, message)
+                fields = {"payment_order": order_id, "payment_notice": paid_notice} if paid_notice else {}
+                self._message(db, chat_id, message, **fields)
         except sqlite3.IntegrityError:
             raise PaymentMismatch from None
 

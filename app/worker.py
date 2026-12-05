@@ -1,3 +1,4 @@
+import json
 import time
 from datetime import date
 
@@ -23,12 +24,18 @@ class Worker(Sales):
                         self._tick_plan(root)
 
     def _tick_plan(self, root):
+        stopped = False
+        if json.loads(root["offer"]).get("treatment"):
+            with self.store.db() as db:
+                stopped = db.execute(
+                    "SELECT json_extract(state,'$.contact_opt_out') FROM chats WHERE id=?", (root["chat_id"],),
+                ).fetchone()[0]
         plan = self._plan(root["id"])
         shop = self.service.shops[root["shop"]]
         now = self.service.now()
         if plan["status"] == "active" and not self.terms_match(plan, shop):
             self._terms_changed(root, plan, now)
-        if root["status"] == "new" and plan["status"] == "active" and self.attempt(root["id"]) is None:
+        if not stopped and root["status"] == "new" and plan["status"] == "active" and self.attempt(root["id"]) is None:
             self.request_payment(root["id"])
             root = self.order(root["id"])
         else:
@@ -42,7 +49,7 @@ class Worker(Sales):
         for part in self.parts(root["id"]):
             self._poll(self.order(part["id"]), now)
         plan = self._plan(root["id"])
-        if plan["status"] != "active" or not self._booked(root["id"]) or self._blocked(root["chat_id"]):
+        if stopped or plan["status"] != "active" or not self._booked(root["id"]) or self._blocked(root["chat_id"]):
             return
         earliest = next((part for part in self.parts(root["id"]) if part["verified_at"] is None), None)
         if earliest is not None:
@@ -97,8 +104,8 @@ class Worker(Sales):
             db.execute("UPDATE mandates SET status='revoked' WHERE status IN ('pending','active') AND part_id IN "
                        "(SELECT id FROM installments WHERE plan_id=?)", (plan["id"],))
             if self._handoff(db, order["chat_id"], order["id"], "pending_expired", now):
-                text = "Срок ссылки на доплату истёк. Бронь снята, возможную позднюю оплату проверим." if still_open else (
-                    "Срок ссылки на доплату истёк. Бронь снята."
+                text = "Срок ссылки на оплату истёк. Время снова свободно. Если деньги списались, мы проверим оплату." if still_open else (
+                    "Срок ссылки на оплату истёк. Время снова свободно."
                 )
                 self._message(db, order["chat_id"], text)
 
@@ -108,7 +115,7 @@ class Worker(Sales):
         )
         amount = rub(order["amount"])
         if not part["stage_confirmed"]:
-            return f"{when} по плану оплата {amount}.\nЖду подтверждения этапа от клиники."
+            return f"{when} по плану оплата {amount}.\nКлиника ещё проверяет дату визита."
         return f"{when} пришлю ссылку для оплаты {amount}."
 
     def _process_part(self, order, plan, part, shop, now):
@@ -123,7 +130,7 @@ class Worker(Sales):
             with self.store.db(write=True) as db:
                 first = self._handoff(db, order["chat_id"], order["id"], "stage_unconfirmed", now)
                 if first:
-                    self._message(db, order["chat_id"], "Клиника ещё проверяет этап. Оплата пока не началась.")
+                    self._message(db, order["chat_id"], "Клиника ещё проверяет дату визита. Пока платить не нужно.")
             if first:
                 self.decision(order["chat_id"], "Жду подтверждения этапа",
                               "Срок оплаты наступил, а этап ещё не подтверждён", "Этап подтверждает клиника", order["id"])
@@ -135,7 +142,7 @@ class Worker(Sales):
             return
         self.request_payment(order["id"], "link")
         if self.payment_url(order["id"]):
-            self.message(order["chat_id"], f"Готова ссылка на {rub(order['amount'])} за «{part['name']}».")
+            self.message(order["chat_id"], f"Готова ссылка. Оплатите {rub(order['amount'])}.")
 
     def _remind(self, order, plan, part, shop, now):
         text = self._reminder_text(order, plan, part, shop, now)

@@ -82,9 +82,9 @@ class AgentTests(unittest.TestCase):
                                  ("get_payments_list", {}), ("finish", {"intent": "check", "topic": "payment"}))
             lines = reply.splitlines()
             self.assertEqual(len(lines), 3)
-            self.assertRegex(lines[0], r"ЮKassa.*20 000 ₽.*1 марта.*Чек №")
-            self.assertIn("напоминания", lines[1])
-            self.assertRegex(lines[2], r"Следующий платёж.*100 000 ₽")
+            self.assertRegex(lines[0], r"ЮKassa.*20 000 ₽.*1 марта.*чек №")
+            self.assertIn("100 000 ₽ до 7 марта", lines[1])
+            self.assertEqual(lines[2], "Сегодня платить ничего не нужно.")
             tool_result = self.model.requests[-1][1][-1]["content"]
             self.assertIn(op.id, tool_result)
             self.assertNotIn("foreign-payment", tool_result)
@@ -135,7 +135,7 @@ class AgentTests(unittest.TestCase):
         reply, view = self.read("Сколько осталось по моему плану?",
                                 ("get_plan", {}), ("ask_human", {"question": "Какова сумма остатка?"}),
                                 ("finish", {"intent": "human"}))
-        self.assertIn("Остаток 320 000 ₽", reply)
+        self.assertIn("Потом останется 320 000 ₽", reply)
         self.assertIsNone(view["offer_id"])
         self.assertFalse(view["handoffs"])
         self.assertIn('"rule_hint":', self.model.requests[0][1][0]["content"])

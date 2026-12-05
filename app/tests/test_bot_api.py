@@ -112,7 +112,8 @@ class BotTests(unittest.TestCase):
             response = self.turn(stand, key, phone=phone)
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.json()["messages"][0]["remove_keyboard"])
-            self.assertEqual(response.json()["messages"][-1]["buttons"][0][0]["text"], "Оплатить 20 000 ₽")
+            self.assertTrue(response.json()["messages"][-1]["text"].endswith("Оплатить 20 000 ₽"))
+            self.assertEqual(response.json()["messages"][-1]["entities"][0]["type"], "text_link")
             self.assertEqual(self.turn(stand, key, phone=phone).status_code, 409)
 
             email_plan = issue_plan(stand.service, "quiet", PlanDraft(
@@ -122,11 +123,15 @@ class BotTests(unittest.TestCase):
             opening = self.turn(stand, key, start=email_plan["code"]).json()["messages"][0]
             full = opening["buttons"][1][1]
             self.assertEqual(full["text"], "Оплатить всё сразу")
-            self.assertEqual(self.turn(stand, key, callback=full["callback"]).status_code, 200)
+            full_quote = self.turn(stand, key, callback=full["callback"])
+            self.assertEqual(full_quote.status_code, 200)
+            pay = full_quote.json()["messages"][0]["buttons"][0][0]
+            self.assertEqual(self.turn(stand, key, callback=pay["callback"]).status_code, 200)
             response = self.turn(stand, key, text="test@example.com")
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.json()["messages"][0]["remove_keyboard"])
-            self.assertEqual(response.json()["messages"][-1]["buttons"][0][0]["text"], "Оплатить 340 000 ₽")
+            self.assertTrue(response.json()["messages"][-1]["text"].endswith("Оплатить 340 000 ₽"))
+            self.assertEqual(response.json()["messages"][-1]["entities"][0]["type"], "text_link")
             self.assertNotIn("test@example.com", response.text)
 
     def test_signed_mini_app_is_bound_to_shop_and_telegram_user(self):

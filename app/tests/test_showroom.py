@@ -109,7 +109,7 @@ class ShowroomTests(unittest.TestCase):
             accepted = self.turn(
                 stand, chat, op="reconfirm", mandate_ids=[mandate["id"]], text=mandate["reconfirm_text"]
             )
-            self.assertIn("Согласовано", accepted["messages"][-1]["text"])
+            self.assertIn("спишу в согласованную дату", accepted["messages"][-1]["text"])
             advanced = self.action(stand, "due", chat)
             self.assertEqual([row["mode"] for row in advanced["payments"]], ["first_save"])
             stand.app.state.showroom.worker.tick(chat)

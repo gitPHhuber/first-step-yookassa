@@ -9,6 +9,7 @@ from threading import Lock
 from uuid import uuid4
 
 from model import CARD_NUMBER, STEP_PROMPT, Step, function, json_text, recent_messages
+from patient_copy import MODEL_OPENERS, NO_PAYMENT, model_opener
 from payments import BANK_REASONS, LIVE_NAMES, MCP_DEADLINE, TOOLS, MCPError, Operation, Receipt
 from sales import TOOL_INFO, date_label
 from service import iso, moscow_day, quote, rub
@@ -24,6 +25,7 @@ FINISH = function("finish", "Завершить ход выбранным шаг
     "intent": Step.model_json_schema()["properties"]["intent"],
     "stage": {"type": "string", "description": "ID этапа из правил продавца"},
     "topic": {"type": "string", "enum": TOPICS},
+    "opener": {"type": "string", "enum": list(MODEL_OPENERS)},
 })
 LOCAL_TOOLS = [
     function("get_plan", "Даты, этапы, суммы и согласие на списания по этому плану.", [], {}),
@@ -158,6 +160,7 @@ class Choice:
     stage: str | None = None
     answer: str | None = None
     fallback: bool = False
+    opener: str | None = None
 
 
 class Agent:
@@ -258,19 +261,21 @@ class Agent:
                    "issued_plan": treatment is not None, "has_order": root is not None,
                    "regulated": shop.regulated_plan, "consultation_required": shop.consultation_required,
                    "rule_hint": rule_hint, "first_minimum": str(minimum) if minimum is not None else None}
-        messages = [{"role": "system", "content": PROMPT + "\nСостояние: " + json_text(context)}]
+        messages = [{"role": "system", "content": PROMPT + "\nДля реакции на цену можно выбрать opener из списка в finish по смыслу реплики. "
+                     "Суммы и даты добавит программа.\nСостояние: " + json_text(context)}]
         messages.extend(dict(item, content=redact(item["content"], 400))
                         for item in recent_messages(state.get("history", []), ("user", "assistant"))[-5:])
         messages.append({"role": "user", "content": redact(text, 1200)})
 
         def complete(arguments):
             nonlocal topic
-            if set(arguments) - {"intent", "stage", "topic"} or arguments.get("topic") not in [None, *TOPICS]:
+            if set(arguments) - {"intent", "stage", "topic", "opener"} or arguments.get("topic") not in [None, *TOPICS]:
                 raise ValueError("Неверный итог")
             topic = arguments.pop("topic", None)
+            opener = model_opener(arguments.pop("opener", None))
             result = Step.model_validate(arguments)
             selected = result.stage if any(item.id == result.stage for item in shop.stages) else None
-            choice = Choice(result.intent, selected)
+            choice = Choice(result.intent, selected, opener=opener)
             topic = scope.resolve(choice, topic, text, state, rule_hint["intent"]) or topic
             return choice
 
@@ -424,7 +429,7 @@ class BuyerTools:
         return bool(order is not None and item.currency == "RUB" and 0 < item.amount <= order["amount"]
                     and self.service.refunds._scoped(self.shop.id, item))
 
-    def read(self, tool, args):
+    def read(self, tool, args, *, source="model"):
         remote, filters, scope = None, {}, None
         if tool in {"get_payment", "get_invoice", "get_refund"}:
             known = {"get_payment": self.payments, "get_invoice": self.invoices, "get_refund": self.refunds}[tool]
@@ -486,7 +491,7 @@ class BuyerTools:
         else:
             return self.deny(tool, read=True)
         value = self.sales.mcp(self.shop.id, self.chat_id, order["id"] if order is not None else None, tool, filters,
-                               source="model", page_filter=scope)
+                               source=source, page_filter=scope)
         if scope is None:
             valid = isinstance(value, Operation) and value.id == remote and value.currency == "RUB" and (
                 self.refund_matches(value) if tool == "get_refund" else value.amount == order["amount"]
@@ -688,6 +693,8 @@ class BuyerTools:
         if values is None:
             return None
         if not values:
+            if reminder and self.treatment is not None:
+                return "Проверка ещё идёт. Напишу, когда получу ответ." if self.incomplete else NO_PAYMENT
             if reminder:
                 return ("ЮKassa пока не подтвердила оплату, чека нет.\n"
                         "Напоминание связано с открытым платежом по плану.\nПроверьте номер или статус попытки.")
@@ -738,6 +745,17 @@ class BuyerTools:
                      if p["verified_at"] is None and p["status"] not in {"stopped", "canceled"}), None) if (
             plan and plan["status"] == "active"
         ) else None
+        if self.treatment is not None:
+            paid_date = f" от {date_label(moscow_day(stamp))}" if stamp is not None else ""
+            receipt = f", чек № {number}." if number else ". Чек пока готовится."
+            first = f"Проверил в ЮKassa. {rub(item.amount)}{paid_date} получены{receipt}"
+            if part is None:
+                return first + "\nНапоминание по этой оплате снято."
+            due = moscow_day(part["due"])
+            following = f"Сообщение было про следующую оплату, {rub(part['amount'])} до {date_label(due)}."
+            if due > moscow_day(self.service.now()):
+                following += "\nСегодня платить ничего не нужно."
+            return first + "\n" + following
         if part is not None and part["reminded"]:
             reason = "Напоминание относится к следующему платежу по графику."
         elif self.treatment is not None and self.treatment["follow_sent"]:

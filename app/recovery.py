@@ -4,9 +4,10 @@ import re
 from datetime import date, datetime
 
 from mandates import DAY_SECONDS, LIVE_CARD, AutoWorker, details_match
+from patient_copy import stage_words
 from payments import money
 from sales import date_label, dump, receipt
-from service import MOSCOW, moscow_day
+from service import MOSCOW, moscow_day, rub
 
 
 class RecoveryWorker(AutoWorker):
@@ -55,6 +56,8 @@ class RecoveryWorker(AutoWorker):
                               earliest["service_day"], moved=True)
             self.decision(chat_id, "Перенёс срок оплаты", "Пациент попросил другую дату",
                           "Один перенос до этапа, списание по новому согласию", order["id"])
+            if json.loads(root["offer"]).get("treatment"):
+                return f"Перенёс оплату на {date_label(moscow_day(due))}. Сумма прежняя. Как удобнее оплатить?"
             return (f"Перенёс оплату «{earliest['name']}» на {date_label(moscow_day(due))}. "
                     "Сумма прежняя. Для списания подтвердите новое полномочие.")
 
@@ -264,7 +267,7 @@ class RecoveryWorker(AutoWorker):
         if attempt["mode"] == "auto" and attempt["status"] == "canceled":
             end = self._fallback_deadline(shop, part)
             if now >= end:
-                return self._hold_for_review(order, "Банк не провёл списание. Срок доплаты прошёл, бронь проверит сотрудник.")
+                return self._hold_for_review(order, "Банк не провёл списание. Срок оплаты прошёл. Время визита проверит администратор.")
             updated = self.request_payment(order["id"], "fallback")
             next_attempt = self.attempt(order["id"])
             has_link = next_attempt["mode"] == "fallback" and self.payment_url(order["id"])
@@ -272,13 +275,24 @@ class RecoveryWorker(AutoWorker):
             if has_link or needs_review:
                 hold = "до повторной проверки" if shop.demo_minutes else f"до {date_label(moscow_day(end))}"
                 action = "Можно оплатить другой картой." if has_link else "Клиника проверяет ссылку."
-                self.message(order["chat_id"], f"Банк не провёл списание.\nМесто за вами {hold}.\n{action}")
+                root = self.order(plan["id"])
+                treatment = json.loads(root["offer"]).get("treatment")
+                if treatment:
+                    stage = treatment["stages"][part["stage_index"]]
+                    visit = stage_words(stage["name"])[2]
+                    action = "Оплатите другой картой." if has_link else "Администратор проверит ссылку."
+                    text = (f"Банк не провёл списание {rub(order['amount'])}.\n"
+                            "Второй раз с этой карты не списываю.\n"
+                            f"{visit} {date_label(stage['date'])} остаётся за вами {hold}.\n{action}")
+                else:
+                    text = f"Банк не провёл списание.\nМесто за вами {hold}.\n{action}"
+                self.message(order["chat_id"], text)
                 self.decision(order["chat_id"], "Предложил оплатить другой картой", "Банк не провёл списание",
                               "После отказа одна ссылка. Новое списание требует нового согласия.", order["id"])
         elif attempt["mode"] == "fallback" and (attempt["status"] == "canceled" or now >= attempt["expires"]):
-            self._hold_for_review(order, "Срок доплаты прошёл. Бронь проверит сотрудник.")
+            self._hold_for_review(order, "Срок оплаты прошёл. Время визита проверит администратор.")
         elif attempt["mode"] == "retry" and attempt["status"] == "canceled":
-            self._hold_for_review(order, "Банк не провёл повторное списание. Бронь проверит сотрудник.")
+            self._hold_for_review(order, "Банк не провёл повторное списание. Время визита проверит администратор.")
 
     def _hold_for_review(self, order, text):
         with self.store.db(write=True) as db:

@@ -3,7 +3,6 @@ import json
 import logging
 import re
 from contextlib import suppress
-from datetime import date, datetime
 from threading import Event, Lock
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -11,8 +10,9 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from dialog import CONSULT, DOCTOR, FULL, STAGES, Turn, date_label, treatment_followup
-from service import moscow_day, rub, schedule
+from dialog import CONSULT, DOCTOR, FULL, PAY_BY_LINK, Turn, date_label, payment_action, treatment_followup
+from patient_copy import CONTACT_QUESTION, plan_opening
+from service import rub
 from treatment import EMAIL, PHONE
 from telegram_seller import TelegramError
 
@@ -27,7 +27,6 @@ DEMO_WELCOME = (
 DEMO_DESCRIPTION = "Помощник по оплате лечения. Учебная клиника для хакатона ЮKassa, деньги не списываются"
 DEMO_TIP = ("Можно отвечать своими словами, например: „дорого, я подумаю“ "
             "или „а можно начать с десяти тысяч?“")
-CONTACT_QUESTION = "Куда прислать чек? Нажмите кнопку внизу, номер подставится сам. Или напишите почту"
 MODES = {"link": "По ссылке", "auto": "С сохранением карты", "invoice": "По счёту"}
 START = re.compile(r"^/start(?:@[A-Za-z0-9_]{5,32})?(?:\s+([A-Za-z0-9_-]{1,64}))?$")
 
@@ -67,31 +66,6 @@ def plan_lines(view):
         lines.extend(f"{rub(part['remaining'])} · {part['name']} · {part['when']}"
                      for part in plan["parts"] if part["remaining"])
     return lines
-
-
-def stage_words(name):
-    words = {
-        "операция": ("операцию", "операцией", "Операция", "закреплена"),
-        "коронки": ("коронки", "коронками", "Коронки", "закреплены"),
-    }
-    return words.get(name.lower(), (f"этап «{name.lower()}»", f"этапом «{name.lower()}»",
-                                    f"Этап «{name.lower()}»", "закреплён"))
-
-
-def plan_opening(view, shop, now):
-    issued, plan = view["issued_plan"], view["plan"]
-    stage = stage_words(issued["stages"][0]["name"])[0]
-    intro = f"Доктор {issued['doctor']} составил вам план лечения" if issued["doctor"] else "Клиника составила вам план"
-    lines = [
-        f"{issued['patient'].split()[0]}, здравствуйте. {intro}: {issued['service']}, {rub(issued['total'])}.",
-        "",
-        "Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату",
-        f"1. Первый платёж {rub(plan['now'])} закрепляет {stage} на {date_label(view['slot'])}",
-    ]
-    for number, part in enumerate(schedule(shop, plan, date.fromisoformat(view["slot"]), now), 2):
-        before = stage_words(issued["stages"][part["stage_index"]]["name"])[1]
-        lines.append(f"{number}. {rub(part['amount'])} до {date_label(moscow_day(part['due']))}, перед {before}")
-    return "\n".join(lines)
 
 
 def callback_message(chat, chat_id, text, rows):
@@ -166,7 +140,7 @@ class TelegramDialog:
             self.bind(db, chat, view["id"], keep_demo=True)
         return self._reply(chat, view, None, opening=True)
 
-    def _reply(self, chat, view, email, *, outgoing=False, opening=False, skip_history=None):
+    def _reply(self, chat, view, email, *, outgoing=False, opening=False):
         with self.store.db() as db:
             seen = {row["event"] for row in db.execute(
                 "SELECT event FROM buyer_tg_events WHERE chat_id=?", (view["id"],),
@@ -187,21 +161,23 @@ class TelegramDialog:
         )
         if opening and issued and not view["order_id"] and view.get("actions"):
             service = self.dialog.service
-            text = plan_opening(view, service.shops[self.shop], service.now())
             advance = f"Начать с {rub(view['plan']['now'])}"
+            tip = DEMO_TIP + f" Начнём с {rub(view['plan']['now'])}?"
+            text = (plan_opening(issued, view["plan"], service.shops[self.shop], service.now(), tail=tip)
+                    if issued.get("demo") else history[0]["text"])
             rows = [
                 [(advance, {"op": "pay", "text": advance})],
-                [(DOCTOR, {"op": "send", "text": DOCTOR}), (FULL, {"op": "pay", "text": FULL})],
+                [(DOCTOR, {"op": "send", "text": DOCTOR}),
+                 ("Показать, что придёт завтра", {"op": "demo_tomorrow"}) if issued.get("demo")
+                 else (FULL, {"op": "send", "text": FULL})],
             ]
-            if issued.get("demo"):
-                rows.append([("Показать, что придёт завтра", {"op": "demo_tomorrow"})])
             reply = callback_message(chat, view["id"], text, rows)
             reply[4].append("history:0")
             if issued.get("demo"):
-                message = reply[2][0]
-                message["entities"] = [{"type": "italic", "offset": len((text + "\n\n").encode("utf-16-le")) // 2,
-                                        "length": len(DEMO_TIP.encode("utf-16-le")) // 2}]
-                message["text"] += "\n\n" + DEMO_TIP
+                reply[2][0]["entities"] = [
+                    {"type": "italic", "offset": len(text.removesuffix(tip).encode("utf-16-le")) // 2,
+                     "length": len(DEMO_TIP.encode("utf-16-le")) // 2},
+                ]
             return reply
         if opening and history:
             texts.append(history[0]["text"])
@@ -211,25 +187,7 @@ class TelegramDialog:
             if message["role"] == "assistant" and not (opening and index == 0):
                 event = f"history:{index}"
                 text = message["text"]
-                headline = text.split("\n", 1)[0]
-                if event not in seen and index == skip_history:
-                    events.append(event)
-                elif compact and view["payment_url"] and not view["received"] and text.startswith("Вот ссылка на "):
-                    if event not in seen:
-                        events.append(event)
-                elif compact and view["booking"] and event not in seen and headline.startswith("Оплата ") and (
-                    headline.endswith(" прошла.")
-                ):
-                    stage, agreement = stage_words(issued["stages"][0]["name"])[2:]
-                    paid_notice = (headline.removesuffix(" прошла.") + " получена. "
-                                   f"{stage} {date_label(view['booking'])} {agreement} за вами.")
-                    texts.append(paid_notice)
-                    link_notice = "Следующие части можно оплатить по ссылкам."
-                    if text.endswith(link_notice):
-                        texts.append(link_notice)
-                    events.append(event)
-                else:
-                    append(event, text)
+                append(event, text)
         actions, keys = [], []
 
         def action_code(turn):
@@ -241,14 +199,12 @@ class TelegramDialog:
             keys.append([{"text": label[:60], "callback": action_code(turn)}])
 
         if not view["closed"]:
-            if not outgoing and view["plan"] and (view["suggest_dates"] or view["offer_id"]) and skip_history is None:
+            if not outgoing and view["plan"] and (view["suggest_dates"] or view["offer_id"]) and not compact:
                 texts.append("\n".join(plan_lines(view)))
             for action in view.get("actions", []):
                 value = action["value"]
-                op = "pay" if compact and (value.startswith("Начать с ") or value in {FULL, STAGES}) else "send"
+                op = "pay" if compact and payment_action(value) else "send"
                 button(action["text"], op=op, text=value)
-            if compact and [row[0]["text"] for row in keys] == ["Буду лечиться", "Дорого", DOCTOR, "Пока думаю"]:
-                keys = [keys[0] + keys[1], keys[2] + keys[3]]
             if view["suggest_stages"]:
                 for stage in self.dialog.service.shops[self.shop].stages:
                     button(stage.name, op="quote", stage=stage.id)
@@ -264,13 +220,13 @@ class TelegramDialog:
                             texts.append(label + "\n" + consent)
                             button(f"Согласен · {label.lower()}", op="confirm", mode=mode, offer_id=view["offer_id"])
                 else:
-                    texts.append("Пришлите адрес почты для чека. Затем подтвердите способ оплаты кнопкой.")
+                    texts.append(CONTACT_QUESTION if compact else "Пришлите адрес почты для чека.")
             if pending and not compact:
                 for mandate in pending:
                     append(f"mandate:{mandate['id']}", mandate["text"])
                 button("Подтвердить разрешения", op="send", text="Да",
                        mandate_ids=[mandate["id"] for mandate in pending])
-            for mandate in view["mandates"]:
+            for mandate in view["mandates"] if not compact else ():
                 if mandate["status"] == "active" and mandate["reminded"] and mandate["requires_reply"]:
                     append(f"reconfirm:{mandate['id']}", mandate["text"])
                     button(mandate["reconfirm_text"], op="reconfirm", text=mandate["reconfirm_text"],
@@ -279,65 +235,50 @@ class TelegramDialog:
             if payment and f"payment:{payment}" not in seen:
                 events.append(f"payment:{payment}")
                 url = payment_link(self.origin, payment)
-                paused = {mandate["part"] for mandate in view["mandates"] if mandate["status"] == "paused"}
-                next_part = next((part for part in view["schedule"] if part["status"] != "succeeded"), None)
-                fallback = next_part and next_part.get("id") in paused
                 if url:
-                    if fallback:
-                        decline = "Банк не провёл списание."
-                        if any(text.startswith(decline) for text in texts):
-                            texts = [text.replace(decline, "Банк отклонил списание.", 1)
-                                     if text.startswith(decline) else text for text in texts]
-                        else:
-                            texts.append("Банк отклонил списание. Можно оплатить по запасной ссылке.")
-                    elif compact and not view["received"]:
-                        amount = rub(view["payment_part"]["amount"])
-                        stage = stage_words(issued["stages"][0]["name"])[0]
-                        title = "Весь план" if view["payment_part"]["amount"] == issued["total"] else "Первый платёж"
-                        text = (f"{title}: {amount}. После оплаты закреплю {stage} "
-                                f"на {date_label(view['slot'])} и пришлю чек")
-                        if view.get("payment_note"):
-                            text += "\n" + view["payment_note"]
-                        texts.append(text)
-                    elif not texts:
-                        texts.append(f"Готова ссылка на {rub(view['payment_part']['amount'])}.")
+                    amount = rub(view["payment_part"]["amount"])
+                    next_part = next((p for p in view["schedule"] if p["status"] != "succeeded"), None)
+                    fallback = next_part and any(m["status"] == "paused" and m["part"] == next_part["id"]
+                                                 for m in view["mandates"])
+                    label = view.get("payment_button", "Запасная ссылка" if fallback else "Оплатить")
+                    if fallback and not compact:
+                        texts = [text.replace("Банк не провёл списание.", "Банк отклонил списание.", 1)
+                                 for text in texts]
+                    if not texts:
+                        texts.append(f"Готова ссылка на {amount}.")
                     if compact and not view["received"] and self.dialog.service.demo and payment.startswith("/demo/checkout/"):
                         url += "?presentation=1"
-                    label = f"Оплатить {rub(view['payment_part']['amount'])}" if compact else "Оплатить"
-                    keys.append([{"text": "Запасная ссылка" if fallback else label, "url": url}])
+                    keys.insert(0, [{"text": label, "url": url}])
                 else:
                     texts.append("Откройте веб-чат, чтобы перейти к оплате.")
             if view["order_id"] and not compact:
                 button("Проверить оплату", op="check")
         receipts = [row for row in view["receipts"] if row["status"] == "succeeded" and row["number"]
                     and f"receipt:{row['id']}" not in seen]
-        receipt_text = ""
         if receipts:
             events.extend(f"receipt:{row['id']}" for row in receipts)
-            receipt_text = "Чеки: " + ", ".join(row["number"] for row in receipts)
-            texts.append(receipt_text)
+            if not compact:
+                texts.append("Чеки: " + ", ".join(row["number"] for row in receipts))
+            for row in receipts if compact else ():
+                if not any(f"чек № {row['number']}" in text.lower() for text in texts):
+                    texts.append(f"Чек № {row['number']}.")
         if compact:
-            payloads = []
-            for text in filter(None, texts):
-                for chunk in message_chunks(text):
-                    lines = chunk.splitlines()
-                    payloads.extend({"text": "\n".join(lines[i:i + 3])} for i in range(0, len(lines), 3))
+            reminder = view.get("card_reminder")
+            if reminder and texts and not view["closed"]:
+                if reminder["requires_reply"]:
+                    button("Хорошо", op="reconfirm", text=reminder["reconfirm_text"], mandate_ids=[reminder["id"]])
+                else:
+                    button("Хорошо", op="send", text="Хорошо")
+                if not reminder["moved"]:
+                    button("Перенести", op="send", text="Перенесите списание")
+            payloads = [{"text": text} for text in filter(None, texts)]
             if payloads and keys:
                 payloads[-1]["buttons"] = keys[:3]
-                for index in range(3, len(keys), 3):
-                    payloads.append({"text": "Можно также выбрать:", "buttons": keys[index:index + 3]})
             if show_consent:
                 events.extend(f"mandate:{mandate['id']}" for mandate in pending)
-                amounts = [f"{rub(m['amount'])} {date_label(moscow_day(datetime.fromisoformat(m['due']).timestamp()))}"
-                           for m in pending]
-                dates = ", ".join(amounts[:-1]) + " и " + amounts[-1] if len(amounts) > 1 else amounts[0]
-                text = (f"Следующие части могу списывать с этой карты сам, за день предупрежу: {dates}. "
-                        "Отменить можно словом „стоп“.")
-                if any(m["requires_reply"] for m in pending):
-                    text += " Для крупных платежей попрошу подтвердить списание в напоминании."
                 agree = action_code({"op": "send", "text": "Да", "mandate_ids": [m["id"] for m in pending]})
-                decline = action_code({"op": "pay_by_link"})
-                payloads.append({"text": text, "buttons": [
+                decline = action_code({"op": "send", "text": PAY_BY_LINK})
+                payloads.append({"text": view["card_consent"], "buttons": [
                     [{"text": "Да, списывайте по плану", "callback": agree}],
                     [{"text": "Буду платить по ссылке", "callback": decline}],
                 ]})
@@ -354,6 +295,11 @@ class TelegramDialog:
         if len(text) > 1200:
             return chat, chat_id, [{"text": "Сообщение длиннее 1200 знаков. Сократите его."}], [], []
         with self.dialog.service.chat_time(chat_id):
+            if re.search(r"\bпочт[ауыуе]\b", text, re.I):
+                view = self.dialog.get(chat_id)
+                if view.get("patient_checkout"):
+                    pending = json.dumps({"op": "contact", "offer_id": view["offer_id"]})
+                    return chat, chat_id, [{"text": "Напишите адрес почты для чека."}], [(uuid4().hex, pending)], []
             if len(text) <= 254 and re.fullmatch(EMAIL, text):
                 if contact := self.contact_checkout(chat, email=text):
                     return contact
@@ -405,13 +351,14 @@ class TelegramDialog:
                 reply = callback_message(chat, view["id"], text, [buttons[:2], buttons[2:]])
                 reply[4].append("demo:preview")
                 return reply
-            case "pay":
+            case "pay" if data["text"] != FULL:
                 return self.prepare_checkout(chat, row["chat_id"], data["text"])
             case "pay_by_link":
-                text = self.dialog.orders.sales.disable(row["chat_id"])
-                return chat, row["chat_id"], [{"text": text}], [], []
+                data = {"op": "send", "text": PAY_BY_LINK}
             case "contact":
                 return None
+        if data["op"] == "pay":
+            data["op"] = "send"
         with self.dialog.service.chat_time(row["chat_id"]):
             data.pop("preview", None)
             view = self.dialog.turn(row["chat_id"], Turn.model_validate(data), button=True)
@@ -422,15 +369,9 @@ class TelegramDialog:
 
     def prepare_checkout(self, chat, chat_id, text):
         with self.dialog.service.chat_time(chat_id):
-            view = self.dialog.turn(chat_id, Turn(op="quote", text=text), button=True)
-            if not view["offer_id"]:
+            view = self.dialog.turn(chat_id, Turn(op="pay", text=text), button=True)
+            if not view.get("patient_checkout"):
                 return self._reply(chat, view, None)
-            with self.store.db() as db:
-                row = db.execute("SELECT draft FROM treatment_plans WHERE chat_id=?", (chat_id,)).fetchone()
-            contact = json.loads(row["draft"])
-            if contact.get("email") or contact.get("phone"):
-                return self.checkout(chat, view, email=contact.get("email"),
-                                     phone=None if contact.get("email") else contact.get("phone"))
         code = uuid4().hex
         pending = json.dumps({"op": "contact", "offer_id": view["offer_id"]})
         events = [f"history:{len(view['messages']) - 1}"]
@@ -455,17 +396,17 @@ class TelegramDialog:
             view = self.dialog.get(chat_id)
             if not view["offer_id"] or view["offer_id"] != action.get("offer_id") or view["closed"]:
                 return None
-            return self.checkout(chat, view, email=email, phone=phone, remove_keyboard=True)
-
-    def checkout(self, chat, view, *, email=None, phone=None, remove_keyboard=False):
-        skip = len(view["messages"]) - 1
-        mode = "auto" if view["consent"]["auto"] and "auto" in self.dialog.orders.sales.first_modes else "link"
-        turn = Turn(op="confirm", mode=mode, offer_id=view["offer_id"], email=email, phone=phone)
-        view = self.dialog.turn(view["id"], turn, button=True)
-        reply = self._reply(chat, view, None, skip_history=skip if view["payment_url"] else None)
-        if remove_keyboard:
-            reply[2].insert(0, {"text": "Контакт для чека получен.", "remove_keyboard": True})
-        return reply
+            turn = Turn(op="confirm", mode=view["patient_checkout"], offer_id=view["offer_id"], email=email, phone=phone)
+            reply = self._reply(chat, self.dialog.turn(chat_id, turn, button=True), None)
+            for message in reply[2]:
+                button = next((b for row in message.get("buttons", []) for b in row if "url" in b), None)
+                if button and message["text"].endswith(button["text"]):
+                    message["entities"] = [{"type": "text_link", "url": button["url"],
+                                            "offset": len(message["text"].removesuffix(button["text"]).encode("utf-16-le")) // 2,
+                                            "length": len(button["text"].encode("utf-16-le")) // 2}]
+                message.pop("buttons", None)
+                message["remove_keyboard"] = True
+            return reply
 
     def save_reply(self, db, reply, *, replace=True):
         chat, chat_id, _, actions, events = reply
@@ -597,6 +538,8 @@ class TelegramBuyer(TelegramDialog):
                 local_chat = row["chat_id"]
                 with self.dialog.service.chat_time(local_chat):
                     view = self.dialog.get(local_chat)
+                    if view.get("patient_stopped"):
+                        continue
                     reply = self._reply(row["telegram_chat"], view, row["email"], outgoing=True)
                 if reply[2]:
                     with self.store.db(write=True) as db:

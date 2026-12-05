@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from patient_copy import refund_received
 from payments import MCPError, Operation, ident, money
 from sales import PaymentMismatch, dump, receipt
 from service import moscow_day, rub
@@ -481,14 +482,22 @@ class Refunds:
             self.sales._message(db, order["chat_id"], f"ЮKassa подтвердила возврат {amount} за повторную оплату.")
             return
         part = db.execute("SELECT plan_id FROM installments WHERE id=?", (order["id"],)).fetchone()
-        self._stop(db, part["plan_id"] if part else order["id"], close=True)
+        root_id = part["plan_id"] if part else order["id"]
+        root = db.execute("SELECT offer FROM orders WHERE id=?", (root_id,)).fetchone()
+        self._stop(db, root_id, close=True)
+        if json.loads(root["offer"]).get("treatment"):
+            card = db.execute(
+                "SELECT card_last4 FROM demo_operations WHERE kind='payment' AND id=?", (item.related_id,),
+            ).fetchone() if self.service.demo else None
+            self.sales._message(db, order["chat_id"], refund_received(amount, card["card_last4"] if card else None))
+            return
         calculation = json.loads(row["calculation"] or "{}") if row is not None else {}
         if "actual_expenses" in calculation:
             available = format_cents(calculation["paid_cents"] - calculation["used_cents"])
             spent = format_cents(sum(calculation["actual_expenses"].values()))
             message = f"Возвращено {amount} из {available} за неоказанный этап, фактические расходы составили {spent}."
         else:
-            message = f"ЮKassa подтвердила возврат {amount}. Бронь и будущие оплаты отменены."
+            message = f"ЮKassa подтвердила возврат {amount}. Время освободилось, будущие оплаты отменены."
         self.sales._message(db, order["chat_id"], message)
 
     @staticmethod

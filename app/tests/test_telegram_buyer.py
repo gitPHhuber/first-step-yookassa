@@ -107,11 +107,10 @@ class BuyerTelegramTests(unittest.TestCase):
             bot.poll_once()
             self.assertEqual(len(fake.sent), 1)
             self.assertEqual(fake.sent[0]["text"], (
-                "Анна, здравствуйте. Доктор Смирнов составил вам план лечения: имплантация, 340 000 ₽.\n\n"
-                "Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату\n"
-                "1. Первый платёж 20 000 ₽ закрепляет операцию на 10 марта\n"
-                "2. 100 000 ₽ до 7 марта, перед операцией\n"
-                "3. 220 000 ₽ до 7 июня, перед коронками"
+                "Анна, здравствуйте. Доктор Смирнов составил вам план лечения: имплантация, 340 000 ₽.\n"
+                "Сейчас 20 000 ₽. Это закрепит операцию на 10 марта.\n"
+                "100 000 ₽ до 7 марта, перед операцией. 220 000 ₽ до 7 июня, перед коронками.\n"
+                "Начнём с 20 000 ₽?"
             ))
             keyboard = fake.sent[0]["reply_markup"]["inline_keyboard"]
             self.assertEqual([[button["text"] for button in row] for row in keyboard],
@@ -130,9 +129,11 @@ class BuyerTelegramTests(unittest.TestCase):
             fake.share("12025550123")
             bot.poll_once()
             self.assertTrue(any(msg.get("reply_markup", {}).get("remove_keyboard") for msg in fake.sent))
-            self.assertEqual(fake.sent[-1]["text"],
-                             "Первый платёж: 20 000 ₽. После оплаты закреплю операцию на 10 марта и пришлю чек")
-            link = urlsplit(self.button(fake, "Оплатить 20 000 ₽")["url"])
+            self.assertIn("20 000 ₽", fake.sent[-1]["text"])
+            self.assertTrue(fake.sent[-1]["text"].endswith("Оплатить 20 000 ₽"))
+            entity, = fake.sent[-1]["entities"]
+            self.assertEqual(entity["type"], "text_link")
+            link = urlsplit(entity["url"])
             path = link.path + "?" + link.query
             checkout_form = stand.client.get(path)
             self.assertRegex(checkout_form.text, r'name="card"[^>]+value="4642"[^>]+checked')
@@ -145,8 +146,8 @@ class BuyerTelegramTests(unittest.TestCase):
             self.wait_for(lambda: self.view(stand)["received"] == 20_000)
             bot.notify(chat)
             consent = self.button(fake, "Да, списывайте по плану")
-            self.assertEqual(fake.sent[-3]["text"], "Оплата 20 000 ₽ получена. Операция 10 марта закреплена за вами.")
-            self.assertIn("Чеки:", fake.sent[-2]["text"])
+            self.assertIn("Оплата 20 000 ₽ получена, чек №", fake.sent[-2]["text"])
+            self.assertIn("Операция 10 марта закреплена за вами.", fake.sent[-2]["text"])
             self.assertIn("100 000 ₽ 7 марта и 220 000 ₽ 7 июня", fake.sent[-1]["text"])
             self.assertNotIn("12025550123", json.dumps(fake.sent, ensure_ascii=False))
             self.assertNotIn("12025550123", json.dumps(self.view(stand)["messages"], ensure_ascii=False))
@@ -165,7 +166,7 @@ class BuyerTelegramTests(unittest.TestCase):
             scene("tomorrow")
             self.wait_for(lambda: any(m["reminded"] for m in self.view(stand)["mandates"]))
             bot.notify(chat)
-            fake.click(self.button(fake, "Да, списать 100 000 ₽ 7 марта"))
+            fake.click(self.button(fake, "Хорошо"))
             bot.poll_once()
             scene("due")
             part = stand.app.state.sales.parts(order)[0]["id"]
@@ -173,7 +174,7 @@ class BuyerTelegramTests(unittest.TestCase):
                           and stand.app.state.sales.attempt(part)["mode"] == "fallback")
             self.wait_for(lambda: self.view(stand)["payment_url"] is not None)
             bot.notify(chat)
-            self.assertTrue(self.button(fake, "Запасная ссылка"))
+            self.assertTrue(self.button(fake, "Оплатить 100 000 ₽ другой картой"))
             with stand.store.db() as db:
                 attempts = [tuple(row) for row in db.execute("SELECT mode,status FROM attempts ORDER BY rowid")]
             self.assertEqual(attempts, [("first_save", "succeeded"), ("auto", "canceled"), ("fallback", "pending")])
@@ -205,7 +206,7 @@ class BuyerTelegramTests(unittest.TestCase):
             bot.poll_once()
             self.assertIn("Как прошла консультация у доктора Смирнов?", fake.sent[-1]["text"])
             self.assertEqual([x["text"] for row in fake.sent[-1]["reply_markup"]["inline_keyboard"] for x in row],
-                             ["Буду лечиться", "Дорого", "Вопрос врачу", "Пока думаю"])
+                             ["Буду лечиться", "Дорого", "Пока думаю"])
             fake.click(advance, message_id=plan_message_id)
             bot.poll_once()
             self.assertTrue(self.button(fake, "Оплатить 20 000 ₽"))
@@ -248,7 +249,9 @@ class BuyerTelegramTests(unittest.TestCase):
             bot.poll_once()
             fake.click(self.button(fake, "Оплатить всё сразу"))
             bot.poll_once()
-            self.assertIn("Весь план: 340 000 ₽", fake.sent[-1]["text"])
+            self.assertIn("Вся сумма 340 000 ₽", fake.sent[-1]["text"])
+            fake.click(self.button(fake, "Оплатить 340 000 ₽"))
+            bot.poll_once()
             self.assertTrue(self.button(fake, "Оплатить 340 000 ₽"))
             self.assertNotIn("buyer@example.test", json.dumps(fake.sent, ensure_ascii=False))
             self.assertNotIn("email", self.view(stand)["issued_plan"])

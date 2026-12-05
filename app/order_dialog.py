@@ -2,10 +2,12 @@ import json
 from datetime import date
 from uuid import uuid4
 
+from agent import BuyerTools
 from dialog import date_label
+from patient_copy import CONTACT_QUESTION, NO_PAYMENT, payment_link_text, payment_received
 from payments import MCPError
 from service import iso, moscow_day, quote, rub, schedule
-from treatment import treatment_quote
+from treatment import demo_payment_note, treatment_quote
 
 
 class OrderDialog:
@@ -44,10 +46,23 @@ class OrderDialog:
             or root and draft.get("replacement") != root["id"]
         ):
             return "Сначала проверьте актуальные этап, сумму и дату."
-        contact = turn.phone or turn.email
-        if not contact or not turn.mode:
-            return "Выберите способ оплаты и укажите контакт для чека под планом."
         offer, slot = draft["plan"], date.fromisoformat(draft["slot"])
+        treatment = offer.get("treatment")
+        contact = turn.phone or turn.email
+        mode = turn.mode
+        now = self.service.now()
+        parts = schedule(shop, offer, slot, now)
+        if treatment and turn.op == "pay":
+            with self.store.db() as db:
+                row = db.execute("SELECT draft FROM treatment_plans WHERE chat_id=?", (chat["id"],)).fetchone()
+            saved = json.loads(row["draft"])
+            contact = saved.get("email") or saved.get("phone")
+            mode = "auto" if parts and "auto" in self.sales.first_modes else "link"
+        if not contact or not mode:
+            if treatment:
+                state["patient_checkout"] = draft["id"]
+                return CONTACT_QUESTION
+            return "Укажите контакт для чека и выберите, как вам удобнее заплатить."
         expected = (treatment_quote(self.service, chat["id"], shop, offer["now"]) if offer.get("treatment")
                     else quote(shop, offer["stage"], offer["now"]))
         if expected != offer or not offer.get("treatment") and slot not in shop.slots:
@@ -57,17 +72,16 @@ class OrderDialog:
             state.pop("draft", None)
             self.sales.handoff(chat["id"], root["id"] if root else None, "busy")
             return "Передал сотруднику. Причина: дата занята."
-        now = self.service.now()
-        parts = schedule(shop, offer, slot, now)
         if not shop.demo_minutes and parts and moscow_day(parts[0]["due"]) <= moscow_day(now):
             return "До ближайшей доплаты слишком мало времени. Выберите более позднюю дату или оплату этапа целиком."
-        if turn.mode == "auto" and not parts:
+        if mode == "auto" and not parts:
             return "Выберите оплату по ссылке или счёту."
-        if turn.mode not in self.sales.first_modes:
+        if mode not in self.sales.first_modes:
             return "Этот способ оплаты пока недоступен. Выберите оплату по ссылке."
-        consent = dialog.consent(offer, slot, parts)[turn.mode]
-        order_id = self.sales.place(chat, shop, offer, slot, contact, turn.mode, consent)
+        consent = dialog.consent(offer, slot, parts)[mode]
+        order_id = self.sales.place(chat, shop, offer, slot, contact, mode, consent)
         state.pop("draft", None)
+        state.pop("patient_checkout", None)
         try:
             order = self.sales.request_payment(order_id)
         except MCPError:
@@ -75,10 +89,31 @@ class OrderDialog:
         if order["approval_needed"] == "link":
             return "Ссылку подтвердит сотрудник. Она появится в этом чате."
         if self.sales.payment_url(order_id):
+            if treatment:
+                return payment_link_text(offer, demo_payment_note(self.service.demo) if treatment.get("demo") else None)
             return f"Вот ссылка на {rub(offer['now'])}.\nПосле оплаты проверю, прошёл ли платёж."
         if order["verified_at"] is not None:
             return self.summary(order)
         return "Проверка займёт больше времени. Я продолжу её в фоне."
+
+    def patient_payment(self, chat_id, shop, root):
+        with self.store.db() as db:
+            treatment = db.execute("SELECT * FROM treatment_plans WHERE chat_id=?", (chat_id,)).fetchone()
+        scope = BuyerTools(self.service, self.sales, shop, chat_id, root, treatment)
+        try:
+            for _ in range(4):
+                if not scope.read("get_payments_list", {}, source="program")["has_more"]:
+                    break
+            paid = scope.first_observed_payment()
+            if paid and paid.status == "succeeded":
+                scope.read("get_receipts", {"payment_id": paid.id}, source="program")
+                scope.recheck_completed()
+                return scope.answer("payment", {}, reminder=True)
+            if scope.incomplete or paid and paid.status == "pending":
+                return "Оплата пока проверяется. Если деньги списались, пришлите снимок из банка."
+            return NO_PAYMENT
+        except MCPError:
+            return "Пока не удалось проверить оплату в ЮKassa. Попробуйте чуть позже."
 
     def check(self, chat, shop, state, root, text, *, expired=False, dispute=False):
         claim = bool(text) and any(word in text for word in ("платил", "платили", "платила"))
@@ -196,6 +231,14 @@ class OrderDialog:
                  "service_day": p["slot"]} for p in parts
             ])
         view["receipts"] = [{k: row[k] for k in ("id", "status", "number", "refund_id")} for row in receipts]
+        numbers = {row["order_id"]: row["number"] for row in receipts
+                   if row["status"] == "succeeded" and row["number"] and not row["refund_id"]}
+        for message in view["messages"]:
+            if number := numbers.get(message.get("payment_order")):
+                old_text = payment_received(**message["payment_notice"])
+                message["text"] = message["text"].replace(
+                    old_text, payment_received(**message["payment_notice"], receipt=number), 1,
+                )
         actual_payment_receipts = {row["order_id"] for row in receipts if not row["refund_id"]}
         actual_refund_receipts = {row["refund_id"] for row in receipts if row["refund_id"]}
         view["receipts"].extend(
@@ -217,7 +260,7 @@ class OrderDialog:
                 if url:
                     name = json.loads(root["offer"])["name"] if part["id"] == root["id"] else part["name"]
                     current_attempt = self.sales.attempt(part["id"])
-                    view.update(payment_url=url, payment_part={"name": name, "amount": part["amount"]},
+                    view.update(payment_url=url, payment_part={"id": part["id"], "name": name, "amount": part["amount"]},
                                 payment_check_seconds=max(0, current_attempt["created"] + 600 - self.service.now())
                                 if current_attempt else 0)
                     break
