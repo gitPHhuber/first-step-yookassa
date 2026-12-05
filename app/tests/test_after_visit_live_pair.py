@@ -162,6 +162,18 @@ class PairSafetyTests(unittest.TestCase):
         self.assertTrue(pair.paired_receipts("чек: 1 — 20 000 ₽ аванс; номер чека: 2 — 100 000 ₽ операция.", receipts))
         self.assertFalse(pair.paired_receipts("20 000 ₽ аванс, чек № 2. 100 000 ₽ операция, чек № 1.", receipts))
 
+    def test_amount_guard_rejects_larger_amounts_containing_expected_digits(self):
+        text = "Сколько нужно сейчас?"
+        for expected, larger in ((20000, "120 000 ₽"), (100000, "1 100 000 ₽"),
+                                 (100000, "1\u202f100\u00a0000 ₽"), (20000, "20 000,50 ₽")):
+            with self.subTest(expected=expected, larger=larger):
+                history = [{"role": "user", "text": text},
+                           {"role": "assistant", "text": "Первый шаг " + larger}]
+                self.assertFalse(pair.answer_evidence(history, 0, text, "first", expected, {})
+                                 ["expected_amount_in_answer"])
+        receipts = {20000: "1", 100000: "2"}
+        self.assertFalse(pair.paired_receipts("120 000 ₽ аванс, чек № 1. 1 100 000 ₽ операция, чек № 2.", receipts))
+
     def test_no_third_attempt_saved_card_mandate_or_extra_plan(self):
         for amount in (20_000, 100_000, 220_000):
             self.execute("INSERT INTO orders VALUES(?, 'one-chat', 'quiet', ?, 'scheduled', NULL)",

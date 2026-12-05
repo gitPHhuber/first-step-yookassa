@@ -327,11 +327,16 @@ def receipt_pattern(number):
             + re.escape(str(number).casefold()) + r"(?![\w/-]|\.\d)")
 
 
+def amount_pattern(value):
+    # Text is whitespace-normalized: neither 120 000 nor 1 020 000 is 20 000.
+    return (r"(?<![\d.,])(?<!\d )" + f"{value:,}".replace(",", " ")
+            + r"(?:[,.]00)?\s*(?:₽|руб\b)")
+
+
 def paired_receipts(answer, receipts):
     if not all(value in receipts for value in AMOUNTS):
         return False
-    amounts = {value: rf"(?<!\d){value:,}".replace(",", " ") + r"\s*(?:₽|руб\b)"
-               for value in AMOUNTS}
+    amounts = {value: amount_pattern(value) for value in AMOUNTS}
     receipt_tokens = {value: receipt_pattern(receipts[value]) for value in AMOUNTS}
     # Support either "amount ... receipt" or "receipt ... amount", including
     # separate sentences, but do not accept two numbers assigned to wrong sums.
@@ -353,9 +358,9 @@ def answer_evidence(messages, offset, text, label, amount, receipts):
             "Свободная реплика должна сохраниться один раз в общей истории; при resume используйте те же реплики.")
     # A first native turn creates a welcome quote BEFORE the user's text. That
     # quote (or a previous payment reminder) cannot prove a correct new answer.
-    answer = " ".join(message["text"] for message in recent[indices[0] + 1:]
-                      if message["role"] == "assistant").replace("\u00a0", " ").replace("\u202f", " ").casefold()
-    checks = {"expected_amount_in_answer": f"{amount:,}".replace(",", " ") in answer}
+    answer = re.sub(r"\s+", " ", " ".join(message["text"] for message in recent[indices[0] + 1:]
+                                         if message["role"] == "assistant").casefold())
+    checks = {"expected_amount_in_answer": bool(re.search(amount_pattern(amount), answer))}
     if label == "second":
         checks["current_operation_explained"] = "операци" in answer
     if label == "receipt":
@@ -555,7 +560,7 @@ def live(args, environment, stack):
     for amount, number in receipts.items():
         require(any(row["number"] == number and row["status"] == "succeeded" for row in state["receipts"])
                 and any(re.search(receipt_pattern(number), notice["text"].casefold())
-                        and f"{amount:,}".replace(",", " ") in notice["text"]
+                        and re.search(amount_pattern(amount), re.sub(r"\s+", " ", notice["text"].casefold()))
                         for notice in notices), "Кабинет и контракт уведомлений бота показывают разные чеки.")
     calls, spent = usage(payment_db)
     require(calls <= MAX_CALLS and spent <= BUDGET_RUB, "Превышен лимит модели.")
