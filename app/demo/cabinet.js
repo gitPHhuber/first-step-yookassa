@@ -284,13 +284,14 @@
   document.addEventListener("visibilitychange", () => { if (!document.hidden) scheduleRefresh(); });
   mountAssistant();
   const loaded = refreshCabinet();
-  if (parameters.get("intent") === "book") {
+  const bookingIntent = parameters.get("intent");
+  if (bookingIntent === "book" || /^service:[a-z0-9][a-z0-9_-]{0,47}$/.test(bookingIntent ?? "")) {
     const cleanUrl = new URL(location.href);
     cleanUrl.searchParams.delete("intent");
     history.replaceState(null, "", cleanUrl);
     // Consuming the intent avoids reopening login/chat on reload or Back.
     if (performance.getEntriesByType("navigation")[0]?.type !== "reload") {
-      loaded.then(() => access("book"));
+      loaded.then(() => access(bookingIntent));
     }
   }
 })();

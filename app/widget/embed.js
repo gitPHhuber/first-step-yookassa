@@ -9,6 +9,9 @@
     const sameOrigin = providerOrigin === location.origin;
     const storageKey = "first-step.demo-session." + clinic;
     const intents = new Set(["chat", "book", "visits", "pay", "prices", "reminder"]);
+    function acceptsIntent(value) {
+        return typeof value === "string" && (intents.has(value) || /^service:[a-z0-9][a-z0-9_-]{0,47}$/.test(value));
+    }
     const channel = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
     widgetURL.searchParams.set("clinic", clinic);
     widgetURL.searchParams.set("parent_origin", location.origin);
@@ -202,7 +205,7 @@
     }
 
     async function open(intent = "chat") {
-        if (!intents.has(intent)) return;
+        if (!acceptsIntent(intent)) return;
         pendingIntent = intent;
         if (sameOrigin) await refreshRegistration();
         flushIntent();
@@ -236,7 +239,7 @@
     if (sameOrigin) {
         // These commands are local DOM events, never accepted through window.postMessage.
         window.addEventListener("atlas:open-chat", (event) => {
-            if (event.detail?.clinic === clinic && intents.has(event.detail.intent)) void open(event.detail.intent);
+            if (event.detail?.clinic === clinic && acceptsIntent(event.detail.intent)) void open(event.detail.intent);
         });
         window.addEventListener("atlas:session-changed", (event) => {
             if (event.detail?.clinic !== clinic) return;

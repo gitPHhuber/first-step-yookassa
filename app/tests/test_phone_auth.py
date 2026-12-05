@@ -122,7 +122,7 @@ class PhoneAuthTests(unittest.TestCase):
         identity = IdentityStore(self.path)
         challenge, code = self.issue("original")
         self.phone.verify("atlas", "original", challenge, code)
-        booking = next(action["value"] for action in engine.reply("atlas", "has-booking", "book")["actions"]
+        booking = next(action["value"] for action in engine.reply("atlas", "has-booking", "service:therapist")["actions"]
                        if action["value"].startswith("b:"))
         engine.reply("atlas", "has-booking", booking)
         telegram_patient = identity.telegram_patient("atlas", "demo-telegram")

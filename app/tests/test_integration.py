@@ -30,6 +30,15 @@ class EmbeddedAssistantTests(unittest.TestCase):
         self.assertEqual(result.status_code, 201)
         return result.json()["token"]
 
+    def chat(self, text, headers, clinic="atlas"):
+        response = self.client.post(f"/api/clinics/{clinic}/chat", headers=headers, json={"text": text})
+        response.raise_for_status()
+        return response.json()
+
+    @staticmethod
+    def actions(reply, command):
+        return [action for action in reply["actions"] if action["value"].startswith(command + ":")]
+
     def test_public_site_and_isolated_widget_entrypoints(self):
         for endpoint in ("/", "/cabinet", "/integration", "/widget/embed.js", "/widget/chat.html"):
             with self.subTest(endpoint=endpoint):
@@ -42,6 +51,142 @@ class EmbeddedAssistantTests(unittest.TestCase):
             next(s["price"] for s in second["services"] if s["bookable"]),
         )
         self.assertEqual(self.client.post("/api/clinics/missing/sessions").status_code, 404)
+
+    def test_atlas_doctors_have_separate_booking_schedules_and_cabinet_entries(self):
+        prefix = "/api/clinics/atlas"
+        catalog = self.client.get(prefix).json()
+        expected = {
+            "therapist": ("Анна Белова", "Стоматолог-терапевт"),
+            "surgeon": ("Марк Орлов", "Стоматолог-хирург"),
+            "orthodontist": ("Елена Волкова", "Ортодонт"),
+            "orthopaedist": ("Павел Соколов", "Стоматолог-ортопед"),
+        }
+        doctors = {doctor["service_id"]: (doctor["name"], doctor["specialty"]) for doctor in catalog["doctors"]}
+        self.assertEqual(doctors, expected)
+        services = {service["id"]: service for service in catalog["services"] if service["bookable"]}
+        self.assertEqual(set(services), set(expected))
+        headers = {service_id: {"Authorization": f"Bearer {self.session()}"} for service_id in expected}
+        menu = self.chat("book", headers["therapist"])
+        choices = {action["value"]: action["label"] for action in self.actions(menu, "service")}
+        self.assertEqual(set(choices), {f"service:{service_id}" for service_id in expected})
+
+        used_times = set()
+        with patch.object(ClinicAssistant, "_now", return_value=datetime(2027, 1, 1, 9, tzinfo=MOSCOW)):
+            for service_id, (name, specialty) in expected.items():
+                with self.subTest(service=service_id):
+                    command = f"service:{service_id}"
+                    self.assertIn(name, choices[command])
+                    self.assertIn(specialty, choices[command])
+                    offered = self.chat(command, headers[service_id])
+                    self.assertIn(name, offered["text"])
+                    self.assertIn(services[service_id]["name"], offered["text"])
+                    slots = self.actions(offered, "b")
+                    times = {slot["label"] for slot in slots}
+                    self.assertTrue(times)
+                    self.assertTrue(used_times.isdisjoint(times))
+                    used_times.update(times)
+                    self.chat(slots[0]["value"], headers[service_id])
+                    visits = self.client.get(prefix + "/cabinet", headers=headers[service_id]).json()["visits"]
+                    self.assertEqual(len(visits), 1)
+                    self.assertEqual(visits[0]["doctor"], name)
+                    self.assertEqual(visits[0]["service_name"], services[service_id]["name"])
+                    self.assertEqual(visits[0]["amount"], services[service_id]["price"])
+                    starts_at = datetime.fromisoformat(visits[0]["starts_at"])
+                    self.assertIn(starts_at.strftime("%d.%m в %H:%M"), slots[0]["label"])
+
+    def test_first_booking_offers_future_slots_today_for_each_doctor(self):
+        headers = {"Authorization": f"Bearer {self.session()}"}
+        now = datetime(2027, 1, 1, 11, tzinfo=MOSCOW)
+        today = now.strftime("%d.%m")
+        expected = {"therapist": ["12:00", "15:00", "17:00"], "orthodontist": ["13:00", "16:00", "18:00"]}
+        with patch.object(ClinicAssistant, "_now", return_value=now):
+            for service, times in expected.items():
+                with self.subTest(service=service):
+                    options = self.actions(self.chat(f"service:{service}", headers), "b")
+                    today_slots = [option["label"] for option in options if option["label"].startswith(today)]
+                    self.assertEqual(today_slots, [f"{today} в {time} МСК" for time in times])
+
+    def test_reschedule_rejects_another_doctors_slot_and_retains_the_visit(self):
+        path = "/api/clinics/atlas/cabinet"
+        surgeon_headers = {"Authorization": f"Bearer {self.session()}"}
+        orthodontist_headers = {"Authorization": f"Bearer {self.session()}"}
+        foreign_headers = {"Authorization": f"Bearer {self.session('demo-clinic')}"}
+        self.assertTrue(self.actions(self.chat("book", foreign_headers, "demo-clinic"), "b"))
+        self.assertFalse(self.actions(self.chat("service:surgeon", foreign_headers, "demo-clinic"), "b"))
+
+        def reserve_and_find_move_slots(service, headers):
+            slot = self.actions(self.chat(f"service:{service}", headers), "b")[0]
+            visit = self.chat(slot["value"], headers)
+            move = self.actions(visit, "move")[0]
+            return self.actions(self.chat(move["value"], headers), "reslot")
+
+        with patch.object(ClinicAssistant, "_now", return_value=datetime(2027, 1, 1, 9, tzinfo=MOSCOW)):
+            own_slots = reserve_and_find_move_slots("surgeon", surgeon_headers)
+            other_slots = reserve_and_find_move_slots("orthodontist", orthodontist_headers)
+            before = self.client.get(path, headers=surgeon_headers).json()["visits"][0]
+            own_prefix, _ = own_slots[0]["value"].rsplit(":", 1)
+            _, other_slot = other_slots[0]["value"].rsplit(":", 1)
+
+            rejected = self.chat(f"{own_prefix}:{other_slot}", surgeon_headers)
+            self.assertIn("недоступно", rejected["text"].casefold())
+            self.assertEqual(self.client.get(path, headers=surgeon_headers).json()["visits"], [before])
+
+            self.chat(own_slots[0]["value"], surgeon_headers)
+            moved = self.client.get(path, headers=surgeon_headers).json()["visits"]
+            self.assertEqual(len(moved), 1)
+            new_time = datetime.fromisoformat(moved[0]["starts_at"])
+            self.assertIn(new_time.strftime("%d.%m в %H:%M"), own_slots[0]["label"])
+            self.assertNotEqual(moved[0]["starts_at"], before["starts_at"])
+            self.assertEqual(moved[0], {**before, "starts_at": moved[0]["starts_at"]})
+
+    def test_same_patient_can_choose_and_manage_visits_with_different_doctors(self):
+        headers = {"Authorization": f"Bearer {self.session()}"}
+        clinic = "/api/clinics/atlas"
+        with patch.object(ClinicAssistant, "_now", return_value=datetime(2027, 1, 1, 18, 30, tzinfo=MOSCOW)):
+            booked = {}
+            for service, doctor in (("therapist", "Анна Белова"), ("orthodontist", "Елена Волкова")):
+                offer = self.chat(f"service:{service}", headers)
+                slots = self.actions(offer, "b")
+                self.assertTrue(slots, offer["text"])
+                booking = self.chat(slots[0]["value"], headers)
+                self.assertIn(doctor, booking["text"])
+                booked[doctor] = self.actions(booking, "confirm")[0]["value"]
+
+            self.assertEqual(len({command.split(":")[1] for command in booked.values()}), 2)
+            choices = self.actions(self.chat("visits", headers), "visit")
+            self.assertEqual(len(choices), 2)
+            for doctor, confirm in booked.items():
+                with self.subTest(doctor=doctor):
+                    choice = next(choice for choice in choices if doctor in choice["label"])
+                    selected = self.chat(choice["value"], headers)
+                    self.assertIn(doctor, selected["text"])
+                    self.assertEqual(self.actions(selected, "confirm")[0]["value"], confirm)
+
+            reminder = self.client.get(clinic + "/reminder", headers=headers).json()["reminder"]
+            self.assertEqual(self.actions(reminder, "confirm")[0]["value"], booked["Анна Белова"])
+            self.chat(booked["Анна Белова"], headers)
+            visits = self.client.get(clinic + "/cabinet", headers=headers).json()["visits"]
+            self.assertEqual(len(visits), 2)
+            self.assertEqual(
+                {visit["doctor"]: visit["visit_status"] for visit in visits},
+                {"Анна Белова": "confirmed", "Елена Волкова": "scheduled"},
+            )
+            response = self.client.get(clinic + "/reminder", headers=headers)
+            reminder = response.json()["reminder"]
+            self.assertIn("Елена Волкова", reminder["text"])
+            self.assertEqual(self.actions(reminder, "confirm")[0]["value"], booked["Елена Волкова"])
+
+            pay_choices = self.actions(self.chat("pay", headers), "pay")
+            self.assertEqual(len(pay_choices), 2)
+            orthodontist_id = booked["Елена Волкова"].split(":")[1]
+            payment = next(choice for choice in pay_choices if choice["value"].split(":")[1] == orthodontist_id)
+            consent = self.chat(payment["value"], headers)
+            self.chat(self.actions(consent, "agree")[0]["value"], headers)
+            visits = self.client.get(clinic + "/cabinet", headers=headers).json()["visits"]
+            self.assertEqual(
+                {visit["doctor"]: visit["payment_status"] for visit in visits},
+                {"Анна Белова": "not_created", "Елена Волкова": "pending"},
+            )
 
     def test_widget_is_same_origin_by_default_on_all_static_paths(self):
         for path in ("/widget/chat.html", "/widget//chat.html", "/widget/%2e/chat.html", "/widget/embed.js"):
@@ -135,7 +280,7 @@ class EmbeddedAssistantTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/clinics/demo-clinic/reminder", headers=headers).status_code, 401)
         with patch.object(ClinicAssistant, "_now", return_value=datetime(2027, 1, 1, 15, tzinfo=MOSCOW)):
             self.assertIsNone(self.client.get(reminder, headers=headers).json()["reminder"])
-            slots = self.client.post(chat, json={"text": "book"}, headers=headers).json()["actions"]
+            slots = self.chat("service:therapist", headers)["actions"]
             pick = next(action["value"] for action in slots if action["value"].startswith("b:"))
             self.client.post(chat, json={"text": pick}, headers=headers).raise_for_status()
             response = self.client.get(reminder, headers=headers)
@@ -163,7 +308,8 @@ class EmbeddedAssistantTests(unittest.TestCase):
                 prefix = f"/api/clinics/{clinic}"
                 catalog = self.client.get(prefix).json()
                 service = next(item for item in catalog["services"] if item["bookable"])
-                slots = self.client.post(prefix + "/chat", headers=headers, json={"text": "book"}).json()["actions"]
+                command = f"service:{service['id']}" if clinic == "atlas" else "book"
+                slots = self.chat(command, headers, clinic)["actions"]
                 pick = next(action["value"] for action in slots if action["value"].startswith("b:"))
                 self.client.post(prefix + "/chat", headers=headers, json={"text": pick}).raise_for_status()
                 response = self.client.get(prefix + "/cabinet", headers=headers)
@@ -196,7 +342,7 @@ class EmbeddedAssistantTests(unittest.TestCase):
         def action(reply, kind):
             return next(item["value"] for item in reply["actions"] if item["value"].startswith(kind + ":"))
 
-        booked = send(action(send("book"), "b"))
+        booked = send(action(send("service:orthopaedist"), "b"))
         send(action(booked, "confirm"))
         visit = self.client.get(prefix + "/cabinet", headers=headers).json()["visits"][0]
         self.assertEqual(visit["visit_status"], "confirmed")
@@ -249,10 +395,11 @@ class EmbeddedAssistantTests(unittest.TestCase):
         self.assertEqual(self.client.get(prefix + "/cabinet", headers=headers).json(), {
             "visits": [], "phone_connected": True, "telegram_connected": False, "verified": True,
         })
-        slots = self.client.post(prefix + "/chat", headers=headers, json={"text": "book"}).json()["actions"]
+        slots = self.chat("service:surgeon", headers)["actions"]
         pick = next(action["value"] for action in slots if action["value"].startswith("b:"))
         self.client.post(prefix + "/chat", headers=headers, json={"text": pick}).raise_for_status()
         with patch("phone_auth.time.time", return_value=started + 120):
             returned = verify(self.session(), "89990000001")
         visit = self.client.post(prefix + "/chat", headers=returned, json={"text": "visits"}).json()
         self.assertIn("2 500", visit["text"])
+        self.assertIn("Марк Орлов", visit["text"])

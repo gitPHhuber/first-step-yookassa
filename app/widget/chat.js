@@ -3,6 +3,9 @@ const clinic = params.get("clinic") ?? "";
 const api = "/api/clinics/" + encodeURIComponent(clinic);
 const storageKey = "first-step.demo-session." + clinic;
 const intents = new Set(["chat", "book", "visits", "pay", "prices", "reminder"]);
+function acceptsIntent(value) {
+    return typeof value === "string" && (intents.has(value) || /^service:[a-z0-9][a-z0-9_-]{0,47}$/.test(value));
+}
 const labels = { book: "Записаться", visits: "Мои записи", pay: "Оплата", prices: "Услуги и цены", reminder: "Напоминание о приёме" };
 const channel = params.get("channel") ?? "";
 const parentOrigin = getParentOrigin();
@@ -352,14 +355,14 @@ async function connect(intent = "chat") {
 }
 
 async function openChat(intent) {
-    if (!intents.has(intent) || opening) return;
+    if (!acceptsIntent(intent) || opening) return;
     opening = true;
     try {
         if (!await authorize()) return;
         opened = true;
         if (embedded) closeButton.focus({ preventScroll: true });
         if (!ready) await connect(intent);
-        else if (intent !== "chat") await send(intent, labels[intent]);
+        else if (intent !== "chat") await send(intent, labels[intent] ?? "Записаться к выбранному врачу");
         else void refreshReminder();
     } finally { opening = false; }
 }
@@ -393,7 +396,7 @@ window.addEventListener("message", (event) => {
     if (!embedded || event.source !== window.parent || event.origin !== parentOrigin) return;
     const data = event.data;
     if (!data || data.source !== "atlas-widget" || data.clinic !== clinic || data.channel !== channel) return;
-    if (data.type === "open" && intents.has(data.intent)) void openChat(data.intent);
+    if (data.type === "open" && acceptsIntent(data.intent)) void openChat(data.intent);
     else if (data.type === "close") opened = false;
     else if (data.type === "session") void authorize();
 });
@@ -409,7 +412,7 @@ if (/^[a-z0-9][a-z0-9-]{0,62}$/.test(clinic)) {
     closeButton.hidden = !embedded;
     accessNote.hidden = embedded;
     if (embedded) void authorize().then((available) => { if (available) void refreshReminder(); });
-    else void openChat(intents.has(params.get("intent")) ? params.get("intent") : "chat");
+    else void openChat(acceptsIntent(params.get("intent")) ? params.get("intent") : "chat");
     window.setInterval(async () => { if (!document.hidden && await authorize()) void refreshReminder(); }, 60000);
 } else {
     document.querySelector("#access-message").textContent = "Проверьте код клиники в настройках виджета.";

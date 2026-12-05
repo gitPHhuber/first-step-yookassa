@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 
 MOSCOW = ZoneInfo("Europe/Moscow")
+DEFAULT_SLOT_TIMES = ("10:00", "12:00", "15:00", "17:00")
 MENU = [("Записаться", "book"), ("Услуги и цены", "prices"), ("Мои записи", "visits")]
 PRICE_STOPWORDS = {
     "сколько", "стоит", "стоят", "стоимость", "цена", "цены", "цену", "прайс", "какая",
@@ -186,6 +187,40 @@ class ClinicAssistant:
                     raise ValueError("Invalid service details")
                 if service["bookable"] and (price == 0 or service["price_kind"] != "fixed"):
                     raise ValueError("Bookable demonstration services need a positive fixed price")
+            if "doctors" in profile:
+                doctors = profile["doctors"]
+                if not isinstance(doctors, list) or not doctors:
+                    raise ValueError("Clinic doctors must be a non-empty array")
+                assigned_services = set()
+                assigned_times = set()
+                for doctor in doctors:
+                    if not isinstance(doctor, dict) or not all(
+                        isinstance(doctor.get(field), str) and doctor[field].strip()
+                        for field in ("name", "specialty", "description", "service_id")
+                    ):
+                        raise ValueError("Invalid doctor profile")
+                    service_id = doctor["service_id"]
+                    if service_id in assigned_services:
+                        raise ValueError("Each consultation must have one doctor")
+                    assigned_services.add(service_id)
+                    slot_times = doctor.get("slot_times")
+                    if not isinstance(slot_times, list) or not slot_times:
+                        raise ValueError("A doctor schedule is required")
+                    for slot_time in slot_times:
+                        if not isinstance(slot_time, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", slot_time):
+                            raise ValueError("Invalid doctor appointment time")
+                        if slot_time in assigned_times:
+                            raise ValueError("Demonstration doctors must use distinct appointment times")
+                        assigned_times.add(slot_time)
+                bookable_services = {service["id"] for service in profile["services"] if service["bookable"]}
+                if assigned_services != bookable_services:
+                    raise ValueError("Every bookable consultation must have a doctor")
+
+    @staticmethod
+    def _doctor(profile: dict, service_id: str) -> dict | None:
+        if "doctors" not in profile:
+            return {"name": profile["doctor"], "slot_times": DEFAULT_SLOT_TIMES}
+        return next((doctor for doctor in profile["doctors"] if doctor["service_id"] == service_id), None)
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -259,11 +294,16 @@ class ClinicAssistant:
                 for row in self._visits(db, clinic, patient)
             ]
 
-    def _active(self, db: sqlite3.Connection, clinic: str, patient: str, now: datetime) -> sqlite3.Row | None:
-        visits = self._visits(db, clinic, patient)
+    def _upcoming(self, db: sqlite3.Connection, clinic: str, patient: str, now: datetime) -> list[sqlite3.Row]:
+        return [
+            row for row in reversed(self._visits(db, clinic, patient))
+            if row["visit_status"] != "cancelled" and datetime.fromisoformat(row["starts_at"]) > now
+        ]
+
+    def _active(self, db: sqlite3.Connection, clinic: str, patient: str, now: datetime, service_id: str | None = None) -> sqlite3.Row | None:
         return next(
-            (row for row in reversed(visits)
-             if row["visit_status"] != "cancelled" and datetime.fromisoformat(row["starts_at"]) > now),
+            (row for row in self._upcoming(db, clinic, patient, now)
+             if service_id is None or row["service_id"] == service_id),
             None,
         )
 
@@ -288,6 +328,7 @@ class ClinicAssistant:
             ("Перенести", f"move:{context}"),
             ("Не смогу прийти", f"decline:{context}"),
             ("Учебная оплата", f"pay:{context}"),
+            ("Мои записи", "visits"),
         ])
 
     def _reminder(self, visit: sqlite3.Row, *, demonstration: bool = False) -> dict:
@@ -299,21 +340,26 @@ class ClinicAssistant:
         )
 
     def due(self, clinic: str, patient: str) -> dict | None:
-        """Return a due reminder without acknowledging its delivery."""
+        """Return the earliest due reminder without acknowledging its delivery."""
+        reminders = self.due_reminders(clinic, patient)
+        return reminders[0] if reminders else None
+
+    def due_reminders(self, clinic: str, patient: str) -> list[dict]:
+        """Return all pending reminders in appointment order without acknowledging delivery."""
         self._patient(patient)
         with self._transaction() as db:
             self._profile(db, clinic)
             now = self._now()
-            visit = self._active(db, clinic, patient, now)
-            if visit is None or visit["visit_status"] != "scheduled":
-                return None
-            if datetime.fromisoformat(visit["starts_at"]) > now + timedelta(hours=24):
-                return None
-            return {
-                "id": f"visit:{visit['id']}:{visit['revision']}:day-before",
-                "appointment_id": visit["id"],
-                **self._reminder(visit),
-            }
+            return [
+                {
+                    "id": f"visit:{visit['id']}:{visit['revision']}:day-before",
+                    "appointment_id": visit["id"],
+                    **self._reminder(visit),
+                }
+                for visit in self._upcoming(db, clinic, patient, now)
+                if visit["visit_status"] == "scheduled"
+                and datetime.fromisoformat(visit["starts_at"]) <= now + timedelta(hours=24)
+            ]
 
     def reply(self, clinic: str, patient: str, text: str, request_id: str | None = None) -> dict:
         self._patient(patient)
@@ -348,6 +394,11 @@ class ClinicAssistant:
         parts = text.split(":")
         if parts[0] == "b" and len(parts) == 2:
             return self._book(db, profile, patient, parts[1], now)
+        if parts[0] == "visit":
+            visit = self._owned_visit(db, clinic, patient, parts[1]) if len(parts) == 2 else None
+            if visit is None:
+                return answer("Эта запись недоступна. Откройте свои записи.", [("Мои записи", "visits")])
+            return self._visit_reply(visit)
         if parts[0] in ("confirm", "decline", "cancel", "move", "reslot") or (parts[0] == "pay" and len(parts) > 1):
             return self._change_visit(db, profile, patient, parts, now)
         if parts[0] == "agree" and len(parts) == 2:
@@ -370,21 +421,42 @@ class ClinicAssistant:
             return answer("Хорошо. Вы можете вернуться к записи и оплате в этом чате. Если уже выбрали время, управление визитом доступно в разделе «Мои записи».", MENU)
         if "дорого" in command:
             return answer("Стоимость консультации указана отдельно от дальнейшего лечения. План и сумму этапов врач определит после приёма. Можно посмотреть прайс или выбрать время для консультации.", [("Посмотреть цены", "prices"), ("Выбрать время", "book"), ("Я подумаю", "think")])
-        visit = self._active(db, clinic, patient, now)
+        visits = self._upcoming(db, clinic, patient, now)
+        visit = visits[0] if visits else None
         if command in ("visits", "мои записи", "записи", "мой приём", "мой прием"):
             if visit is None:
                 return answer("Предстоящих записей пока нет. Подобрать время для консультации?", [("Записаться", "book")])
+            if len(visits) > 1:
+                return answer("У вас несколько предстоящих приёмов. Выберите запись.", [
+                    (f"{row['doctor']} · {row['service_name']} · {self._when(row)}", f"visit:{row['id']}")
+                    for row in visits
+                ])
             return self._visit_reply(visit)
         if command in ("reminder", "напоминание"):
             if visit is None:
                 return answer("Чтобы показать напоминание, сначала выберите время приёма.", [("Записаться", "book")])
+            visit = next((row for row in visits if row["visit_status"] == "scheduled"), visit)
             return self._reminder(visit, demonstration=True)
-        if command == "book" or "записаться" in command or "терапевт" in command:
-            if visit is not None:
-                return self._visit_reply(visit)
+        if command == "book" or "записаться" in command or "терапевт" in command or parts[0] == "service":
             services = [service for service in profile["services"] if service["bookable"]]
             if not services:
                 return answer("В этой клинике онлайн-запись ещё готовится. Посмотрите услуги и цены.", [("Услуги и цены", "prices")])
+            multiple_doctors = len(profile.get("doctors", [])) > 1
+            if parts[0] == "service":
+                selected = next((service for service in services if len(parts) == 2 and service["id"] == parts[1]), None)
+                if selected is None:
+                    return answer("Эта консультация сейчас недоступна для онлайн-записи. Выберите врача заново.", [("Выбрать врача", "book")])
+                existing = self._active(db, clinic, patient, now, selected["id"] if multiple_doctors else None)
+                if existing is not None:
+                    return self._visit_reply(existing)
+                return self._slot_menu(db, profile, patient, selected, now)
+            if multiple_doctors:
+                return answer("Выберите врача и направление консультации.", [
+                    (f"{doctor['name']} · {doctor['specialty']}", f"service:{doctor['service_id']}")
+                    for doctor in profile["doctors"]
+                ])
+            if visit is not None:
+                return self._visit_reply(visit)
             return self._slot_menu(db, profile, patient, services[0], now)
         if command in ("start", "/start", "привет", "здравствуйте"):
             return answer(f"Здравствуйте! Я помощник клиники «{profile['name']}». Помогу узнать цены, выбрать время и пройти учебную оплату. С чего начнём?", MENU)
@@ -445,26 +517,30 @@ class ClinicAssistant:
             text += "\nОстальные позиции доступны в соответствующем направлении прайса."
         return answer(text, [("Все направления", "prices"), ("Записаться", "book")])
 
-    def _slots(self, db: sqlite3.Connection, clinic: str, now: datetime) -> list[sqlite3.Row]:
-        for day in range(1, 6):
-            for hour in (10, 12, 15, 17):
-                starts = datetime.combine(now.date() + timedelta(days=day), time(hour), tzinfo=MOSCOW)
+    def _slots(self, db: sqlite3.Connection, clinic: str, now: datetime, slot_times: list[str] | tuple[str, ...]) -> list[sqlite3.Row]:
+        for day in range(6):
+            for slot_time in slot_times:
+                starts = datetime.combine(now.date() + timedelta(days=day), time.fromisoformat(slot_time), tzinfo=MOSCOW)
                 db.execute("INSERT OR IGNORE INTO clinic_slots VALUES (?, ?, ?)", (clinic, starts.strftime("%Y%m%d%H%M"), starts.isoformat()))
-        return db.execute(
+        slots = db.execute(
             """SELECT s.* FROM clinic_slots s
                WHERE s.clinic_id = ? AND s.starts_at > ? AND s.starts_at <= ?
                AND NOT EXISTS (SELECT 1 FROM clinic_appointments a
                    WHERE a.clinic_id = s.clinic_id AND a.slot_id = s.id
                    AND a.visit_status != 'cancelled')
-               ORDER BY s.starts_at LIMIT 6""",
+               ORDER BY s.starts_at""",
             (clinic, now.isoformat(), (now + timedelta(days=5)).isoformat()),
         ).fetchall()
+        return [slot for slot in slots if datetime.fromisoformat(slot["starts_at"]).strftime("%H:%M") in slot_times][:6]
 
     def _slot_menu(self, db: sqlite3.Connection, profile: dict, patient: str, service: dict, now: datetime, visit: sqlite3.Row | None = None) -> dict:
-        slots = self._slots(db, profile["id"], now)
+        practitioner = self._doctor(profile, service["id"])
+        if practitioner is None or (visit is not None and practitioner["name"] != visit["doctor"]):
+            return answer("Расписание этого врача сейчас недоступно. Для переноса свяжитесь с администратором клиники.", [("Мои записи", "visits")])
+        slots = self._slots(db, profile["id"], now, practitioner["slot_times"])
         if visit is None:
             amount = service["price"] * 100
-            doctor = profile["doctor"]
+            doctor = practitioner["name"]
             actions = []
             for slot in slots:
                 parameters = (profile["id"], patient, service["id"], slot["id"], amount, doctor)
@@ -486,14 +562,15 @@ class ClinicAssistant:
             amount = visit["amount_kopecks"]
             doctor = visit["doctor"]
             actions = [(self._when(slot), prefix + slot["id"]) for slot in slots]
+        prompt = "Выберите свободное время." if slots else "Свободных окон на ближайшие пять дней пока нет."
         return answer(
             f"{service['name']}. Врач — {doctor}.\n"
-            f"Демонстрационная стоимость — {rubles(amount)}. Выберите свободное время.",
+            f"Демонстрационная стоимость — {rubles(amount)}. {prompt}",
             actions + [("Мои записи", "visits")],
         )
 
     @staticmethod
-    def _available(db: sqlite3.Connection, clinic: str, slot_id: str, now: datetime) -> bool:
+    def _available(db: sqlite3.Connection, clinic: str, slot_id: str, now: datetime, slot_times: list[str] | tuple[str, ...]) -> bool:
         row = db.execute(
             """SELECT s.starts_at FROM clinic_slots s WHERE s.clinic_id = ? AND s.id = ?
                AND NOT EXISTS (SELECT 1 FROM clinic_appointments a
@@ -501,7 +578,10 @@ class ClinicAssistant:
                    AND a.visit_status != 'cancelled')""",
             (clinic, slot_id),
         ).fetchone()
-        return row is not None and now < datetime.fromisoformat(row["starts_at"]) <= now + timedelta(days=5)
+        if row is None:
+            return False
+        starts = datetime.fromisoformat(row["starts_at"])
+        return now < starts <= now + timedelta(days=5) and starts.strftime("%H:%M") in slot_times
 
     def _book(self, db: sqlite3.Connection, profile: dict, patient: str, offer_id: str, now: datetime) -> dict:
         clinic = profile["id"]
@@ -513,17 +593,20 @@ class ClinicAssistant:
             return answer("Это предложение записи недоступно. Выберите время в своём чате.", [("Записаться", "book")])
         if offer["appointment_id"] is not None:
             return self._visit_reply(self._owned_visit(db, clinic, patient, offer["appointment_id"]))
-        active = self._active(db, clinic, patient, now)
+        active = self._active(db, clinic, patient, now, offer["service_id"] if len(profile.get("doctors", [])) > 1 else None)
         if active is not None:
             return self._visit_reply(active)
         service = next((service for service in profile["services"] if service["id"] == offer["service_id"] and service["bookable"]), None)
         if service is None:
             return answer("Эта услуга сейчас недоступна для онлайн-записи.", MENU)
-        if offer["amount_kopecks"] != service["price"] * 100 or offer["doctor"] != profile["doctor"]:
+        doctor = self._doctor(profile, service["id"])
+        if doctor is None:
+            return answer("Расписание врача сейчас недоступно. Выберите врача заново.", [("Выбрать врача", "book")])
+        if offer["amount_kopecks"] != service["price"] * 100 or offer["doctor"] != doctor["name"]:
             response = self._slot_menu(db, profile, patient, service, now)
             response["text"] = "Условия записи обновились. Проверьте стоимость и врача перед выбором времени.\n" + response["text"]
             return response
-        if not self._available(db, clinic, offer["slot_id"], now):
+        if not self._available(db, clinic, offer["slot_id"], now, doctor["slot_times"]):
             response = self._slot_menu(db, profile, patient, service, now)
             response["text"] = "Выбранное время уже недоступно.\n" + response["text"]
             return response
@@ -532,10 +615,10 @@ class ClinicAssistant:
             """INSERT INTO clinic_appointments
                (id, clinic_id, patient_id, slot_id, service_id, service_name, doctor, amount_kopecks, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (appointment_id, clinic, patient, offer["slot_id"], service["id"], service["name"], profile["doctor"], service["price"] * 100, now.isoformat()),
+            (appointment_id, clinic, patient, offer["slot_id"], service["id"], service["name"], doctor["name"], service["price"] * 100, now.isoformat()),
         )
         db.execute("UPDATE clinic_booking_offers SET appointment_id = ? WHERE id = ?", (appointment_id, offer_id))
-        return self._visit_reply(self._active(db, clinic, patient, now))
+        return self._visit_reply(self._owned_visit(db, clinic, patient, appointment_id))
 
     def _owned_visit(self, db: sqlite3.Connection, clinic: str, patient: str, appointment_id: str) -> sqlite3.Row | None:
         return next((row for row in self._visits(db, clinic, patient) if row["id"] == appointment_id), None)
@@ -564,9 +647,10 @@ class ClinicAssistant:
             db.execute("UPDATE clinic_payments SET status = 'cancelled' WHERE appointment_id = ? AND status = 'pending'", (visit["id"],))
         else:
             service = {"id": visit["service_id"], "name": visit["service_name"]}
-            if action == "move":
+            doctor = self._doctor(profile, visit["service_id"])
+            if action == "move" or doctor is None or doctor["name"] != visit["doctor"]:
                 return self._slot_menu(db, profile, patient, service, now, visit)
-            if not self._available(db, profile["id"], parts[3], now):
+            if not self._available(db, profile["id"], parts[3], now, doctor["slot_times"]):
                 response = self._slot_menu(db, profile, patient, service, now, visit)
                 response["text"] = "Выбранное время уже недоступно.\n" + response["text"]
                 return response
@@ -582,19 +666,25 @@ class ClinicAssistant:
 
     def _offer_payment(self, db: sqlite3.Connection, clinic: str, patient: str, now: datetime, visit: sqlite3.Row | None = None) -> dict:
         if visit is None:
-            visit = self._active(db, clinic, patient, now)
+            visits = self._upcoming(db, clinic, patient, now)
+            if len(visits) > 1:
+                return answer("Выберите запись для учебной оплаты.", [
+                    (f"{row['doctor']} · {row['service_name']} · {self._when(row)}", f"pay:{row['id']}:{row['revision']}")
+                    for row in visits
+                ])
+            visit = visits[0] if visits else None
         if visit is None:
             return answer("Для учебной оплаты сначала выберите услугу и время приёма.", [("Записаться", "book")])
         payment = db.execute("SELECT * FROM clinic_payments WHERE appointment_id = ?", (visit["id"],)).fetchone()
         if payment is not None:
-            return self._payment_reply(payment)
+            return self._payment_reply(payment, visit)
         db.execute(
             "INSERT OR IGNORE INTO clinic_payment_offers VALUES (?, ?, ?, ?)",
             (uuid4().hex, visit["id"], visit["revision"], visit["amount_kopecks"]),
         )
         offer = db.execute("SELECT id FROM clinic_payment_offers WHERE appointment_id = ? AND revision = ?", (visit["id"], visit["revision"])).fetchone()
         return answer(
-            f"{visit['service_name']}, {self._when(visit)}.\n"
+            f"{visit['service_name']}. Врач — {visit['doctor']}, {self._when(visit)}.\n"
             f"К учебной оплате — {rubles(visit['amount_kopecks'])}. Создать демонстрационный платёж на эту сумму?",
             [(f"Создать учебный платёж на {rubles(visit['amount_kopecks'])}", f"agree:{offer['id']}"), ("Позже", "think")],
         )
@@ -611,16 +701,16 @@ class ClinicAssistant:
             (uuid4().hex, visit["id"], offer["amount_kopecks"], now.isoformat()),
         )
         payment = db.execute("SELECT * FROM clinic_payments WHERE appointment_id = ?", (visit["id"],)).fetchone()
-        return self._payment_reply(payment)
+        return self._payment_reply(payment, visit)
 
-    @staticmethod
-    def _payment_reply(payment: sqlite3.Row) -> dict:
+    def _payment_reply(self, payment: sqlite3.Row, visit: sqlite3.Row) -> dict:
+        context = f"{visit['service_name']}. Врач — {visit['doctor']}, {self._when(visit)}.\n"
         if payment["status"] == "succeeded":
-            return answer(f"Учебная оплата на {rubles(payment['amount_kopecks'])} успешно завершена. Статус сохранён в записи.", [("Мои записи", "visits")])
+            return answer(context + f"Учебная оплата на {rubles(payment['amount_kopecks'])} успешно завершена. Статус сохранён в записи.", [("Мои записи", "visits")])
         if payment["status"] == "cancelled":
-            return answer("Этот учебный платёж отменён.", [("Мои записи", "visits")])
+            return answer(context + "Этот учебный платёж отменён.", [("Мои записи", "visits")])
         return answer(
-            f"Учебный платёж на {rubles(payment['amount_kopecks'])} создан и ожидает оплаты. "
+            context + f"Учебный платёж на {rubles(payment['amount_kopecks'])} создан и ожидает оплаты. "
             "Для показа используйте кнопку имитации успешной оплаты.",
             [("Сымитировать успешную оплату", f"demo:{payment['id']}"), ("Мои записи", "visits")],
         )
@@ -631,8 +721,8 @@ class ClinicAssistant:
         if visit is None:
             return answer("Этот платёж недоступен. Откройте свою запись.", [("Мои записи", "visits")])
         if payment["status"] == "succeeded":
-            return self._payment_reply(payment)
+            return self._payment_reply(payment, visit)
         if visit["visit_status"] == "cancelled" or datetime.fromisoformat(visit["starts_at"]) <= now:
             return answer("Визит отменён или его время уже наступило. Уточните оплату у администратора.", [("Мои записи", "visits")])
         db.execute("UPDATE clinic_payments SET status = 'succeeded' WHERE id = ? AND status = 'pending'", (payment_id,))
-        return self._payment_reply(db.execute("SELECT * FROM clinic_payments WHERE id = ?", (payment_id,)).fetchone())
+        return self._payment_reply(db.execute("SELECT * FROM clinic_payments WHERE id = ?", (payment_id,)).fetchone(), visit)

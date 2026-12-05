@@ -75,6 +75,26 @@ class ClinicAssistantTests(unittest.TestCase):
         self.assertEqual(appointments[0]["amount"], 2500)
         self.assertEqual(restarted.appointments("other", "alice"), [])
 
+    def test_existing_visit_and_unclaimed_offer_survive_adding_doctor_profiles(self):
+        booked = self.book()
+        existing = self.assistant.appointments("atlas", "alice")
+        pending = self.action(self.assistant.reply("atlas", "bob", "book"), "b:")
+        self.profiles[0]["doctors"] = [{
+            "name": self.profiles[0]["doctor"],
+            "specialty": "Стоматолог-терапевт",
+            "description": "Консультация стоматолога-терапевта",
+            "service_id": "therapist",
+            "slot_times": ["10:00", "12:00", "15:00", "17:00"],
+        }]
+        self.write_profiles()
+        reopened = self.new_assistant()
+
+        self.assertEqual(reopened.appointments("atlas", "alice"), existing)
+        self.assertIn(existing[0]["doctor"], reopened.reply("atlas", "bob", pending)["text"])
+        self.assertEqual(len(reopened.appointments("atlas", "bob")), 1)
+        move_menu = reopened.reply("atlas", "alice", self.action(booked, "move:"))
+        self.assertTrue(self.action(move_menu, "reslot:"))
+
     def test_same_slot_can_only_be_booked_once_under_concurrency(self):
         menu = self.assistant.reply("atlas", "alice", "book")
         slot = self.action(menu, "b:")
@@ -214,7 +234,10 @@ class ClinicAssistantTests(unittest.TestCase):
         self.assertEqual(record["visit_status"], "cancelled")
 
     def test_reminder_window_identity_and_acknowledgement(self):
-        self.book()
+        tomorrow = self.now + timedelta(days=1)
+        slots = self.assistant.reply("atlas", "alice", "book")["actions"]
+        pick = next(slot["value"] for slot in slots if slot["label"] == f"{tomorrow:%d.%m} в 10:00 МСК")
+        self.assistant.reply("atlas", "alice", pick)
         self.assertIsNone(self.assistant.due("atlas", "alice"))
         example = self.assistant.reply("atlas", "alice", "напоминание")
         self.assertIn("Пример напоминания", example["text"])

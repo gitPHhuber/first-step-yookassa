@@ -3,12 +3,42 @@
     "id": "atlas",
     "name": "АТЛАС",
     "doctor": "Анна Белова",
+    "doctors": [
+      {
+        "name": "Анна Белова",
+        "specialty": "Стоматолог-терапевт",
+        "service_id": "therapist",
+        "description": "Поможет разобраться с чувствительностью зубов, лечением кариеса и корневых каналов. На консультации можно обсудить состояние зубов и дальнейший план лечения.",
+        "slot_times": ["10:00", "12:00", "15:00", "17:00"]
+      },
+      {
+        "name": "Марк Орлов",
+        "specialty": "Стоматолог-хирург",
+        "service_id": "surgeon",
+        "description": "Консультирует по удалению зубов и хирургическим этапам имплантации. Объяснит, какая диагностика нужна для планирования вмешательства.",
+        "slot_times": ["10:30", "12:30", "15:30", "17:30"]
+      },
+      {
+        "name": "Елена Волкова",
+        "specialty": "Ортодонт",
+        "service_id": "orthodontist",
+        "description": "Занимается положением зубов и прикусом. На первом приёме можно обсудить брекеты, элайнеры и обследование для составления плана коррекции.",
+        "slot_times": ["11:00", "13:00", "16:00", "18:00"]
+      },
+      {
+        "name": "Павел Соколов",
+        "specialty": "Стоматолог-ортопед",
+        "service_id": "orthopaedist",
+        "description": "Консультирует по восстановлению зубов коронками, винирами и протезами. Поможет обсудить конструкцию, материалы и последовательность протезирования.",
+        "slot_times": ["11:30", "13:30", "16:30", "18:30"]
+      }
+    ],
     "services": [
       {"id": "therapist", "name": "Консультация стоматолога-терапевта", "category": "Консультации", "price": 2500, "price_kind": "fixed", "bookable": true},
       {"id": "online-consultation", "name": "Онлайн-консультация стоматолога", "category": "Консультации", "price": 2500, "price_kind": "fixed", "bookable": false},
-      {"id": "orthopaedist", "name": "Консультация стоматолога-ортопеда", "category": "Консультации", "price": 2500, "price_kind": "fixed", "bookable": false},
-      {"id": "surgeon", "name": "Консультация стоматолога-хирурга", "category": "Консультации", "price": 2500, "price_kind": "fixed", "bookable": false},
-      {"id": "orthodontist", "name": "Первичная консультация ортодонта", "category": "Консультации", "price": 2500, "price_kind": "fixed", "bookable": false},
+      {"id": "orthopaedist", "name": "Консультация стоматолога-ортопеда", "category": "Консультации", "price": 2500, "price_kind": "fixed", "bookable": true},
+      {"id": "surgeon", "name": "Консультация стоматолога-хирурга", "category": "Консультации", "price": 2500, "price_kind": "fixed", "bookable": true},
+      {"id": "orthodontist", "name": "Первичная консультация ортодонта", "category": "Консультации", "price": 2500, "price_kind": "fixed", "bookable": true},
       {"id": "orthodontist-repeat", "name": "Повторная консультация ортодонта", "category": "Консультации", "price": 2000, "price_kind": "fixed", "bookable": false},
       {"id": "cone-beam-ct", "name": "Конусно-лучевая КТ", "category": "Диагностика", "price": 5500, "price_kind": "fixed", "bookable": false},
       {"id": "hygiene", "name": "Профессиональная гигиена зубов", "category": "Профилактика и гигиена", "price": 14900, "price_kind": "from", "bookable": false},

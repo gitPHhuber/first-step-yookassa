@@ -40,7 +40,7 @@ class FakeAssistant:
     def __init__(self):
         self.calls = []
         self.cache = {}
-        self.reminder = None
+        self.reminders = []
         self.response = {"text": "Выберите действие", "actions": [{"label": "Записаться", "value": "book"}]}
 
     def reply(self, clinic, patient, text, request_id=None):
@@ -50,8 +50,8 @@ class FakeAssistant:
             self.cache[key] = dict(self.response)
         return self.cache[key]
 
-    def due(self, clinic, patient):
-        return self.reminder
+    def due_reminders(self, clinic, patient):
+        return self.reminders
 
 
 class FakeIdentities:
@@ -237,26 +237,51 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(status, "failed")
 
     def test_reminder_sent_once_across_restarts(self):
-        self.identities.accounts["42"] = "patient-42"
-        self.assistant.reminder = {"id": "visit:5:1:day-before", "text": "Вы придёте?", "actions": [{"label": "Да", "value": "confirm:5"}]}
+        reminder = {"id": "visit:5:1:day-before", "text": "Вы придёте?", "actions": [{"label": "Да", "value": "confirm:5"}]}
+        self.assistant.reminders = [reminder]
         self.adapter.queue_reminders()
         self.adapter.flush()
         self.adapter.store = TelegramStore(self.path, "123:atlas")
         self.adapter.queue_reminders()
         self.adapter.flush()
         self.assertEqual(len(self.requests), 1)
-        self.assistant.reminder = dict(self.assistant.reminder, id="visit:5:2:day-before")
+        self.assistant.reminders = [dict(reminder, id="visit:5:2:day-before")]
         self.adapter.queue_reminders()
         self.adapter.flush()
         self.assertEqual(len(self.requests), 2)
 
     def test_cancelled_reminder_is_not_delivered(self):
-        self.identities.accounts["42"] = "patient-42"
-        self.assistant.reminder = {"id": "visit:5:1:day-before", "text": "Вы придёте?", "actions": []}
+        cancelled = {"id": "visit:5:1:day-before", "text": "Отменённый визит", "actions": []}
+        scheduled = {"id": "visit:6:1:day-before", "text": "Предстоящий визит", "actions": []}
+        self.assistant.reminders = [cancelled, scheduled]
         self.adapter.queue_reminders()
-        self.assistant.reminder = None
+        self.assistant.reminders = [scheduled]
         self.adapter.flush()
-        self.assertEqual(self.requests, [])
+        self.assertEqual(self.requests, [("sendMessage", {"chat_id": "42", "text": scheduled["text"]})])
+        self.assertEqual(self.store.pending(), [])
+
+    def test_reminders_for_two_visits_retry_independently_across_restarts(self):
+        first = {"id": "visit:5:1:day-before", "text": "Визит к терапевту", "actions": []}
+        second = {"id": "visit:6:1:day-before", "text": "Визит к ортодонту", "actions": []}
+        self.assistant.reminders = [first, second]
+        self.adapter.queue_reminders()
+        self.responses.extend([
+            httpx.Response(200, json={"ok": True, "result": {"message_id": 10}}),
+            httpx.ReadTimeout("Temporary transport error"),
+        ])
+        with self.assertRaises(TelegramError):
+            self.adapter.flush()
+        self.assertEqual([delivery["reminder_id"] for delivery in self.store.pending()], [second["id"]])
+
+        self.adapter.store = TelegramStore(self.path, "123:atlas")
+        self.adapter.queue_reminders()
+        self.adapter.flush()
+        self.adapter.queue_reminders()
+        self.adapter.flush()
+        self.assertEqual(
+            [payload["text"] for _, payload in self.requests],
+            [first["text"], second["text"], second["text"]],
+        )
         self.assertEqual(self.store.pending(), [])
 
     def test_long_text_is_split_without_losing_content(self):
@@ -299,8 +324,9 @@ class TelegramTests(unittest.TestCase):
         identities = IdentityStore(self.path)
         session = identities.new_session("atlas")
         patient = identities.web_patient("atlas", session)
-        slots = assistant.reply("atlas", patient, "book")
-        assistant.reply("atlas", patient, slots["actions"][0]["value"])
+        slots = assistant.reply("atlas", patient, "service:orthodontist")
+        selected = next(action["value"] for action in slots["actions"] if action["value"].startswith("b:"))
+        assistant.reply("atlas", patient, selected)
         expected = assistant.appointments("atlas", patient)
         code = identities.link_code("atlas", patient)
         self.adapter = TelegramAdapter("atlas", assistant, identities, self.store, self.api)
@@ -310,7 +336,7 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(identities.lookup_telegram("atlas", "42"), patient)
         self.send(message(3, "visits"))
         self.assertEqual(assistant.appointments("atlas", patient), expected)
-        self.assertIn("Анна Белова", self.requests[-1][1]["text"])
+        self.assertIn("Елена Волкова", self.requests[-1][1]["text"])
 
 
 if __name__ == "__main__":

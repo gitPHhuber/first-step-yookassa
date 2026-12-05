@@ -33,7 +33,7 @@ class Assistant(Protocol):
         self, clinic: str, patient: str, text: str, request_id: str | None = None
     ) -> dict[str, Any]: ...
 
-    def due(self, clinic: str, patient: str) -> dict[str, Any] | None: ...
+    def due_reminders(self, clinic: str, patient: str) -> list[dict[str, Any]]: ...
 
 
 class Identities(Protocol):
@@ -336,8 +336,7 @@ class TelegramAdapter:
 
     def queue_reminders(self) -> None:
         for telegram_id, patient in self.identities.telegram_accounts(self.clinic):
-            reminder = self.assistant.due(self.clinic, patient)
-            if reminder:
+            for reminder in self.assistant.due_reminders(self.clinic, patient):
                 reminder_id = str(reminder["id"])
                 self.store.prepare(
                     f"reminder:{patient}:{reminder_id}", telegram_id, patient, reminder,
@@ -348,8 +347,8 @@ class TelegramAdapter:
         for delivery in self.store.pending():
             event_id = delivery["event_id"]
             if delivery["reminder_id"]:
-                current = self.assistant.due(self.clinic, delivery["patient"])
-                if not current or str(current["id"]) != delivery["reminder_id"]:
+                current = self.assistant.due_reminders(self.clinic, delivery["patient"])
+                if all(str(reminder["id"]) != delivery["reminder_id"] for reminder in current):
                     self.store.progress(event_id, delivery["position"], "superseded")
                     continue
             requests = json.loads(delivery["requests"])
