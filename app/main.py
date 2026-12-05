@@ -15,7 +15,7 @@ from dialog import Dialog, chat_router
 from model import Model
 from http_policy import public_origin, validate_origin
 from order_dialog import OrderDialog
-from worker import Worker
+from mandates import AutoWorker
 from service import HERE, Service, Store
 
 
@@ -45,7 +45,7 @@ def app_factory(*, interval: float = 5) -> FastAPI:
     origin = validate_origin(os.getenv('PUBLIC_BASE_URL', ''))
     service = Service(store, os.getenv("YOOKASSA_DEMO") == "1", os.getenv("DEMO_START_DATE", ""))
 
-    worker = Worker(service)
+    worker = AutoWorker(service)
 
     @asynccontextmanager
     async def lifespan(app):

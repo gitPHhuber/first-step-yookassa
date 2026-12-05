@@ -169,6 +169,7 @@ class OrderDialog:
                                        row for row in parts if row["stage_index"] == 0
                                    )])),
         )
+        view["mandates"] = self.sales.mandates(root["id"])
         if root["status"] != "canceled" or not view["offer_id"]:
             offer = json.loads(root["offer"])
             if parts:
@@ -199,6 +200,8 @@ class OrderDialog:
             for row in ledger if row["remote_id"] and row["status"] in {"pending", "succeeded"}
             and row["remote_id"] not in actual_refund_receipts
         )
+        if plan and plan["status"] == "active" and not self.sales.terms_match(plan, self.service.shops[chat["shop"]]):
+            block = True
         if not block and (not state.get("closed") or plan and plan["status"] == "active") and (
             not plan or plan["status"] == "active"
         ):

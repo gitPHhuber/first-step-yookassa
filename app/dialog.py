@@ -136,7 +136,7 @@ class ChatOpen(BaseModel):
 class Turn(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
-    op: Literal["send", "quote", "confirm", "check"] = "send"
+    op: Literal["send", "quote", "confirm", "check", "reconfirm"] = "send"
     text: str = Field(default="", max_length=1200)
     stage: str | None = Field(default=None, max_length=80)
     slot: str | None = Field(default=None, max_length=20)
@@ -147,7 +147,7 @@ class Turn(BaseModel):
 
     @model_validator(mode="after")
     def required_fields(self):
-        if self.op == "send" and not self.text:
+        if self.op in {"send", "reconfirm"} and not self.text:
             raise ValueError("Введите сообщение")
         if self.op == "confirm" and not (self.offer_id and self.mode and self.email):
             raise ValueError("Подтвердите расчёт, способ оплаты и почту")
@@ -280,7 +280,7 @@ class Dialog:
             chat, shop, state = self.chat(chat_id)
             display = {
                 "check": "Проверьте оплату", "confirm": "Согласен с этапом, датой и суммой",
-                "quote": "Выбрать дату" if turn.slot else "Посчитать аванс", "send": turn.text,
+                "quote": "Выбрать дату" if turn.slot else "Посчитать аванс", "send": turn.text, "reconfirm": turn.text,
             }[turn.op]
             card = CARD.search(display)
             cleaned = CARD.sub("[скрыто]", display)
@@ -313,6 +313,14 @@ class Dialog:
                 return self.orders.check(chat, shop, state, root, text, expired=local == "expired",
                                          dispute=local == "dispute")
             return "Подтверждения пока нет. Дата не закреплена."
+        if self.orders:
+            sales = self.orders.sales
+            if turn.op == "reconfirm":
+                return sales.consent(chat_id, turn.mandate_ids, reconfirm_text=turn.text)
+            if turn.op == "send" and AGREE.fullmatch(text) and (
+                turn.mandate_ids or (root and sales.mandates(root["id"]))
+            ):
+                return sales.consent(chat_id, turn.mandate_ids)
         if state.get("closed"):
             return "Мы уже закончили разговор."
         if self.obstructed(chat_id) and local not in STOP:
