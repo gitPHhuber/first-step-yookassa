@@ -201,6 +201,8 @@ class Service:
             with self.store.db(write=True) as db:
                 db.execute("INSERT OR IGNORE INTO clock(id,stamp,origin) VALUES(1,?,?)", (stamp, time.time()))
         if self.demo:
+            self.tokens.update((shop_id, f"first-step-training-{shop_id}")
+                               for shop_id in self.shops if shop_id != "quiet")
             today = moscow_day(self.now())
             for shop in self.shops.values():
                 if shop.demo_minutes:

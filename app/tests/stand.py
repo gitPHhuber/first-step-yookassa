@@ -34,7 +34,7 @@ class Stand:
         }
         try:
             with patch.dict(os.environ, env):
-                self.app = app_factory()
+                self.app = app_factory(interval=0)
             self.service = self.app.state.service
             self.store = self.service.store
             self.demo = self.app.state.demo

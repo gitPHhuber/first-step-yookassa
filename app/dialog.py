@@ -416,7 +416,7 @@ class Dialog:
         state.update(stage=stage.id, suggest_stages=False)
         if re.search(r"целиком|всю операцию|всю двадцатку|всю сумм|полностью", text):
             amount = stage.price
-        if price is not None or named and amount == stage.price and not re.search(r"внес|аван[сc]|сейчас|заплач|целиком|полностью", text):
+        elif price is not None or named and amount == stage.price and not re.search(r"внес|аван[сc]|сейчас|заплач|целиком|полностью", text):
             amount = None
         if local in {"explain", "wait"} and amount is not None:
             if not stage.minimum <= amount <= stage.price or re.search(r"сверх|сверху|входит", text):

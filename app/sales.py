@@ -2,6 +2,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from uuid import uuid4
@@ -84,7 +85,7 @@ def receipt(plan, name: str, amount: int | Decimal) -> dict:
 
 
 class Sales:
-    first_modes = {"link"}
+    first_modes = {"link", "invoice"}
 
     def __init__(self, service):
         self.service = service
@@ -335,40 +336,61 @@ class Sales:
             return payment["url"]
         return None
 
-    def request_payment(self, order_id: str, mode: str | None = None):
+    def request_payment(self, order_id: str, mode: str | None = None, *, mandate=None):
         with self.store.lock:
             order = self.order(order_id)
             if not order or order["verified_at"] is not None:
                 return order
             previous = self.attempt(order_id)
-            if previous:
+            if previous and (previous["status"] != "canceled" or mode is None or previous["mode"] == mode):
                 return self.check(order_id)
             plan = self._plan(order_id)
             if not plan or plan["status"] != "active" or self._blocked(order["chat_id"]):
                 return order
-            if self._part(order_id) or order["status"] != "new":
+            part = self._part(order_id)
+            choice = self._payment_mode(order, plan, part, mode, mandate)
+            if choice is None:
                 return order
-            mode = mode or plan["first_mode"]
-            if mode != "first" or mode != plan["first_mode"]:
-                return order
+            mode, kind = choice
             shop = self.service.shops[order["shop"]]
             now = self.service.now()
             if not self.terms_match(plan, shop):
                 self._terms_changed(order, plan, now)
                 return order
-            if order["expires"] <= now:
+            approved = shop.require_link_approval if kind == "link" else shop.require_auto_approval
+            root_time_valid = moscow_day(now) <= date.fromisoformat(order["slot"]) if approved else order["expires"] > now
+            if part is None and not root_time_valid:
                 with self.store.db(write=True) as db:
-                    db.execute("UPDATE orders SET status='canceled' WHERE id=?", (order_id,))
+                    db.execute("UPDATE orders SET status='canceled',approval_needed=NULL WHERE id=?", (order_id,))
                 return self.order(order_id)
-            expires = now + shop.link_minutes * 60
+            expires = self._attempt_expires(order, plan, part, mode, mandate, now)
+            if expires <= now or self.remaining.get() == 0:
+                return order
             attempt_id = uuid4().hex
-            description = f"ПШ:{shop.id}:{order_id}:0:{mode}"
+            description = f"ПШ:{shop.id}:{plan['id']}:{part['seq'] if part else 0}:{mode}"
+            needs_approval = False
             with self.store.db(write=True) as db:
-                db.execute(
-                    "INSERT INTO attempts(id,order_id,mode,created,expires,description) VALUES(?,?,?,?,?,?)",
-                    (attempt_id, order_id, mode, now, expires, description),
-                )
-                db.execute("UPDATE orders SET status='creating',expires=? WHERE id=?", (expires, order_id))
+                if approved and not db.execute(
+                    "SELECT 1 FROM payment_approvals WHERE order_id=? AND kind=?", (order_id, kind),
+                ).fetchone():
+                    db.execute("UPDATE orders SET approval_needed=? WHERE id=?", (kind, order_id))
+                    needs_approval = True
+                elif db.execute(
+                    "SELECT 1 FROM attempts WHERE order_id=? AND mode=?", (order_id, mode),
+                ).fetchone():
+                    return order
+                else:
+                    db.execute("DELETE FROM payment_approvals WHERE order_id=? AND kind=?", (order_id, kind))
+                    db.execute(
+                        "INSERT INTO attempts(id,order_id,mode,created,expires,description,mandate_id) VALUES(?,?,?,?,?,?,?)",
+                        (attempt_id, order_id, mode, now, expires, description, mandate["id"] if mandate is not None else None),
+                    )
+                    db.execute("UPDATE orders SET status='creating',expires=?,approval_needed=NULL WHERE id=?", (expires, order_id))
+            if needs_approval:
+                if order["approval_needed"] != kind:
+                    self.decision(order["chat_id"], "Жду подтверждения продавца",
+                                  "Такой платёж проверяет менеджер", "Правило подтверждений магазина", order_id)
+                return self.order(order_id)
             attempt = self.attempt(order_id)
             try:
                 self._send(order, plan, attempt)
@@ -380,16 +402,58 @@ class Sales:
                 return self._suspicious(order, "mismatch")
             return self.check(order_id)
 
+    def _payment_mode(self, order, plan, part, mode, mandate):
+        if part is None:
+            mode = mode or plan["first_mode"]
+            if order["status"] == "new" and mode in {"first", "invoice"} and mode == plan["first_mode"]:
+                return mode, "link"
+            return None
+        now = self.service.now()
+        if (
+            mode in {None, "link"} and order["status"] == "scheduled" and part["stage_confirmed"]
+            and now >= part["due"] and moscow_day(now) < date.fromisoformat(part["service_day"])
+            and self._booked(plan["id"])
+            and next((item["id"] for item in self.parts(plan["id"]) if item["verified_at"] is None), None) == order["id"]
+        ):
+            return "link", "link"
+        return None
+
+    def _attempt_expires(self, order, plan, part, mode, mandate, now):
+        return now + self.service.shops[order["shop"]].link_minutes * 60
+
     def _send(self, order, plan, attempt):
         args = {
             "amount": money(order["amount"]),
             "description": self.description(order, attempt),
             "receipt": receipt(plan, json.loads(order["offer"])["name"], order["amount"]),
-            "save_payment_method": "none",
         }
-        operation = self.mcp(order["shop"], order["chat_id"], order["id"], "create_payment", args)
+        if attempt["mode"] == "invoice":
+            args["expires_at"] = iso(attempt["expires"])
+            args["cart"] = [{"description": args["receipt"]["items"][0]["description"], "price": args["amount"], "quantity": 1}]
+            tool = "create_invoice"
+        else:
+            args["save_payment_method"] = "none"
+            tool = "create_payment"
+        operation = self.mcp(order["shop"], order["chat_id"], order["id"], tool, args)
         self._match(order, operation, description=args["description"])
         self._attach_remote(order, attempt, operation)
+
+    def _read_invoice(self, order, attempt):
+        invoice_id = attempt["remote_id"]
+        if not invoice_id:
+            raise MCPError("Счёт требует ручной сверки")
+        invoice = self.mcp(order["shop"], order["chat_id"], order["id"], "get_invoice", {"id": invoice_id})
+        self._match(order, invoice, description=self.description(order, attempt), expected_id=invoice_id)
+        if invoice.related_id:
+            payment = self._read_payment(order, invoice.related_id, None)
+            if payment.status == "succeeded":
+                return payment
+            return replace(invoice, status=payment.status)
+        if invoice.status in {"canceled", "expired"}:
+            return replace(invoice, status="canceled")
+        if invoice.status in {"succeeded", "paid"}:
+            raise MCPError("Для счёта не найден связанный платёж")
+        return replace(invoice, status="pending")
 
     @staticmethod
     def _match(order, operation, *, description=None, expected_id=None):
@@ -440,6 +504,8 @@ class Sales:
         return operation
 
     def _resolve(self, order, plan, attempt, search):
+        if attempt and attempt["mode"] == "invoice":
+            return self._read_invoice(order, attempt)
         description = self.description(order, attempt)
         remote = attempt["remote_id"] if attempt else order["payment_id"]
         if not remote:
@@ -449,7 +515,7 @@ class Sales:
                 remote = found.id
                 self.decision(order["chat_id"], "Нашёл платёж после обрыва",
                               f"Код части {description} уже есть в ЮKassa", "Новый платёж не создаю", order["id"])
-            elif (attempt["mode"] == "first" and attempt["expires"] > self.service.now()
+            elif (attempt["mode"] in {"first", "first_save", "link", "fallback"} and attempt["expires"] > self.service.now()
                   and plan and plan["status"] == "active" and not self._blocked(order["chat_id"])
                   and self.terms_match(plan, self.service.shops[order["shop"]])):
                 # No operation matched on any page. Reissue only a manual link.
@@ -516,6 +582,8 @@ class Sales:
                                (operation.status, operation.url, attempt["id"]))
                 if operation.status != "succeeded":
                     db.execute("UPDATE orders SET status=? WHERE id=?", (operation.status, order_id))
+                    if operation.status == "canceled" and (attempt is None or attempt["status"] != "canceled"):
+                        self._after_canceled(db, order, plan, part, attempt, operation, now)
                     return
                 db.execute("UPDATE orders SET status='succeeded',payment_id=?,verified_at=? WHERE id=?",
                            (operation.id, now, order_id))
@@ -540,9 +608,61 @@ class Sales:
                         "WHERE part_id=? AND status IN ('pending','active')",
                         (attempt["mandate_id"] if attempt else None, order_id),
                     )
+                if plan and plan["status"] == "active" and allowed and self._stage_has_booking(db, plan["id"]):
+                    root = db.execute("SELECT * FROM orders WHERE id=?", (plan["id"],)).fetchone()
+                    group = self._stages(db, plan, root)
+                    index = self._stage_index(plan, root, part)
+                    if index in group and group[index]["paid"]:
+                        message += f"\nЭтап «{group[index]['name']}» подтверждён."
+                    suffix = self._after_succeeded(db, order, plan, part, attempt, operation, now)
+                    if suffix:
+                        message += f"\n{suffix}"
                 self._message(db, chat_id, message)
         except sqlite3.IntegrityError:
             raise PaymentMismatch from None
+
+    def _after_succeeded(self, db, order, plan, part, attempt, operation, now):
+        return None
+
+    def _after_canceled(self, db, order, plan, part, attempt, operation, now):
+        pass
+
+    @staticmethod
+    def _stage_has_booking(db, plan_id):
+        return db.execute("SELECT 1 FROM bookings WHERE order_id=?", (plan_id,)).fetchone() is not None
+
+    def _stage_index(self, plan, root, part):
+        if part is None:
+            return 0
+        if part["stage_index"] is not None:
+            return part["stage_index"]
+        shop = Shop.model_validate_json(plan["terms"])
+        parts = schedule(shop, json.loads(root["offer"]), date.fromisoformat(root["slot"]), root["created"])
+        match = next((p for p in parts if p["seq"] == part["seq"]), None)
+        return match["stage_index"] if match else -part["seq"]
+
+    def _stages(self, db, plan, root):
+        offer = json.loads(root["offer"])
+        groups = {0: {"name": offer["name"], "service_day": root["slot"], "paid": root["verified_at"] is not None}}
+        parts = db.execute(
+            "SELECT i.*,o.verified_at FROM installments i JOIN orders o ON o.id=i.id WHERE plan_id=? ORDER BY seq",
+            (root["id"],),
+        )
+        for part in parts:
+            index = self._stage_index(plan, root, part)
+            name = offer["parts"][index]["name"] if 0 <= index < len(offer["parts"]) else part["name"]
+            group = groups.setdefault(index, {"name": name, "service_day": part["service_day"], "paid": True})
+            group["paid"] = group["paid"] and part["verified_at"] is not None
+            group["service_day"] = max(group["service_day"], part["service_day"])
+        return groups
+
+    def stages_paid(self, root_id: str) -> dict[int, bool]:
+        plan = self._plan(root_id)
+        root = self.order(root_id)
+        if plan is None or root is None:
+            return {}
+        with self.store.db() as db:
+            return {index: group["paid"] for index, group in self._stages(db, plan, root).items()}
 
     @staticmethod
     def _book(db, order, shop, now):
