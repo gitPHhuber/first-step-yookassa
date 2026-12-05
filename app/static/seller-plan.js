@@ -30,6 +30,15 @@ function message(id, text = "") {
 function endpoint() { return "/api/seller/treatment/" + encodeURIComponent(shop.value); }
 function rub(value) { return price.format(value) + " ₽"; }
 function dateLabel(value) { return day.format(new Date(value + "T00:00:00Z")); }
+function capitalize(value) { return value.charAt(0).toLocaleUpperCase("ru") + value.slice(1); }
+function sendLabel(patient) {
+  const first = capitalize(patient.trim().split(/\s+/, 1)[0]);
+  // shortcut: the common first-name endings below have unambiguous forms; use a neutral label for other names.
+  const ending = /ия$/iu.test(first) ? "и"
+    : /[ая]$/iu.test(first) ? "е"
+    : /й$/iu.test(first) ? "ю" : null;
+  return ending ? `Отправить ${first.slice(0, -1)}${ending} в Telegram` : `Отправить в Telegram · ${first}`;
+}
 function shiftDate(value, days) {
   return new Date(Date.parse(value + "T00:00:00Z") + days * 86_400_000).toISOString().slice(0, 10);
 }
@@ -66,7 +75,7 @@ function resetDraft() {
   revision++;
   draft = issued = issueCode = null;
   contactChecking = false;
-  get("draft").hidden = get("share").hidden = true;
+  get("result").hidden = get("draft").hidden = get("share").hidden = true;
   for (const id of ["error", "done", "progress"]) message(id);
 }
 
@@ -98,10 +107,9 @@ function updateDraft() {
     : !balanced ? "Суммы платежей должны сходиться с итогом"
     : !ordered ? "Проверьте даты и порядок этапов" : "";
   message("invalid", error);
-  message("known", draft.contact
-    ? `Чат «${draft.patient}» уже связан с планом от ${day.format(new Date(draft.contact.created * 1000))}, новый план придёт туда`
-    : "");
-  confirmPlan.textContent = draft.contact ? "Отправить план в Telegram" : "Подготовить QR и ссылку";
+  get("known").hidden = !draft.contact;
+  if (draft.contact) get("known-text").textContent = "У пациента уже есть чат с клиникой в Telegram";
+  get("confirm-label").textContent = draft.contact ? sendLabel(draft.patient) : "Выдать план пациенту";
   confirmPlan.disabled = !valid || confirming || contactChecking;
 }
 
@@ -122,19 +130,17 @@ async function updateContact(value) {
 
 function edit(node, target, key, label) {
   const money = ["total", "advance", "amount"].includes(key);
+  const needsCapital = key === "service" || key === "name";
   const format = () => {
     const value = target[key];
     if (value == null || value === "") {
       node.textContent = key === "total" ? "Укажите сумму" : label;
       return;
     }
-    if (key === "total") {
-      node.textContent = price.format(value) + " ";
-      node.append(el("span", "₽", "cur"));
-    } else {
-      node.textContent = money ? rub(value) : key === "date" ? dateLabel(value) : value;
-    }
+    node.textContent = money ? rub(value) : key === "date" ? dateLabel(value) : value;
   };
+  if (needsCapital) target[key] = capitalize(target[key]);
+  node.classList.add("ed");
   node.contentEditable = "plaintext-only";
   node.setAttribute("role", "textbox");
   node.setAttribute("aria-label", label);
@@ -148,7 +154,8 @@ function edit(node, target, key, label) {
   });
   node.addEventListener("input", () => {
     const value = node.textContent.trim();
-    target[key] = money ? amountInput(value) : key === "date" ? dateInput(value) : value;
+    target[key] = money ? amountInput(value) : key === "date" ? dateInput(value)
+      : needsCapital ? capitalize(value) : value;
     issueCode = null;
     if (key === "patient" && target[key] !== previous) {
       target.contact = null;
@@ -175,31 +182,36 @@ function renderDraft(value) {
   editors = [];
   get("facts").replaceChildren(...[["patient", "Пациент"], ["doctor", "Врач"], ["service", "Лечение"],
     ["total", "Вся сумма"]].map(([key, label]) => {
-    const item = el("div");
-    item.append(el("dt", label), edit(el("dd", "", key === "total" ? "num" : ""), value, key, label));
+    const item = el("div", "", key === "total" ? "plan-total" : "");
+    item.append(el("dt", label, "cap"), edit(el("dd", "", key === "total" ? "money" : ""), value, key, label));
     return item;
   }));
-  const first = el("li", "", "next");
-  first.append(edit(el("span", "", "pl-sum"), value, "advance", "Первый платёж"),
-    el("span", "Первый платёж", "pl-what"), el("span", "Сегодня, закрепляет дату первого этапа", "pl-when"));
+  const first = el("li", "", "plan-stage");
+  const advance = el("div", "", "plan-stage-amount");
+  advance.append(edit(el("span", "", "money"), value, "advance", "Первый платёж"));
+  first.append(el("div", "Первый платёж", "plan-stage-name"), advance,
+    el("p", "Закрепляет дату первого этапа"), el("p", "Оплата сегодня"));
   get("line").replaceChildren(first, ...value.stages.map((stage, index) => {
-    const item = el("li");
-    const name = edit(el("span", "", "pl-what"), stage, "name", `Этап ${index + 1}`);
+    const item = el("li", "", "plan-stage");
+    const name = el("div", "", "plan-stage-name");
+    name.append(edit(el("span"), stage, "name", `Этап ${index + 1}`));
+    const amount = el("div", "", "plan-stage-amount");
+    amount.append(edit(el("span", "", "money"), stage, "amount", `Оплата этапа ${index + 1}`));
     const date = edit(el("span"), stage, "date", `Дата этапа ${index + 1}`);
-    const caption = el("span", "", "pl-when");
-    const due = document.createTextNode("");
+    const due = el("p");
+    const visit = el("p", "Приём ");
+    visit.append(date);
     function showDate() {
-      due.textContent = stage.date
-        ? `Оплата до ${dateLabel(shiftDate(stage.date, -settings.lead_days))}, ${stage.name.toLocaleLowerCase("ru")} ` : "";
+      due.hidden = !stage.date || stage.date < settings.today;
+      if (!due.hidden) due.textContent = `Оплата до ${dateLabel(shiftDate(stage.date, -settings.lead_days))}`;
     }
-    name.addEventListener("input", showDate);
     date.addEventListener("input", showDate);
     showDate();
-    caption.append(due, date);
-    item.append(edit(el("span", "", "pl-sum"), stage, "amount", `Оплата этапа ${index + 1}`), name, caption);
+    item.append(name, amount, due, visit);
     return item;
   }));
-  get("draft").hidden = get("go").hidden = false;
+  get("review-title").textContent = "Проверьте план";
+  get("result").hidden = get("draft").hidden = get("go").hidden = get("edit-hint").hidden = false;
   updateDraft();
 }
 
@@ -226,15 +238,20 @@ function planState(plan) {
   if (plan.stopped) return "Переписка остановлена";
   if (plan.received >= plan.total) return "План оплачен";
   if (plan.first_paid) return plan.received > plan.first_paid
-    ? `Оплачено ${rub(plan.received)} из ${rub(plan.total)}` : `Первый платёж ${rub(plan.first_paid)} оплачен`;
-  if (plan.waiting) {
-    const next = new Date((plan.follow_sent ? plan.offer_at : plan.follow_at) * 1000);
-    return next.getTime() > settings.now * 1000 && moscowDay.format(next) === shiftDate(settings.today, 1)
-      ? `Думает, напомним завтра в ${moscowTime.format(next)}` : "Думает";
-  }
+    ? "Оплата по этапам" : "Первый платёж получен";
+  if (plan.waiting) return "Ждём ответа";
   if (plan.opened) return "План открыт";
   if (plan.telegram_queued) return "Ссылка в очереди Telegram";
   return plan.web_url ? "План ещё не открыли" : "Ссылка истекла";
+}
+
+function planNote(plan) {
+  if (plan.stopped || plan.received >= plan.total) return "";
+  if (plan.first_paid) return `Получено ${rub(plan.received)}`;
+  if (!plan.waiting) return "";
+  const next = new Date((plan.follow_sent ? plan.offer_at : plan.follow_at) * 1000);
+  return next.getTime() > settings.now * 1000 && moscowDay.format(next) === shiftDate(settings.today, 1)
+    ? `Напишем завтра в ${moscowTime.format(next)}` : "";
 }
 
 function showShare(plan) {
@@ -246,10 +263,10 @@ function showShare(plan) {
   link.hidden = true;
   get("qr").replaceChildren(shareQr(link.href, "QR-код личной ссылки на план"));
   message("share-note", plan.telegram_url
-    ? "Он наводит камеру телефона, открывается бот клиники с его планом. Печатать и вводить ему ничего не нужно"
-    : "Пациент наводит камеру телефона и открывает свой план в браузере");
+    ? "Пациент наведёт камеру телефона на код и откроет свой план в Telegram"
+    : "Пациент наведёт камеру телефона на код и откроет свой план в браузере");
   message("share-state", planState(plan));
-  get("share").hidden = false;
+  get("result").hidden = get("share").hidden = false;
 }
 
 function renderToday() {
@@ -260,8 +277,8 @@ function renderToday() {
   displayedPlans = serialized;
   get("count").textContent = plans.length;
   get("today").replaceChildren(...plans.map(plan => {
-    const item = el("li", "", "today");
-    const who = el("span");
+    const item = el("li");
+    const who = el("div", "", "who");
     const name = el(plan.web_url && !plan.opened && !plan.telegram_queued ? "button" : "b", plan.patient);
     if (name.tagName === "BUTTON") {
       name.type = "button";
@@ -274,20 +291,28 @@ function renderToday() {
         get("copy").focus();
       });
     }
-    who.append(name, el("span", [plan.service, plan.doctor].filter(Boolean).join(" · "), "sub muted small"));
-    const sum = el("span", price.format(plan.total) + " ", "num m");
-    sum.append(el("span", "₽", "cur"));
-    const mini = el("span", "", "mini");
-    mini.setAttribute("aria-hidden", "true");
+    who.append(name, el("span", [capitalize(plan.service), plan.doctor && `врач ${plan.doctor}`].filter(Boolean).join(", ")));
+    const bar = el("span", "", "bar");
+    bar.setAttribute("aria-hidden", "true");
     let remaining = plan.received;
-    for (const due of [plan.advance, ...plan.stages.map(stage => stage.amount)]) {
+    let paid = 0;
+    const payments = [plan.advance, ...plan.stages.map(stage => stage.amount)].filter(amount => amount > 0);
+    for (const due of payments) {
       remaining -= due;
-      mini.append(el("i", "", plan.received > 0 && remaining >= 0 ? "paid" : ""));
+      if (remaining >= 0) paid++;
+      bar.append(el("i", "", remaining >= 0 ? "ok" : ""));
     }
-    item.append(who, sum, mini, el("span", planState(plan), plan.first_paid ? "state ok" : "state"));
+    const progress = el("span", "", "bar-cell");
+    progress.setAttribute("role", "img");
+    progress.setAttribute("aria-label", `Оплачено этапов ${paid} из ${payments.length}`);
+    progress.append(bar, el("span", `${paid} из ${payments.length}`, "cap"));
+    item.append(who, el("span", rub(plan.total), "money"), progress,
+      el("span", planState(plan), plan.first_paid && !plan.stopped ? "tag ok" : "tag wait"));
+    const note = planNote(plan);
+    if (note) item.append(el("span", note));
     return item;
   }));
-  if (!plans.length) get("today").append(el("li", "Сегодня планов пока нет", "muted"));
+  if (!plans.length) get("today").append(el("li", "Сегодня планов пока нет", "plan-empty muted"));
   const current = issued && plans.find(plan => plan.code === issued.code);
   if (current) message("share-state", planState(current));
 }
@@ -300,9 +325,6 @@ async function loadPlans() {
   source.disabled = false;
   get("photo").hidden = !settings.media;
   get("voice").hidden = !settings.media || !voiceType;
-  const intro = settings.media ? (voiceType ? "Напишите как привыкли, сфотографируйте план лечения или скажите голосом. "
-    : "Напишите как привыкли или сфотографируйте план лечения. ") : "Напишите как привыкли. ";
-  get("intro").textContent = intro + "Суммы по этапам посчитает программа, пациент получит план в Telegram";
   renderToday();
   updateDraft();
 }
@@ -321,13 +343,17 @@ async function issue() {
     for (const {node} of editors) {
       node.contentEditable = "false";
       node.setAttribute("aria-readonly", "true");
+      node.classList.remove("ed");
     }
     draft = null;
     get("go").hidden = get("known").hidden = true;
+    get("edit-hint").hidden = true;
+    get("review-title").textContent = "План выдан";
     if (plan.telegram_queued) {
       message("done", "Ссылка поставлена в очередь Telegram");
     } else {
       showShare(plan);
+      if (!get("share").hidden) get("share-title").focus();
     }
     await loadPlans();
   } catch (error) {
@@ -436,6 +462,7 @@ request("/api/seller/treatment").then(({shops}) => {
   for (const [id, name] of Object.entries(shops)) shop.add(new Option(name, id));
   shop.hidden = shop.length < 2;
   if (shops.quiet) shop.value = "quiet";
+  if (shop.length === 1) message("clinic", shop.options[0].text);
   if (shop.length) return loadPlans();
 }).catch(error => message("error", error.message));
 setInterval(() => {

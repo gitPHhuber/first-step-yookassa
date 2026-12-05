@@ -61,7 +61,7 @@ class TreatmentSellerTests(unittest.TestCase):
     def test_known_contact_send_is_bound_and_retry_enqueues_once(self):
         with Stand() as stand:
             self.assertEqual(stand.client.get("/seller/plan").status_code, 401)
-            self.assertIn("План после консультации", stand.client.get("/seller/plan", auth=AUTH).text)
+            self.assertIn("Выдать план пациенту", stand.client.get("/seller/plan", auth=AUTH).text)
             bot = TelegramBuyer(stand.app.state.dialog, "quiet", stand.base, None)
 
             def deliver(shop, *message, code):

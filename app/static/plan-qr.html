@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>QR-код плана · Первый шаг</title>
-  <link rel="stylesheet" href="/static/style.css">
-  <link rel="stylesheet" href="/static/connect.css">
+  <link rel="stylesheet" href="/static/light.css">
+  <link rel="stylesheet" href="/static/seller-plan.css">
   <script src="/static/qrcodegen.js" defer></script>
   <script src="/static/telegram-integration.js" defer></script>
   <script src="/static/plan-qr.js" defer></script>
 </head>
 <body>
-  <main class="page connect-page">
-    <h1 class="h2">Личный план</h1>
-    <div id="plan-qr"></div>
-    <a class="link" id="plan-link" hidden>Открыть план</a>
+  <main class="page plan-qr-page">
+    <h1>Личный план</h1>
+    <div class="plan-qr" id="plan-qr"></div>
+    <p><a id="plan-link" hidden>Открыть план</a></p>
   </main>
 </body>
 </html>
