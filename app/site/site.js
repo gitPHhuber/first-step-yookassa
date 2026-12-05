@@ -130,6 +130,15 @@ function selectCategory(category) {
         button.setAttribute('aria-pressed', String(button.dataset.category === selectedCategory));
     }
 
+    const activeFilter = filters.querySelector('[aria-pressed="true"]');
+    if (activeFilter && filters.scrollWidth > filters.clientWidth) {
+        const strip = filters.getBoundingClientRect();
+        const item = activeFilter.getBoundingClientRect();
+        // Keep the selected filter in view without scrolling the page or changing focus.
+        filters.scrollLeft += item.right > strip.right ? Math.ceil(item.right - strip.right)
+            : item.left < strip.left ? Math.floor(item.left - strip.left) : 0;
+    }
+
     if (catalogReady) showPrices();
 }
 

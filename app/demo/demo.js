@@ -23,6 +23,7 @@
     function render() {
       const profile = clinicChoice.value;
       code.value = `<script src="${moduleUrl}" data-clinic="${profile}" defer></script>`;
+      document.getElementById("preview-clinic").textContent = clinics.get(profile);
       document.getElementById("without-assistant").href = cabinetUrl(profile, false);
       document.getElementById("with-assistant").href = cabinetUrl(profile);
       feedback.textContent = "";
