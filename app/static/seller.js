@@ -20,7 +20,7 @@ let loading;
 let changing = false;
 
 const labels = {
-  stage: ["Готовность этапа", "Подтвердить готовность"],
+  stage: ["", "Подтвердить приём"],
   link: ["Ссылка на оплату", "Разрешить ссылку"],
   auto: ["Автосписание", "Разрешить списание"]
 };
@@ -268,7 +268,7 @@ function setupAssistant() {
   });
 }
 
-function refundTask(data, item) {
+function refundTask(data, item, secondary) {
   const li = el("li", "", "seller-refund-row");
   const form = el("form", "", "seller-refund");
   form.dataset.keep = "true";
@@ -291,7 +291,7 @@ function refundTask(data, item) {
     return [expense.name, input];
   });
   const sum = el("output", "", "seller-amount");
-  const send = el("button", "", "btn main");
+  const send = el("button", "", secondary ? "btn ghost" : "btn main");
   send.type = "submit";
   send.disabled = preview;
   const cents = () => Object.fromEntries(fields.map(([name, input]) => [name, Math.round(input.valueAsNumber * 100) || 0]));
@@ -323,22 +323,34 @@ function renderQueue(data) {
   const handoffs = data.handoffs.filter(row => row.reviewable && row.reviewed_at == null);
   const count = refunds.length + data.approvals.length + handoffs.length;
   get("queue-count").textContent = price.format(count);
-  update("queue", [refunds, data.approvals, handoffs, data.shops, data.issued_plans], () => {
-    const rows = refunds.map(item => refundTask(data, item));
+  update("queue", [refunds, data.approvals, handoffs, data.shops, data.issued_plans, data.orders], () => {
+    const rows = refunds.map((item, index) => refundTask(data, item, index > 0));
     for (const item of data.approvals) {
       const row = el("li", "", "acts");
       const [category, label] = labels[item.kind];
-      const text = [shopName(data, item.shop), category, at(item.due)];
-      if (item.kind === "stage") text.push("Этап можно начать после оплаты.");
-      row.append(details(capitalized(item.name), text.filter(Boolean).join(" · ")), amount(item.amount, "seller-amount"),
-        button(label, "/approvals/" + item.id + scope, {kind: item.kind}, "Подтверждение сохранено."));
+      let description;
+      if (item.kind === "stage") {
+        const order = data.orders.find(order => order.id === item.id);
+        const plan = data.issued_plans.find(plan => plan.chat_id === order?.chat_id);
+        const treatment = plan?.service || data.orders.find(order => order.id === item.plan_id)?.name || "Лечение";
+        const stage = item.name.replace(/^Остаток за этап «(.+)»$/u, "$1");
+        const date = day(item.service_day);
+        const time = item.service_time ? ` в ${item.service_time}` : "";
+        description = details(`${plan?.patient || "Пациент"}, ${treatment}: ${stage} ${date}${time}.`,
+          "Подтвердите, что приём состоится");
+      } else {
+        const text = [shopName(data, item.shop), category, at(item.due)];
+        description = details(capitalized(item.name), text.filter(Boolean).join(" · "));
+      }
+      row.append(description, amount(item.amount, "seller-amount"),
+        button(label, "/approvals/" + item.id + scope, {kind: item.kind}, "Подтверждение сохранено.", rows.length > 0));
       rows.push(row);
     }
     for (const item of handoffs) {
       const row = el("li", "", "acts");
       const reference = item.order_id ? "Платёж " + short(item.order_id) : "Чат " + short(item.chat_id);
       row.append(details(item.reason, [item.detail || reference, at(item.created)].join(" · ")),
-        el("span"), button("Отметить проверенным", "/handoffs/" + item.id + "/review" + scope, {}, "Отмечено проверенным.", true));
+        el("span"), button("Отметить проверенным", "/handoffs/" + item.id + "/review" + scope, {}, "Отмечено проверенным.", rows.length > 0));
       rows.push(row);
     }
     if (rows.length) return rows;
@@ -679,6 +691,18 @@ function render(data) {
   renderWorkload(data);
   renderAssistant(data);
   renderMoney(data);
+  get("followup-box").hidden = !data.followup;
+  if (data.followup) {
+    const {reasons, returned, contacted} = data.followup;
+    update("followup", reasons, () => Object.entries({
+      expensive: "Дорого", scared: "Страшно", no_time: "Нет времени", other: "Другое",
+    }).map(([reason, label]) => {
+      const item = el("div");
+      item.append(el("dt", label), el("dd", price.format(reasons[reason] || 0)));
+      return item;
+    }));
+    message("followup-returned", `Вернулись после сообщения помощника: ${price.format(returned)} из ${price.format(contacted)}`);
+  }
   renderQueue(data);
   renderPlans(data);
   if (!embedded) {

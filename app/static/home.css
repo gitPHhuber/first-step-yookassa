@@ -7,16 +7,20 @@
 .hero { display: grid; grid-template-columns: 1fr 480px; gap: 72px; align-items: start; }
 .h-xl { font-size: 40px; line-height: 1.15; font-weight: 700; letter-spacing: -0.015em; }
 .lead-l { margin-top: 18px; font-size: 18px; line-height: 1.5; color: var(--ink-2); max-width: 640px; }
-.cta { display: flex; align-items: center; gap: 24px; margin-top: 32px; }
+.cta { display: flex; align-items: flex-start; gap: 24px; margin-top: 32px; }
 .cta .btn { height: 60px; padding: 0 30px; font-size: 18px; }
-.qr-mini { display: flex; align-items: center; gap: 14px; }
+.home-audience { margin-top: 12px; color: var(--ink-2); font-size: 15px; }
+.qr-mini { display: grid; justify-items: center; gap: 6px; flex: none; }
 .qr-mini .q { padding: 8px; border: 1px solid var(--line); border-radius: 10px; }
 .qr-mini svg { width: 132px; height: 132px; display: block; }
-.qr-mini .cap { max-width: 150px; }
+.qr-mini .cap { max-width: 150px; text-align: center; }
 .site { display: inline-block; margin-top: 20px; }
 
 .sec { margin-top: 48px; }
 .sec h2 { margin-bottom: 12px; }
+.home-examples-intro { max-width: 720px; margin-bottom: 14px; color: var(--ink-2); }
+.home-examples { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin-block: 0 16px; }
+.home-examples .btn { height: auto; min-height: 48px; padding-block: 8px; text-align: center; white-space: normal; }
 .steps { list-style: none; }
 .steps li { display: flex; align-items: center; gap: 20px; padding: 18px 24px; border-bottom: 1px solid var(--line); font-size: 18px; font-weight: 500; }
 .steps li:last-child { border-bottom: 0; }
@@ -44,6 +48,8 @@
   .sec { margin-top: 32px; }
   .steps li { padding: 14px 16px; font-size: 16px; gap: 14px; align-items: flex-start; }
   .steps .no { width: 30px; height: 30px; font-size: 15px; }
+  .home-examples, .home-examples .btn { width: 100%; }
+  .home-examples li { flex: 1 1 100%; }
   .two { flex-direction: column; }
   .two .btn { width: 100%; }
   .notes { margin-top: 28px; }

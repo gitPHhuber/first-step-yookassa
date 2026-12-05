@@ -21,6 +21,20 @@ PATH = "/api/seller/treatment/quiet"
 
 
 class TreatmentSellerTests(unittest.TestCase):
+    def test_accepts_only_time_written_for_the_same_appointment(self):
+        model = RecordedConnect()
+        model.clock = lambda: 1_804_000_000
+        plan = PLAN | {"stages": [stage | {"time": "10:30"} for stage in PLAN["stages"]]}
+        text = "  Анна Соколова, имплантация 340 000 ₽, врач Смирнов. Операция 10 марта в 10:30; коронки 10 июня.  "
+        with Stand(model) as stand, patch.object(model, "_call", return_value=plan, create=True):
+            preview = stand.client.post(PATH + "/parse", auth=AUTH, json={"text": text})
+            self.assertEqual(preview.status_code, 200)
+            self.assertEqual(preview.json()["source"], text)
+            self.assertEqual([stage["time"] for stage in preview.json()["stages"]], ["10:30", None])
+            issued = stand.client.post(PATH, auth=AUTH, json=preview.json())
+            self.assertEqual(issued.status_code, 201)
+            self.assertEqual(issued.json()["stages"][0]["time"], "10:30")
+
     def test_seller_must_confirm_complete_plan_in_own_shop(self):
         path = "/api/seller/treatment/quiet"
         with Stand(RecordedConnect()) as stand:

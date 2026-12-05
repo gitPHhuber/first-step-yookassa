@@ -70,6 +70,11 @@ function dateInput(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : null;
 }
 
+function appointmentInput(value) {
+  const parsed = /^(\S+)(?:\s+(?:в\s+)?((?:[01]?\d|2[0-3]):[0-5]\d))?$/u.exec(value);
+  return parsed ? [dateInput(parsed[1]), parsed[2]?.padStart(5, "0") || null] : [null, null];
+}
+
 function resetDraft() {
   clearTimeout(timer);
   revision++;
@@ -128,8 +133,9 @@ async function updateContact(value) {
   }
 }
 
-function edit(node, target, key, label) {
+function edit(node, target, key, label, display = null) {
   const money = ["total", "advance", "amount"].includes(key);
+  const appointment = key === "date";
   const needsCapital = key === "service" || key === "name";
   const format = () => {
     const value = target[key];
@@ -137,7 +143,8 @@ function edit(node, target, key, label) {
       node.textContent = key === "total" ? "Укажите сумму" : label;
       return;
     }
-    node.textContent = money ? rub(value) : key === "date" ? dateLabel(value) : value;
+    node.textContent = money ? rub(value) : appointment
+      ? dateLabel(value) + (target.time ? ` в ${target.time}` : "") : display ? display(value) : value;
   };
   if (needsCapital) target[key] = capitalize(target[key]);
   node.classList.add("ed");
@@ -150,12 +157,13 @@ function edit(node, target, key, label) {
   let previous;
   node.addEventListener("focus", () => {
     previous = target[key];
-    if (money || key === "date" || !previous) node.textContent = previous ?? "";
+    if (appointment) node.textContent = [previous, target.time].filter(Boolean).join(" ");
+    else if (money || display || !previous) node.textContent = previous ?? "";
   });
   node.addEventListener("input", () => {
     const value = node.textContent.trim();
-    target[key] = money ? amountInput(value) : key === "date" ? dateInput(value)
-      : needsCapital ? capitalize(value) : value;
+    if (appointment) [target.date, target.time] = appointmentInput(value);
+    else target[key] = money ? amountInput(value) : needsCapital ? capitalize(value) : value;
     issueCode = null;
     if (key === "patient" && target[key] !== previous) {
       target.contact = null;
@@ -177,6 +185,11 @@ function edit(node, target, key, label) {
   return node;
 }
 
+const stageCaptions = {
+  операция: ["Перед операцией", "Операция"],
+  коронки: ["Перед коронками", "Установка коронок"],
+};
+
 function renderDraft(value) {
   draft = value;
   editors = [];
@@ -194,18 +207,23 @@ function renderDraft(value) {
   get("line").replaceChildren(first, ...value.stages.map((stage, index) => {
     const item = el("li", "", "plan-stage");
     const name = el("div", "", "plan-stage-name");
-    name.append(edit(el("span"), stage, "name", `Этап ${index + 1}`));
+    const stageName = edit(el("span"), stage, "name", `Этап ${index + 1}`,
+      value => stageCaptions[value.toLocaleLowerCase("ru")]?.[0] || value);
+    name.append(stageName);
     const amount = el("div", "", "plan-stage-amount");
     amount.append(edit(el("span", "", "money"), stage, "amount", `Оплата этапа ${index + 1}`));
-    const date = edit(el("span"), stage, "date", `Дата этапа ${index + 1}`);
+    const date = edit(el("span"), stage, "date", `Дата и время этапа ${index + 1}`);
     const due = el("p");
-    const visit = el("p", "Приём ");
-    visit.append(date);
+    const visit = el("p");
+    const visitLabel = el("span");
+    visit.append(visitLabel, date);
     function showDate() {
+      visitLabel.textContent = (stageCaptions[stage.name.toLocaleLowerCase("ru")]?.[1] || stage.name || "Дата") + " ";
       due.hidden = !stage.date || stage.date < settings.today;
       if (!due.hidden) due.textContent = `Оплата до ${dateLabel(shiftDate(stage.date, -settings.lead_days))}`;
     }
     date.addEventListener("input", showDate);
+    stageName.addEventListener("blur", showDate);
     showDate();
     item.append(name, amount, due, visit);
     return item;
@@ -368,8 +386,8 @@ async function issue() {
 
 source.addEventListener("input", () => {
   resetDraft();
-  const text = source.value.trim();
-  if (text) timer = setTimeout(() => extract("parse", {text}), 800);
+  const text = source.value;
+  if (text.trim()) timer = setTimeout(() => extract("parse", {text}), 800);
 });
 source.addEventListener("keydown", event => {
   if (event.key === "Enter" && !event.isComposing) {

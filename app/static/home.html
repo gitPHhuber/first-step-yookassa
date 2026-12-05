@@ -22,10 +22,13 @@
       <h1 class="h-xl">«Дорого, я подумаю»<br class="d"> превращается в оплаченный<br class="d"> план лечения</h1>
       <p class="lead-l">Помощник в Telegram-боте клиники. После консультации врача сам возвращается к пациенту, берёт посильный первый платёж через ЮKassa и ведёт оплату по этапам до&nbsp;конца</p>
       <div class="cta">
-        <a id="demo-bot" class="btn main" href="${telegram_url}">Открыть бот клиники как пациент</a>
+        <div>
+          <a id="demo-bot" class="btn main" href="${telegram_url}">Открыть бот клиники как пациент</a>
+          <p class="home-audience">Подходит клиникам и санаториям, где лечение стоит дорого и идёт по плану: стоматология, офтальмология, косметология, пластическая хирургия, ЭКО, реабилитация</p>
+        </div>
         <figure class="qr-mini" id="qr" hidden><span class="q"></span><figcaption class="cap">Или наведите камеру телефона</figcaption></figure>
       </div>
-      <a class="site" href="/?shop=quiet&amp;demo=1">Нет Telegram? Тот же путь на сайте</a>
+      <a class="site" href="#examples">Тот же путь на сайте</a>
     </div>
 
     <aside class="chat" aria-label="Пример учебного плана">
@@ -46,13 +49,18 @@
     </aside>
   </section>
 
-  <section class="sec">
-    <h2>Что вы увидите за две минуты</h2>
+  <section class="sec" id="examples" aria-labelledby="example-title">
+    <h2 id="example-title">Что вы увидите за две минуты</h2>
+    <p class="home-examples-intro">Здравствуйте! Это учебная клиника доктора Смирнова. Так работает помощник по оплате лечения в боте настоящей клиники. Представьте: вы были на консультации, врач назвал сумму. Выберите пример, и я пришлю план так, как его получает пациент</p>
+    <ul class="home-examples">
+      <li><a class="btn" href="/?shop=quiet&amp;demo=1&amp;example=implant">Имплантация зуба, 340 000 ₽</a></li>
+      <li><a class="btn" href="/?shop=quiet&amp;demo=1&amp;example=vision">Лазерная коррекция зрения, 130 000 ₽</a></li>
+      <li><a class="btn" href="/?shop=quiet&amp;demo=1&amp;example=cosmetology">Курс косметологии, 96 000 ₽</a></li>
+    </ul>
     <ol class="box steps">
-      <li><span aria-hidden="true" class="no">1</span><span>План лечения на ${total} по шагам: ${advance} сейчас, остальное перед этапами</span></li>
-      <li><span aria-hidden="true" class="no">2</span><span>Ответьте своими словами: дорого, я подумаю</span></li>
-      <li><span aria-hidden="true" class="no">3</span><span>Внесите первый платёж тестовой картой, чек придёт в чат</span></li>
-      <li><span aria-hidden="true" class="no">4</span><span>Спросите «я платил, а мне опять пишут»: помощник сам проверит в ЮKassa</span></li>
+      <li><span aria-hidden="true" class="no">1</span><span>Получите план и посмотрите, что помощник пришлёт на следующий день</span></li>
+      <li><span aria-hidden="true" class="no">2</span><span>Скажите, что останавливает, или посмотрите, что придёт, если промолчать</span></li>
+      <li><span aria-hidden="true" class="no">3</span><span>Внесите первый платёж тестовой картой и получите чек в чате</span></li>
     </ol>
   </section>
 
@@ -66,7 +74,6 @@
 
   <div class="notes">
     <p>Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату</p>
-    <p>Подходит клиникам, где лечение идёт по плану: стоматология и ортодонтия, лазерная коррекция зрения, косметология, пластическая хирургия, ЭКО, реабилитация</p>
   </div>
 
   <p class="fine">Учебный стенд хакатона ЮKassa, деньги не списываются · <a href="https://github.com/gitPHhuber/first-step-yookassa">Код на GitHub</a></p>

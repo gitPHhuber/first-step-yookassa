@@ -26,7 +26,7 @@ from sales import REASONS, REVIEWABLE, TOOL_INFO
 from service import moscow_day, quote
 from telegram_seller import seller_notifications
 from treatment import (
-    PLAN_CODE, PlanDraft, draft_preview, issue_plan, known_patient, list_plans, parse_plan,
+    PLAN_CODE, PlanDraft, VisitTime, draft_preview, issue_plan, known_patient, list_plans, parse_plan,
 )
 from workload import plan_value, save_minutes, workload_report
 
@@ -224,9 +224,12 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
                 WHERE {order_filter} ORDER BY b.created DESC""", parameters
         )))
         installments = list(map(dict, db.execute(
-            f"""SELECT o.id,o.shop,o.amount,o.slot,i.name,i.plan_id,i.due,i.service_day,i.stage_confirmed,o.chat_id
+            f"""SELECT o.id,o.shop,o.amount,o.slot,i.name,i.plan_id,i.due,i.service_day,i.stage_confirmed,o.chat_id,
+                CASE WHEN json_extract(t.draft, '$.stages[' || i.stage_index || '].date')=i.service_day
+                     THEN json_extract(t.draft, '$.stages[' || i.stage_index || '].time') END AS service_time
                 FROM installments i JOIN orders o ON o.id=i.id JOIN plans p ON p.id=i.plan_id
                 JOIN bookings b ON b.order_id=p.id
+                LEFT JOIN treatment_plans t ON t.chat_id=o.chat_id AND t.shop=o.shop
                 WHERE {order_filter} AND p.status='active' AND o.verified_at IS NULL
                 ORDER BY i.due,i.seq""", parameters
         )))
@@ -366,6 +369,7 @@ class TreatmentIssue(PlanDraft):
 class ClinicStage(Rules):
     name: str = Field(min_length=1, max_length=100)
     date: date
+    time: VisitTime | None = None
     amount: Annotated[int, Field(strict=True, ge=0, le=1_000_000_000)] | None = None
 
 
@@ -498,7 +502,9 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         shop = clinic_shop(request)
         payload = data.model_dump(mode="json", exclude={"external_id"})
         # The external reference participates in deduplication without exposing the private link.
-        digest = hashlib.sha256(data.model_dump_json().encode()).hexdigest()
+        # Keep the digest of requests already handled before time became available.
+        omit = {"stages": {index: {"time"} for index, stage in enumerate(data.stages) if stage.time is None}}
+        digest = hashlib.sha256(data.model_dump_json(exclude=omit).encode()).hexdigest()
         draft = PlanDraft.model_validate(payload)
         if draft.advance is None and all(stage.amount is not None for stage in draft.stages):
             standard = quote(shop, shop.default_stage)
