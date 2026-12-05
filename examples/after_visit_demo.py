@@ -437,24 +437,23 @@ def check_telegram(client, clinic, payment, config, clinic_db, payment_db, event
         first_answer = "340 тысяч сразу не потяну. Сколько нужно сейчас, чтобы оставить дату?"
         opening_update = telegram_update(4, owner_tg, text=first_answer)
         opened = deliver_update(adapter, opening_update)
-        require("что останавливает" in telegram_text(opened),
-                "Безмодельный куратор должен уточнить причину и сохранить свободный ответ пациента.")
+        # The LLM is disabled, but this explicit price objection is unambiguous:
+        # the fallback must offer the approved first step without asking it again.
+        require("20 000 ₽" in telegram_text(opened)
+                and any(button["text"] == "Начать с 20 000 ₽" and button.get("callback_data")
+                        for button in telegram_buttons(opened)),
+                "На явное ценовое возражение бот должен сразу предложить утверждённые 20 000 ₽ и действие.")
         require(deliver_update(adapter, opening_update) == [],
                 "Бот дважды обработал свободный ответ на первое уведомление.")
-        # This rehearsal deliberately disables the LLM. Follow its clarifying
-        # question as a patient; semantic recognition needs a separate live check.
-        clarified = deliver_update(adapter, telegram_update(5, owner_tg, text="Дорого"))
-        require("20 000" in telegram_text(clarified),
-                "После уточнения причины куратор должен назвать первый платёж 20 000 ₽.")
 
         chat_id = open_plan(client, clinic, payment, access, event)
         chat_url = f"{payment}/api/chats/{chat_id}"
         history = api(client, "GET", chat_url)["messages"]
         require(sum(message["role"] == "user" and message["text"] == first_answer for message in history) == 1,
                 "Первый ответ Telegram должен сохраниться один раз в общей истории кабинета.")
-        require(sum(message["role"] == "user" and message["text"] == "Дорого" for message in history) == 1,
-                "Уточнение пациента должно сохраниться в том же разговоре.")
-        receipt = pay_in_telegram(client, payment, chat_id, payment_db, adapter, owner_tg, clarified)
+        require(sum(message["role"] == "user" for message in history) == 1,
+                "Предложение первого шага должно появиться после одного ответа пациента.")
+        receipt = pay_in_telegram(client, payment, chat_id, payment_db, adapter, owner_tg, opened)
         check_receipt_notification(adapter, clock, owner_tg, receipt, 20_000)
         question = "За что у меня списали деньги?"
         update = telegram_update(9, owner_tg, text=question)
