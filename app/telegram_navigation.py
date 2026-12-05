@@ -23,12 +23,14 @@ ACTION_ICONS = {
     "plans": "📝", "plan": "📝", "plan_stage": "📝",
     "pay": "💳", "agree": "💳", "plan_payment": "💳", "demo": "💳", "payment_status": "💳",
     "confirm": "✅", "decline": "❌", "cancel": "❌", "move": "🔄", "site_login": "👤",
+    "after_visit": "💬",
 }
 TEXT_NAVIGATION = {
     "начать": "start", "начать в telegram": "start", "в начало": "start", "главное меню": "start",
     "у меня уже есть кабинет": "start",
     "меню": "start", "/menu": "start", "записаться": "book",
     "мои записи": "visits", "цены": "prices", "план лечения": "plans",
+    "куратор после приёма": "after_visit", "куратор после приема": "after_visit",
 }
 GUEST_KEYBOARD_ROWS = (
     (("Начать в Telegram", "telegram:register"),),
@@ -38,6 +40,7 @@ PATIENT_KEYBOARD_ROWS = (
     (("Записаться", "book"), ("Мои записи", "visits")),
     (("План лечения", "plans"), ("В начало", "start")),
 )
+AFTER_VISIT_ACTION = ("Куратор после приёма", "after_visit")
 
 
 def button_label(label: str, action: str) -> str:
@@ -50,6 +53,7 @@ DECORATED_LABELS = {
     for row in (*GUEST_KEYBOARD_ROWS, *PATIENT_KEYBOARD_ROWS) for label, action in row
 }
 DECORATED_LABELS[button_label("Назад", "").casefold()] = "назад"
+DECORATED_LABELS[button_label(*AFTER_VISIT_ACTION).casefold()] = AFTER_VISIT_ACTION[0].casefold()
 
 
 def normalize_button_text(text: str) -> str:
@@ -57,9 +61,11 @@ def normalize_button_text(text: str) -> str:
     return DECORATED_LABELS.get(normalized, normalized)
 
 
-def keyboard_reply(*, authenticated: bool) -> dict[str, Any]:
+def keyboard_reply(*, authenticated: bool, after_visit_enabled: bool = False) -> dict[str, Any]:
     """The native keyboard lives below the input, separately from inline actions."""
     rows = PATIENT_KEYBOARD_ROWS if authenticated else GUEST_KEYBOARD_ROWS
+    if authenticated and after_visit_enabled:
+        rows += ((AFTER_VISIT_ACTION,),)
     return {
         "text": "Можно писать своими словами. Быстрые действия — под строкой сообщения.",
         "reply_keyboard": {

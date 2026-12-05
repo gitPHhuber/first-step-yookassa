@@ -6,12 +6,13 @@
   <meta name="theme-color" content="#f8f7f4">
   <title>Личный кабинет · Клиника АТЛАС</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/demo/cabinet.css?v=a9e6a995">
+  <link rel="stylesheet" href="/demo/cabinet.css?v=after-visit">
   <link rel="stylesheet" href="/demo/patient.css">
   <link rel="stylesheet" href="/demo/plans.css">
   <script defer src="/demo/patient.js"></script>
   <script defer src="/demo/visit-actions.js"></script>
   <script defer src="/demo/plans.js"></script>
+  <script defer src="/demo/after-visit.js"></script>
   <script defer src="/demo/cabinet.js"></script>
 </head>
 <body data-page="cabinet">
@@ -45,6 +46,9 @@
       </header>
       <div id="portal-feedback" role="status" aria-live="polite"></div>
       <button class="text-action" id="retry-load" type="button" hidden>Попробовать снова</button>
+      <section id="after-visit" class="after-visit" aria-label="Сообщения куратора" hidden>
+        <div id="after-visit-messages" aria-live="polite"></div>
+      </section>
       <section id="panel-overview" aria-label="Обзор кабинета">
         <section class="next-visit" aria-labelledby="scheduling-title">
           <div class="next-content">
@@ -119,5 +123,31 @@
     <p class="visit-dialog-status" id="visit-dialog-status" role="status" aria-live="polite" tabindex="-1"></p>
     <div class="visit-dialog-actions" id="visit-dialog-actions"></div>
   </dialog>
+  <dialog class="after-visit-chat" id="after-visit-chat" aria-labelledby="after-visit-chat-title">
+    <header class="after-visit-chat-header">
+      <div>
+        <h2 id="after-visit-chat-title">Куратор клиники</h2>
+        <a id="after-visit-separate" target="_blank" rel="noopener noreferrer">Открыть отдельно</a>
+      </div>
+      <form method="dialog">
+        <button class="visit-control" type="submit" autofocus>Закрыть</button>
+      </form>
+    </header>
+  </dialog>
+  <template id="after-visit-frame-template">
+    <iframe id="after-visit-frame" title="Чат с куратором клиники" referrerpolicy="no-referrer"
+      sandbox="allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"></iframe>
+  </template>
+  <template id="after-visit-card">
+    <article class="after-visit-message">
+      <span class="card-symbol" aria-hidden="true"><svg><use href="/demo/icons.svg#bubble"/></svg></span>
+      <div class="after-visit-copy">
+        <h2>Сообщение от куратора</h2>
+        <p></p>
+        <button type="button" class="visit-control visit-control-primary">Ответить куратору</button>
+        <p class="after-visit-status" role="status" hidden></p>
+      </div>
+    </article>
+  </template>
 </body>
 </html>

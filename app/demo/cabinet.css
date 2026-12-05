@@ -154,6 +154,19 @@ h1 { color: #101a2b; font-size: clamp(38px,4.55vw,78px); line-height: 1.07; lett
 .visit-slot:has(:checked) { border-color: #294d80; background: #e7eef9; color: #193b6c; }
 .visit-slot:has(:focus-visible) { outline: 3px solid #4168af; outline-offset: 3px; }
 .visit-slot input { flex: none; margin: 0; accent-color: var(--navy); }
+.after-visit { margin-bottom: clamp(18px, 2vw, 32px); }
+#after-visit-messages { display: grid; gap: 12px; }
+.after-visit-message { display: flex; gap: clamp(12px, 2vw, 24px); padding: clamp(16px, 2.2vw, 30px); border: 1px solid #cdd9eb; border-radius: 14px; background: #edf2fa; }
+.after-visit-copy { min-width: 0; }
+.after-visit-copy h2, .after-visit-chat h2 { font-size: clamp(22px, 2.2vw, 31px); line-height: 1.18; letter-spacing: -.025em; }
+.after-visit-copy p { margin: 6px 0 14px; color: var(--muted); white-space: pre-line; overflow-wrap: anywhere; }
+.after-visit-copy .after-visit-status { margin: 8px 0 0; }
+.after-visit-chat { position: fixed; inset: auto 16px 16px auto; width: min(460px, calc(100vw - 32px)); height: min(760px, calc(100dvh - 32px)); max-width: none; max-height: none; margin: 0; padding: 0; overflow: hidden; border: 1px solid #cdd9eb; border-radius: 16px; background: #fdfcf9; color: var(--ink); box-shadow: 0 20px 70px rgb(15 29 49 / 22%); }
+.after-visit-chat[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.after-visit-chat::backdrop { background: rgb(16 28 45 / 32%); }
+.after-visit-chat-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid #cdd9eb; }
+.after-visit-chat-header a { display: inline-flex; align-items: center; min-height: 28px; color: #355785; font-size: .86rem; }
+.after-visit-chat iframe { display: block; width: 100%; height: 100%; border: 0; }
 @media (min-width: 1700px) { .workspace { margin-inline: 0 auto; } }
 @media (max-width: 1000px) and (min-width: 761px) {
   .workspace { padding-inline: 23px; }
@@ -191,6 +204,7 @@ h1 { color: #101a2b; font-size: clamp(38px,4.55vw,78px); line-height: 1.07; lett
   .visit-details { grid-column: 2; }
 }
 @media (max-width: 540px) {
+  .after-visit-chat { inset: auto 0 0; width: 100%; height: 100dvh; border: 0; border-radius: 0; }
   .workspace { padding-inline: 16px; }
   .account-banner { gap: 8px; padding: 9px; }
   .account-symbol { width: 32px; height: 32px; }

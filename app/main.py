@@ -6,12 +6,13 @@ from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from fastapi import Depends, FastAPI, HTTPException, Response
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from after_visit import AfterVisit, AfterVisitError
 from clinic_assistant import ClinicAssistant
 from identity import IdentityStore, LINK_TTL
 from payment_context import VisitPaymentContext, build_payment_context
@@ -86,6 +87,7 @@ def app_factory(database: Path | None = None) -> FastAPI:
     assistant = ClinicAssistant(path, PROFILES)
     identities = IdentityStore(path)
     phones = PhoneAuth(path)
+    followups = AfterVisit(path)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -96,6 +98,11 @@ def app_factory(database: Path | None = None) -> FastAPI:
 
     app = FastAPI(title="Первый шаг", lifespan=lifespan)
     bearer = HTTPBearer(auto_error=False)
+
+    @app.exception_handler(AfterVisitError)
+    async def after_visit_error(_: Request, exc: AfterVisitError):
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code,
+                            headers={"Cache-Control": "no-store"})
 
     def public_clinic(clinic: str) -> dict:
         try:
@@ -177,6 +184,23 @@ def app_factory(database: Path | None = None) -> FastAPI:
                 for stage in plan["stages"]:
                     stage["amount_kopecks_exact"] = str(stage["amount_kopecks"])
             return {"plans": plans}
+
+    @app.post("/api/clinics/{clinic}/after-visit/events")
+    def completed_consultation(clinic: str, event: dict, response: Response,
+                               x_clinic_event_key: str = Header(default="")):
+        response.headers["Cache-Control"] = "no-store"
+        return followups.receive(clinic, x_clinic_event_key, event)
+
+    @app.get("/api/clinics/{clinic}/after-visit")
+    def after_visit_messages(clinic: str, response: Response, owner: str = Depends(verified_patient)):
+        response.headers["Cache-Control"] = "no-store"
+        return {"followups": followups.due(clinic, owner)}
+
+    @app.post("/api/clinics/{clinic}/after-visit/{visit_id}/{version}/web")
+    def open_curator_chat(clinic: str, visit_id: str, version: int, response: Response,
+                          owner: str = Depends(verified_patient)):
+        response.headers["Cache-Control"] = "no-store"
+        return followups.open_web(clinic, owner, visit_id, version)
 
     @app.get("/api/clinics/{clinic}/visits/{visit_id}/payment-context", response_model=VisitPaymentContext)
     def visit_payment_context(clinic: str, visit_id: str, response: Response,

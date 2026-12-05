@@ -49,6 +49,9 @@
     onDiscuss: (intent, ownerToken) => access(intent, undefined, undefined, ownerToken),
     onUnauthorized: () => refreshCabinet(),
   });
+  const afterVisit = assistantEnabled && window.AtlasAfterVisit?.({
+    clinic, patient, onUnauthorized: scheduleRefresh,
+  });
 
   function feedback(message = "", retry = false) {
     element("portal-feedback").textContent = message;
@@ -160,6 +163,7 @@
     element("telegram-label").textContent = cabinet?.telegram_connected ? "Telegram подключён" : "Связать Telegram";
     element("assistant-nav").hidden = !verified || !assistantEnabled;
     plans?.setSession(token, verified);
+    if (afterVisit) afterVisit.setSession(verified && !logoutPending ? token : null);
 
     element("scheduling-title").textContent = next
       ? dateFormat.format(new Date(next.starts_at)) + " в " + timeFormat.format(new Date(next.starts_at))
@@ -229,6 +233,7 @@
         feedback();
         render();
         plans?.refresh();
+        if (afterVisit) afterVisit.refresh();
         return cabinet;
       } catch {
         if (version !== requestVersion) return;
@@ -378,6 +383,7 @@
     const departingToken = syncSession();
     if (!departingToken) return;
     logoutPending = true;
+    if (afterVisit) afterVisit.setSession(null);
     const logoutButton = element("account-logout");
     logoutButton.disabled = true;
     logoutButton.textContent = "Выходим…";
@@ -397,6 +403,10 @@
       logoutPending = false;
       logoutButton.disabled = false;
       logoutButton.textContent = "Выйти";
+      if (afterVisit && token && cabinet?.verified) {
+        afterVisit.setSession(token);
+        afterVisit.refresh();
+      }
     }
   }
 

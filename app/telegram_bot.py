@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from datetime import datetime
 import fcntl
 import json
 import logging
@@ -24,19 +25,24 @@ import sys
 import tempfile
 import time
 from typing import Any, Protocol
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
 from clinic_assistant import CHAT_COMMANDS
 from patient_text import closing_intent
 from telegram_navigation import (
-    GUEST_ACTIONS, TEXT_NAVIGATION, button_label, keyboard_reply, navigation_reply,
+    AFTER_VISIT_ACTION, GUEST_ACTIONS, TEXT_NAVIGATION, button_label, keyboard_reply, navigation_reply,
     normalize_button_text, welcome_reply,
 )
 
 
 KEYBOARD_VERSION = 2
 LOGIN_DELIVERY = "telegramLogin"
+AFTER_VISIT_DELIVERY = "afterVisit"
+AFTER_VISIT_TURN = "afterVisitTurn"
+AFTER_VISIT_REPLY = "afterVisitReply"
+AFTER_VISIT_CALLBACK = re.compile(r"av:([a-f0-9]{32}):([1-9][0-9]{0,18})")
 LOGIN_UNAVAILABLE = (
     "Для входа через Telegram сначала создайте профиль кнопкой «Начать в Telegram» "
     "или свяжите Telegram в личном кабинете на сайте клиники."
@@ -61,6 +67,18 @@ class Identities(Protocol):
     def telegram_accounts(self, clinic: str) -> list[tuple[str, str]]: ...
 
     def telegram_login_code(self, clinic: str, telegram_id: str) -> str: ...
+
+
+class AfterVisitSource(Protocol):
+    def enabled(self, clinic: str) -> bool: ...
+
+    def due(self, clinic: str, patient: str) -> list[dict[str, Any]]: ...
+
+    def telegram_turn(
+        self, clinic: str, patient: str, visit_id: str, version: int,
+        telegram_id: str, update_id: int, *, text: str | None = None,
+        callback: str | None = None, phone: str | None = None,
+    ) -> list[dict[str, Any]]: ...
 
 
 class TelegramError(Exception):
@@ -109,6 +127,7 @@ class TelegramStore:
 
     def __init__(self, path: Path | str, scope: str):
         self.path = Path(path)
+        self.followup_path = self.path.with_name(self.path.name + ".telegram-followups.sqlite3")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.scope = scope
         with self.connection() as connection:
@@ -163,14 +182,15 @@ class TelegramStore:
                 (self.scope, event_id),
             ).fetchone() is not None
 
-    def has_keyboard(self, telegram_id: str, patient: str | None) -> bool:
+    def has_keyboard(self, telegram_id: str, patient: str | None, version: int = KEYBOARD_VERSION) -> bool:
         with self.connection() as connection:
-            return connection.execute(
-                """SELECT 1 FROM telegram_deliveries
+            row = connection.execute(
+                """SELECT event_id FROM telegram_deliveries
                    WHERE scope = ? AND patient IS ? AND event_id LIKE ?
-                     AND status IN ('pending', 'sent') LIMIT 1""",
-                (self.scope, patient, f"keyboard:v{KEYBOARD_VERSION}:{telegram_id}:%"),
-            ).fetchone() is not None
+                     AND status IN ('pending', 'sent') ORDER BY rowid DESC LIMIT 1""",
+                (self.scope, patient, f"keyboard:v%:{telegram_id}:%"),
+            ).fetchone()
+        return row is not None and row["event_id"].startswith(f"keyboard:v{version}:{telegram_id}:")
 
     def action(self, token: str, telegram_id: str, patient: str | None) -> str | None:
         with self.connection() as connection:
@@ -180,6 +200,49 @@ class TelegramStore:
                 (self.scope, token, telegram_id, patient or ""),
             ).fetchone()
         return row[0] if row else None
+
+    @contextmanager
+    def followup_connection(self):
+        descriptor = os.open(self.followup_path, os.O_CREAT | os.O_RDWR, 0o600)
+        os.close(descriptor)
+        connection = sqlite3.connect(self.followup_path, timeout=15)
+        try:
+            with connection:
+                connection.execute(
+                    """CREATE TABLE IF NOT EXISTS active_followups (
+                       scope TEXT NOT NULL, telegram_id TEXT NOT NULL,
+                       patient TEXT NOT NULL, ref TEXT NOT NULL,
+                       PRIMARY KEY (scope, telegram_id))"""
+                )
+                yield connection
+        finally:
+            connection.close()
+
+    def active_followup(self, telegram_id: str, patient: str) -> str | None:
+        if not self.followup_path.exists():
+            return None
+        with self.followup_connection() as connection:
+            row = connection.execute(
+                "SELECT ref FROM active_followups WHERE scope = ? AND telegram_id = ? AND patient = ?",
+                (self.scope, telegram_id, patient),
+            ).fetchone()
+        return row[0] if row else None
+
+    def set_followup(self, telegram_id: str, patient: str, ref: str | None) -> None:
+        if ref is None and not self.followup_path.exists():
+            return
+        with self.followup_connection() as connection:
+            if ref is None:
+                connection.execute(
+                    "DELETE FROM active_followups WHERE scope = ? AND telegram_id = ? AND patient = ?",
+                    (self.scope, telegram_id, patient),
+                )
+            else:
+                connection.execute(
+                    """INSERT INTO active_followups VALUES (?, ?, ?, ?)
+                       ON CONFLICT(scope, telegram_id) DO UPDATE SET patient = excluded.patient, ref = excluded.ref""",
+                    (self.scope, telegram_id, patient, ref),
+                )
 
     def back_action(self, telegram_id: str, patient: str) -> str:
         with self.connection() as connection:
@@ -196,7 +259,7 @@ class TelegramStore:
                     continue
                 for buttons in payload.get("reply_markup", {}).get("inline_keyboard", []):
                     for button in buttons:
-                        if normalize_button_text(button["text"]) == "назад":
+                        if "callback_data" in button and normalize_button_text(button["text"]) == "назад":
                             return self.action(button["callback_data"], telegram_id, patient) or "start"
         return "start"
 
@@ -223,6 +286,15 @@ class TelegramStore:
                 requests.append(["answerCallbackQuery", {"callback_query_id": callback_id}])
             if reply is not None and telegram_id is not None and reply.get("telegram_login"):
                 requests.append([LOGIN_DELIVERY, {"chat_id": telegram_id}])
+            elif reply is not None and "followup_turn" in reply:
+                requests.append([AFTER_VISIT_TURN, {
+                    "chat_id": telegram_id, "ref": reply["followup_turn"], "update_id": update_id,
+                    "turn": reply["turn"],
+                }])
+            elif reply is not None and telegram_id is not None and "after_visit" in reply:
+                requests.append([AFTER_VISIT_DELIVERY, {
+                    "chat_id": telegram_id, "ref": reply["after_visit"],
+                }])
             elif reply is not None and telegram_id is not None:
                 text = str(reply["text"])
                 if not text:
@@ -282,6 +354,34 @@ class TelegramStore:
                 (position, status, self.scope, event_id),
             )
 
+    def resolve_followup(self, event_id: str, requests: list, position: int,
+                         telegram_id: str, patient: str, ref: str | None, replies: list[dict]) -> None:
+        """Store only rendered replies before delivery so a send retry never reruns a turn."""
+        with self.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for reply in replies:
+                rows = reply.get("reply_markup", {}).get("inline_keyboard", [])
+                for row in rows:
+                    for button in row:
+                        if not re.fullmatch(r"[a-f0-9]{32}", button.get("callback_data", "")):
+                            continue
+                        upstream = button["callback_data"]
+                        token = "a:" + secrets.token_urlsafe(18)
+                        connection.execute(
+                            "INSERT INTO telegram_actions VALUES (?, ?, ?, ?, ?)",
+                            (self.scope, token, telegram_id, patient, f"ft:{ref}:{upstream}"),
+                        )
+                        button["callback_data"] = token
+            requests[position:position + 1] = [
+                [AFTER_VISIT_REPLY, {"chat_id": telegram_id, "ref": ref, "body": reply}] for reply in replies
+            ]
+            status = "pending" if position < len(requests) else "sent"
+            connection.execute(
+                """UPDATE telegram_deliveries SET requests = ?, status = ?
+                   WHERE scope = ? AND event_id = ?""",
+                (json.dumps(requests, ensure_ascii=False), status, self.scope, event_id),
+            )
+
 
 class TelegramAdapter:
     def __init__(
@@ -291,12 +391,14 @@ class TelegramAdapter:
         identities: Identities,
         store: TelegramStore,
         api: TelegramAPI,
+        after_visit: AfterVisitSource | None = None,
     ):
         self.clinic = clinic
         self.assistant = assistant
         self.identities = identities
         self.store = store
         self.api = api
+        self.after_visit = after_visit
 
     def handle_update(self, update: dict[str, Any]) -> None:
         update_id = update.get("update_id")
@@ -326,22 +428,34 @@ class TelegramAdapter:
             return
         telegram_id = str(sender_id)
         callback_id = callback.get("id") if isinstance(callback, dict) else None
+        previous_patient = self.identities.lookup_telegram(self.clinic, telegram_id)
+        had_followup = previous_patient is not None and self.store.active_followup(telegram_id, previous_patient)
         patient, command, error = self._command(telegram_id, message, callback)
         reply = error
         if reply is None:
-            reply = self.assistant.reply(
-                self.clinic, patient, command,
-                request_id=f"telegram:{self.api.bot_id}:{update_id}",
-            )
-        if patient is not None and not reply.get("telegram_login"):
+            if command == "after_visit":
+                reply = {"after_visit": None}
+            else:
+                reply = self.assistant.reply(
+                    self.clinic, patient, command,
+                    request_id=f"telegram:{self.api.bot_id}:{update_id}",
+                )
+        after_visit_enabled = self.after_visit is not None and self.after_visit.enabled(self.clinic)
+        if patient is not None and not any(
+            key in reply for key in ("telegram_login", "after_visit", "followup_turn")
+        ):
             reply = navigation_reply(reply, command)
             if command == "start":
                 reply["actions"].append({"label": "Войти на сайт", "value": "site_login"})
+                if after_visit_enabled:
+                    label, action = AFTER_VISIT_ACTION
+                    reply["actions"].append({"label": label, "value": action})
         # A separate durable message preserves both the always-visible menu and
         # the context-specific inline actions. Only foreground private updates
         # can install it; background reminders never open or replace keyboards.
         keyboard_patient = patient or self.identities.lookup_telegram(self.clinic, telegram_id)
-        keyboard_event = f"keyboard:v{KEYBOARD_VERSION}:{telegram_id}:{update_id}"
+        keyboard_version = KEYBOARD_VERSION + int(after_visit_enabled and keyboard_patient is not None)
+        keyboard_event = f"keyboard:v{keyboard_version}:{telegram_id}:{update_id}"
         text = message.get("text", "")
         parts = text.strip().split(maxsplit=1) if isinstance(text, str) else []
         explicit_restore = (
@@ -349,14 +463,15 @@ class TelegramAdapter:
             and parts[0].split("@", 1)[0].casefold() in {"/start", "/menu"}
         )
         if (
-            explicit_restore or self.store.contains(keyboard_event)
-            or not self.store.has_keyboard(telegram_id, keyboard_patient)
+            explicit_restore or bool(had_followup and not self.store.active_followup(telegram_id, previous_patient))
+            or self.store.contains(keyboard_event)
+            or not self.store.has_keyboard(telegram_id, keyboard_patient, keyboard_version)
         ):
             # If the process stopped after preparing this event, reusing its
             # id also keeps the callback ACK here instead of duplicating it.
             self.store.prepare(
                 keyboard_event, telegram_id, keyboard_patient,
-                keyboard_reply(authenticated=keyboard_patient is not None),
+                keyboard_reply(authenticated=keyboard_patient is not None, after_visit_enabled=after_visit_enabled),
                 callback_id=callback_id,
             )
             callback_id = None
@@ -381,6 +496,7 @@ class TelegramAdapter:
                 }
             return patient, "resume", None
         patient = self.identities.lookup_telegram(self.clinic, telegram_id)
+        active = self.store.active_followup(telegram_id, patient) if patient is not None else None
         if callback is None and command == "/login" and len(parts) == 1:
             if patient is None:
                 reply = welcome_reply()
@@ -389,6 +505,16 @@ class TelegramAdapter:
             return patient, "", {"telegram_login": True}
         if isinstance(callback, dict):
             token = callback.get("data")
+            selected = AFTER_VISIT_CALLBACK.fullmatch(token) if isinstance(token, str) else None
+            if patient is not None and selected is not None:
+                # Check the owner and current version again when executing the turn.
+                return patient, "", {"followup_turn": ":".join(selected.groups()), "turn": {}}
+            if patient is not None and token == "av:cabinet":
+                self.store.set_followup(telegram_id, patient, None)
+                return patient, "", {"telegram_login": True}
+            if patient is not None and token == "av:menu":
+                self.store.set_followup(telegram_id, patient, None)
+                return patient, "after_visit", None
             action = self.store.action(token, telegram_id, patient) if isinstance(token, str) else None
             if action is None and patient is not None and isinstance(token, str):
                 guest_action = self.store.action(token, telegram_id, None)
@@ -404,6 +530,15 @@ class TelegramAdapter:
             if patient is not None and action == "site_login":
                 return patient, "", {"telegram_login": True}
             if patient is not None and action is not None:
+                if action.startswith("ft:"):
+                    ref, _, value = action[3:].rpartition(":")
+                    if active == ref:
+                        return patient, "", {"followup_turn": ref, "turn": {"callback": value}}
+                    return patient, "", {
+                        "text": "Эта кнопка относится к другому разговору. Откройте актуальный план у куратора.",
+                        "actions": [{"label": AFTER_VISIT_ACTION[0], "value": AFTER_VISIT_ACTION[1]}],
+                    }
+                self.store.set_followup(telegram_id, patient, None)
                 return patient, action, None
             if patient is not None:
                 return patient, "", {
@@ -426,11 +561,29 @@ class TelegramAdapter:
                 return patient, "start", None
             return None, "", welcome_reply(linking=normalized == "у меня уже есть кабинет")
         if normalized in TEXT_NAVIGATION:
+            self.store.set_followup(telegram_id, patient, None)
             return patient, TEXT_NAVIGATION[normalized], None
-        if command == "/menu" and len(parts) == 1:
+        if command in {"/start", "/menu"} and len(parts) == 1:
+            self.store.set_followup(telegram_id, patient, None)
             return patient, "start", None
         if normalized == "назад":
+            if active is not None:
+                self.store.set_followup(telegram_id, patient, None)
+                return patient, "after_visit", None
             return patient, self.store.back_action(telegram_id, patient), None
+        if len(parts) == 1 and command in CHAT_COMMANDS:
+            self.store.set_followup(telegram_id, patient, None)
+            return patient, CHAT_COMMANDS[command], None
+        if active is not None:
+            contact = message.get("contact")
+            if isinstance(contact, dict):
+                phone = re.sub(r"[ ()-]", "", str(contact.get("phone_number", "")))
+                if contact.get("user_id") == int(telegram_id) and re.fullmatch(r"\+?[1-9][0-9]{9,14}", phone):
+                    return patient, "", {"followup_turn": active, "turn": {"phone": "+" + phone.lstrip("+")}}
+                return patient, "", {"text": "Используйте кнопку «Отправить мой номер» для своего номера."}
+            if text.strip() and len(text.strip()) <= 1200:
+                return patient, "", {"followup_turn": active, "turn": {"text": text.strip()}}
+            return patient, "", {"text": "Напишите куратору текстом до 1200 символов или выберите действие."}
         if not text.strip():
             return patient, "", {
                 "text": "Напишите вопрос текстом или выберите действие.",
@@ -441,8 +594,6 @@ class TelegramAdapter:
                 "text": "Сократите сообщение до 2000 символов, пожалуйста.",
                 "actions": [{"label": "Мои записи", "value": "visits"}],
             }
-        if len(parts) == 1 and command in CHAT_COMMANDS:
-            return patient, CHAT_COMMANDS[command], None
         return patient, text, None
 
     def queue_reminders(self) -> None:
@@ -454,6 +605,176 @@ class TelegramAdapter:
                     navigation_reply(reminder, "reminder"),
                     reminder_id=reminder_id,
                 )
+            if self.after_visit is not None and self.after_visit.enabled(self.clinic):
+                for followup in self.after_visit.due(self.clinic, patient):
+                    if followup.get("notify") is False:
+                        continue
+                    ref = f"{followup['visit_id']}:{followup['version']}"
+                    self.store.prepare(
+                        f"after-visit:{patient}:{ref}", telegram_id, patient,
+                        {"after_visit": ref},
+                    )
+
+    def _followups(self, patient: str, ref: str | None) -> list[dict]:
+        followups = (
+            self.after_visit.due(self.clinic, patient)
+            if self.after_visit is not None and self.after_visit.enabled(self.clinic)
+            else []
+        )
+        if ref is not None:
+            followups = [item for item in followups if f"{item['visit_id']}:{item['version']}" == ref]
+        return followups
+
+    @staticmethod
+    def _cabinet_button() -> dict:
+        return {"text": "Войти в свой кабинет", "callback_data": "av:cabinet"}
+
+    @staticmethod
+    def _plan_button_label(plan: dict, index: int) -> str:
+        title = plan.get("plan_title")
+        if not title:
+            return f"Ответить по плану {index}"
+        starts_at = plan.get("visit_starts_at")
+        if isinstance(starts_at, str):
+            try:
+                date = datetime.fromisoformat(starts_at).strftime("%d.%m")
+            except ValueError:
+                pass
+            else:
+                return f"{index}. {date} · {title[:35]}"
+        return f"{index}. {title[:42]}"
+
+    def _after_visit_message(self, telegram_id: str, patient: str, ref: str | None) -> dict | None:
+        if self.identities.lookup_telegram(self.clinic, telegram_id) != patient:
+            return None
+        followups = self._followups(patient, ref)
+        if not followups:
+            if ref is None:
+                return {"chat_id": telegram_id, "text": "Здесь появится сообщение куратора после консультации."}
+            return None
+        buttons = []
+        native_plans = [item for item in followups if item.get("native_telegram") is True]
+        for index, followup in enumerate(native_plans[:8], start=1):
+            label = "Ответить куратору" if len(native_plans) == 1 else self._plan_button_label(followup, index)
+            reference = f"av:{followup['visit_id']}:{followup['version']}"
+            buttons.append([{"text": label, "callback_data": reference}])
+        more_in_cabinet = len(buttons) != len(followups)
+        if more_in_cabinet:
+            buttons.append([self._cabinet_button()])
+        if not native_plans:
+            text = "Ваш план после консультации доступен в личном кабинете на сайте клиники."
+        elif len(followups) == 1:
+            text = followups[0]["message"]
+        else:
+            text = "Выберите план для разговора с куратором."
+            if more_in_cabinet:
+                text += " Остальные планы доступны в личном кабинете."
+        return {
+            "chat_id": telegram_id,
+            "text": text,
+            "reply_markup": {"inline_keyboard": buttons},
+        }
+
+    def _followup_turn(self, patient: str, request: dict) -> tuple[list[dict], str | None]:
+        from after_visit import AfterVisitError
+
+        telegram_id, ref, turn = request["chat_id"], request["ref"], request["turn"]
+        if self.identities.lookup_telegram(self.clinic, telegram_id) != patient:
+            return [], None
+        current = self._followups(patient, ref)
+        if not current or current[0].get("native_telegram") is not True:
+            self.store.set_followup(telegram_id, patient, None)
+            return [{
+                "chat_id": telegram_id,
+                "text": "Этот план сейчас недоступен в Telegram. Откройте актуальный план в своём личном кабинете.",
+                "reply_markup": {"inline_keyboard": [[self._cabinet_button()]]},
+            }], None
+        if turn and self.store.active_followup(telegram_id, patient) != ref:
+            return [{"chat_id": telegram_id, "text": "Откройте актуальный план через меню куратора."}], None
+        plan = current[0]
+        if not turn:
+            self.store.set_followup(telegram_id, patient, ref)
+        try:
+            messages = self.after_visit.telegram_turn(
+                self.clinic, patient, plan["visit_id"], plan["version"], telegram_id, request["update_id"], **turn,
+            )
+        except AfterVisitError as error:
+            text = error.detail
+            if error.status_code >= 500:
+                # The request may already have completed. Ask to inspect the plan before any retry.
+                text = (
+                    "Куратор пока не подтвердил результат. Чтобы проверить платёж, напишите «Проверьте оплату» "
+                    "или откройте свой кабинет. Дождитесь статуса перед повторной оплатой."
+                )
+            elif error.status_code in {404, 409}:
+                self.store.set_followup(telegram_id, patient, None)
+            return [{
+                "chat_id": telegram_id, "text": text,
+                "reply_markup": {"inline_keyboard": [[self._cabinet_button()]]},
+            }], None
+        return [self._followup_reply(telegram_id, message) for message in messages], ref
+
+    @staticmethod
+    def _allowed_followup_link(value: Any) -> bool:
+        if not isinstance(value, str) or any(character in value for character in "\r\n\t\\"):
+            return False
+        try:
+            target = urlsplit(value)
+            host = (target.hostname or "").rstrip(".")
+        except ValueError:
+            return False
+        return (
+            (target.scheme == "https" or (target.scheme == "http" and host in {"127.0.0.1", "localhost"}))
+            and bool(host) and target.username is None and target.password is None
+            and not any(host == name or host.endswith("." + name)
+                        for name in ("t.me", "telegram.me", "telegram.dog"))
+            and "start" not in parse_qs(target.query, keep_blank_values=True)
+        )
+
+    def _followup_reply(self, telegram_id: str, message: dict) -> dict:
+        text = message["text"]
+        payload = {"chat_id": telegram_id, "text": text[:2000] or "Откройте свой план, чтобы продолжить."}
+        buttons = []
+        rows = message.get("buttons")
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, list):
+                continue
+            converted = []
+            for button in row:
+                if not isinstance(button, dict) or not isinstance(button.get("text"), str) or not button["text"]:
+                    continue
+                url, callback = button.get("url"), button.get("callback")
+                if self._allowed_followup_link(url):
+                    converted.append({"text": button["text"], "url": url})
+                elif isinstance(callback, str) and re.fullmatch(r"[a-f0-9]{32}", callback):
+                    converted.append({"text": button["text"], "callback_data": callback})
+            if converted:
+                buttons.append(converted)
+        if buttons:
+            payload["reply_markup"] = {"inline_keyboard": buttons}
+        elif isinstance(message.get("contact_button"), str) and message["contact_button"]:
+            payload["reply_markup"] = {
+                "keyboard": [
+                    [{"text": message["contact_button"], "request_contact": True}],
+                    [{"text": button_label("Назад", "")}, {"text": button_label("В начало", "start")}],
+                ],
+                "resize_keyboard": True, "one_time_keyboard": True,
+            }
+        elif message.get("remove_keyboard"):
+            payload["reply_markup"] = keyboard_reply(
+                authenticated=True, after_visit_enabled=True,
+            )["reply_keyboard"]
+        if "reply_markup" not in payload or "inline_keyboard" in payload["reply_markup"]:
+            payload["reply_markup"] = {"inline_keyboard": [
+                *buttons, [{"text": button_label("Назад", ""), "callback_data": "av:menu"}],
+            ]}
+        raw_entities = message.get("entities")
+        if len(text) <= 2000 and isinstance(raw_entities, list):
+            entities = [item for item in raw_entities if isinstance(item, dict)
+                        and item.get("type") == "text_link" and self._allowed_followup_link(item.get("url"))]
+            if entities:
+                payload["entities"] = entities
+        return payload
 
     def flush(self) -> None:
         for delivery in self.store.pending():
@@ -464,11 +785,34 @@ class TelegramAdapter:
                     self.store.progress(event_id, delivery["position"], "superseded")
                     continue
             requests = json.loads(delivery["requests"])
-            for position in range(delivery["position"], len(requests)):
+            position = delivery["position"]
+            while position < len(requests):
                 method, payload = requests[position]
                 if method == LOGIN_DELIVERY:
                     method = "sendMessage"
                     payload = self._login_message(payload["chat_id"], delivery["patient"])
+                elif method == AFTER_VISIT_DELIVERY:
+                    method = "sendMessage"
+                    payload = self._after_visit_message(
+                        payload["chat_id"], delivery["patient"], payload["ref"],
+                    )
+                    if payload is None:
+                        self.store.progress(event_id, position, "superseded")
+                        break
+                elif method == AFTER_VISIT_TURN:
+                    replies, ref = self._followup_turn(delivery["patient"], payload)
+                    self.store.resolve_followup(
+                        event_id, requests, position, payload["chat_id"], delivery["patient"], ref, replies,
+                    )
+                    continue
+                elif method == AFTER_VISIT_REPLY:
+                    patient, ref = delivery["patient"], payload["ref"]
+                    current = self._followups(patient, ref) if ref is not None else []
+                    if (self.identities.lookup_telegram(self.clinic, payload["chat_id"]) != patient
+                            or (ref is not None and not any(item.get("native_telegram") is True for item in current))):
+                        self.store.progress(event_id, position, "superseded")
+                        break
+                    method, payload = "sendMessage", payload["body"]
                 try:
                     self.api.call(method, payload)
                 except TelegramError as error:
@@ -480,8 +824,9 @@ class TelegramAdapter:
                         break
                     else:
                         raise
-                status = "sent" if position + 1 == len(requests) else "pending"
-                self.store.progress(event_id, position + 1, status)
+                position += 1
+                status = "sent" if position == len(requests) else "pending"
+                self.store.progress(event_id, position, status)
 
     def _login_message(self, telegram_id: str, patient: str) -> dict[str, str]:
         # Generate the code at delivery time so the outbox never holds a credential.
@@ -556,6 +901,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Добавьте TELEGRAM_BOT_TOKEN в локальное окружение. Для репетиции используйте --demo.", file=sys.stderr)
         return 2
     from clinic_assistant import ClinicAssistant
+    from after_visit import AfterVisit
     from identity import IdentityStore
     from settings import PROFILES, db_path
 
@@ -577,7 +923,7 @@ def main(argv: list[str] | None = None) -> int:
             print(str(error), file=sys.stderr)
             return 2
         store = TelegramStore(path, f"{api.bot_id}:{clinic}")
-        adapter = TelegramAdapter(clinic, assistant, identities, store, api)
+        adapter = TelegramAdapter(clinic, assistant, identities, store, api, after_visit=AfterVisit(path))
         lock_path = Path(path).with_name(f"telegram-{api.bot_id}.lock")
         with lock_path.open("a") as lock:
             try:
