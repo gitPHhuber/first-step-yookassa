@@ -11,14 +11,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agent import SELLER_AUDIT_PREFIX, Agent, journal_story, unsafe_money_request
 from service import add_months, iso, moscow_day, quote, rub, schedule
-from treatment import PLAN_CODE, PlanDraft, discounted_total, issue_plan, next_day, offer_message, plan_view, treatment_quote
+from treatment import (
+    DEMO_EMAIL, EMAIL, PHONE, PLAN_CODE, PlanDraft, discounted_total, issue_plan, next_day, offer_message, plan_view,
+    treatment_quote,
+)
 
 MONTH_NAMES = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
                "сентября", "октября", "ноября", "декабря")
 MONTHLY = r"ежемесяч|помесяч|по месяц|в месяц|каждый месяц|monthly|(?:per|every) month"
 CARD = re.compile(r"(?<!\d)(?:[0-9][ -]?){12,18}[0-9](?!\d)")
-EMAIL = r"^[a-zA-Z0-9.!#$%&'*+/=?^_{}|~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$"
-PHONE = r"^\+[1-9][0-9]{6,14}$"
 AGREE = re.compile(r"^(?:да|согласен|согласна|подтверждаю|да,\s*(?:согласен|согласна|плачу|подтверждаю))[!. ]*$")
 STEPS = (
     ("disable", r"^\s*стоп(?:[!.,?\s]|$)|(?:отключи(?:те)?|останови(?:те)?)\s+(?:(?:автоматические|будущие)\s+)?(?:авто)?списания\b"),
@@ -59,7 +60,7 @@ START = "Здравствуйте! Могу объяснить план, пос�
 CONSULT = "Записаться на консультацию"
 DOCTOR = "Вопрос врачу"
 FULL = "Оплатить всё сразу"
-LATER = "Пока не готова"
+LATER = "Пока думаю"
 ACCEPT_OFFER = "Принять предложение"
 STAGES = "По этапам"
 REPLACEMENT = "Подготовить новую ссылку"
@@ -69,6 +70,15 @@ BUTTON_TEXT = {CONSULT, DOCTOR, FULL, LATER, ACCEPT_OFFER, STAGES, REPLACEMENT,
 
 def actions(*labels):
     return [{"text": label, "value": label} for label in labels]
+
+
+def treatment_followup(issued):
+    patient = issued["patient"].split()[0]
+    visit = f"у доктора {issued['doctor']}" if issued["doctor"] else "в клинике"
+    message = (f"{patient}, здравствуйте. Как прошла консультация {visit}? "
+               f"Напомню: {issued['service']}, {rub(issued['total'])}, "
+               f"начать можно с {rub(issued['advance'])}. Что решили?")
+    return message, actions("Буду лечиться", "Дорого", DOCTOR, LATER)
 
 
 def folded(text):
@@ -215,6 +225,16 @@ class Dialog:
     def consultation_message(self, shop):
         return (f"Здравствуйте! Это {shop.name}. Если врач уже составил вам план лечения, "
                 "откройте ссылку из сообщения клиники. Если ещё нет, запишу на консультацию.")
+
+    def public_demo_plan(self, shop_id, *, patient="Анна", telegram_chat=None):
+        if not self.service.public_demo_for(shop_id):
+            raise HTTPException(404, "Учебный план недоступен.")
+        first = moscow_day(self.service.now()) + timedelta(days=14)
+        draft = PlanDraft(patient=patient, doctor="Смирнов", service="имплантация", total=340_000, advance=20_000,
+                          stages=[{"name": "Операция", "date": first, "amount": 100_000},
+                                  {"name": "Коронки", "date": add_months(first, 3), "amount": 220_000}],
+                          email=DEMO_EMAIL, source="Учебный план")
+        return issue_plan(self.service, shop_id, draft, telegram_chat=telegram_chat, demo=True)
 
     def open_plan(self, shop_id, code, chat_id=None, *, telegram_chat=None):
         shop = self.service.shops.get(shop_id)
@@ -439,12 +459,7 @@ class Dialog:
                 draft = json.loads(row["draft"])
                 first = row["follow_sent"] is None and row["offer_at"] is None
                 if first and (force or now >= row["follow_at"]):
-                    patient = draft["patient"].split()[0]
-                    visit = f"к доктору {draft['doctor']}" if draft["doctor"] else "в клинику"
-                    title = "план лечения" if draft["doctor"] else "план оплаты"
-                    message = (f"{patient}, здравствуйте. Как прошёл визит {visit}? "
-                               f"Напомню: {title} на {rub(draft['total'])}. Что решили?")
-                    choices = actions("Буду лечиться", "Дорого", "Есть вопрос врачу", LATER)
+                    message, choices = treatment_followup(plan_view(row, shop, now))
                     db.execute("UPDATE treatment_plans SET follow_sent=?,offer_at=? WHERE code=?",
                                (now, next_day(now, shop.followup_hour), row["code"]))
                 elif row["offer_sent"] is None and row["offer_at"] is not None and (force or now >= row["offer_at"]):
@@ -809,7 +824,7 @@ class Dialog:
         if not plan["allowed"]:
             return plan["reason"]
         state.update(plan=plan, stage=plan["stage"], slot=info["stages"][0]["date"])
-        if local in {"wait", "dates", "cancel"} or ("?" in turn.text and "когда" in text):
+        if local in {"wait", "dates", "cancel"} or text == folded(LATER) or ("?" in turn.text and "когда" in text):
             state.pop("draft", None)
             self.objection(chat_id, local, text)
             stages = ", ".join(f"{date_label(p['date'])} · {p['name']}" for p in info["stages"])
@@ -825,8 +840,8 @@ class Dialog:
         if local == "invoice":
             return f"Могу выставить работодателю счёт на {rub(plan['now'])}. Проверьте сумму и подтвердите."
         return (f"Можно начать с {rub(plan['now'])}. Остаток по этапам {rub(plan['remaining'])}. "
-                "Выберите способ оплаты и укажите почту для чека." if not full else
-                f"Весь план · {rub(plan['total'])}. Выберите способ оплаты и укажите почту для чека.")
+                "Выберите способ оплаты." if not full else
+                f"Весь план · {rub(plan['total'])}. Выберите способ оплаты.")
 
     def queue_treatment_offer(self, chat_id, shop, issued, now):
         if issued["offer_sent"] is None and shop.followup_offer.kind != "none":

@@ -105,9 +105,24 @@ class BuyerTelegramTests(unittest.TestCase):
             ))
             fake.message("/start " + issued["code"])
             bot.poll_once()
-            self.assertIn("Первый этап · 10 марта", fake.sent[0]["text"])
+            self.assertEqual(len(fake.sent), 1)
+            self.assertEqual(fake.sent[0]["text"], (
+                "Анна, здравствуйте. Доктор Смирнов составил вам план лечения: имплантация, 340 000 ₽.\n\n"
+                "Платить всё сразу не нужно. Оплата идёт по шагам, каждая часть перед своим этапом:\n"
+                "1. 20 000 ₽ сейчас, закрепляет операцию на 10 марта\n"
+                "2. 100 000 ₽ до 7 марта, перед операцией\n"
+                "3. 220 000 ₽ до 7 июня, перед коронками"
+            ))
+            keyboard = fake.sent[0]["reply_markup"]["inline_keyboard"]
+            self.assertEqual([[button["text"] for button in row] for row in keyboard],
+                             [["Начать с 20 000 ₽"], ["Вопрос врачу", "Оплатить всё сразу"]])
+            fake.share("12025550123")
+            bot.poll_once()
+            self.assertIsNone(self.view(stand)["order_id"])
+            fake.click(self.button(fake, "Начать с 20 000 ₽"))
+            bot.poll_once()
             self.assertEqual(fake.sent[-1]["reply_markup"]["keyboard"], [[{
-                "text": "Начать с 20 000 ₽ · Поделиться контактом", "request_contact": True,
+                "text": "Отправить мой номер", "request_contact": True,
             }]])
             fake.share("12025550123", owner=CHAT + 1)
             bot.poll_once()
@@ -115,7 +130,9 @@ class BuyerTelegramTests(unittest.TestCase):
             fake.share("12025550123")
             bot.poll_once()
             self.assertTrue(any(msg.get("reply_markup", {}).get("remove_keyboard") for msg in fake.sent))
-            link = urlsplit(self.button(fake, "Оплатить")["url"])
+            self.assertEqual(fake.sent[-1]["text"],
+                             "Первый шаг: 20 000 ₽. После оплаты закреплю операцию на 10 марта и пришлю чек")
+            link = urlsplit(self.button(fake, "Оплатить 20 000 ₽")["url"])
             path = link.path + "?" + link.query
             checkout_form = stand.client.get(path)
             self.assertRegex(checkout_form.text, r'name="card"[^>]+value="4642"[^>]+checked')
@@ -127,14 +144,13 @@ class BuyerTelegramTests(unittest.TestCase):
             stand.service.set_chat_time(chat, stand.service.now() + 5)
             self.wait_for(lambda: self.view(stand)["received"] == 20_000)
             bot.notify(chat)
-            consent = self.button(fake, "Согласна на следующие списания")
-            self.assertIn("Оплата 20 000 ₽ прошла.", fake.sent[-1]["text"])
-            self.assertIn("Чеки:", fake.sent[-1]["text"])
+            consent = self.button(fake, "Да, списывайте по плану")
+            self.assertEqual(fake.sent[-3]["text"], "Оплата 20 000 ₽ получена. Операция 10 марта закреплена за вами.")
+            self.assertIn("Чеки:", fake.sent[-2]["text"])
+            self.assertIn("100 000 ₽ 7 марта и 220 000 ₽ 7 июня", fake.sent[-1]["text"])
             self.assertNotIn("12025550123", json.dumps(fake.sent, ensure_ascii=False))
             self.assertNotIn("12025550123", json.dumps(self.view(stand)["messages"], ensure_ascii=False))
             self.assertFalse(any("укажите почту для чека" in msg["text"] for msg in self.view(stand)["messages"]))
-            self.assertTrue(all(len(item["text"].splitlines()) <= 3
-                                and len(item.get("reply_markup", {}).get("inline_keyboard", [])) <= 3 for item in fake.sent))
             with stand.store.db() as db:
                 charge = json.loads(db.execute("SELECT args FROM demo_operations WHERE id=?", (view["payment_id"],)).fetchone()[0])
                 self.assertEqual(charge["receipt"]["customer"], {"phone": "+12025550123"})
@@ -163,6 +179,67 @@ class BuyerTelegramTests(unittest.TestCase):
             self.assertEqual(attempts, [("first_save", "succeeded"), ("auto", "canceled"), ("fallback", "pending")])
             model.agent_tool.assert_not_called()
             model.choose_step.assert_not_called()
+
+    def test_public_demo_from_start_to_paid_by_link_and_repeat(self):
+        with Stand(consultation=True) as stand:
+            fake = FakeTelegram()
+            bot = self.open_bot(stand, fake)
+            fake.message("/start")
+            bot.poll_once()
+            self.assertIn("Это учебная клиника «Стоматология доктора Смирнова»", fake.sent[-1]["text"])
+            fake.push(message={"chat": {"id": CHAT, "type": "private", "first_name": "Илья"}, "text": "/start demo"})
+            bot.poll_once()
+            get_plan = self.button(fake, "Получить учебный план")
+            welcome_id = len(fake.sent)
+            fake.click(get_plan)
+            bot.poll_once()
+            first = self.view(stand)
+            self.assertTrue(first["issued_plan"]["demo"])
+            self.assertEqual(first["slot"], "2027-03-15")
+            self.assertEqual(first["issued_plan"]["stages"][1]["date"], "2027-06-15")
+            self.assertTrue(fake.sent[-1]["text"].startswith("Илья, здравствуйте."))
+            self.assertEqual(fake.sent[-1]["entities"][0]["type"], "italic")
+            fake.click(self.button(fake, "Показать, что придёт завтра"))
+            bot.poll_once()
+            self.assertIn("Как прошла консультация у доктора Смирнов?", fake.sent[-1]["text"])
+            self.assertEqual([x["text"] for row in fake.sent[-1]["reply_markup"]["inline_keyboard"] for x in row],
+                             ["Буду лечиться", "Дорого", "Вопрос врачу", "Пока думаю"])
+            fake.click(get_plan, message_id=welcome_id)
+            bot.poll_once()
+            self.assertNotEqual(first["id"], self.view(stand)["id"])
+            for _ in range(2):
+                fake.click(self.button(fake, "Начать с 20 000 ₽"))
+                bot.poll_once()
+                self.assertIn("Учебная оплата, деньги не списываются: карта 5555 5555 5555 4642", fake.sent[-1]["text"])
+                self.assertNotIn("keyboard", fake.sent[-1]["reply_markup"])
+                view = self.view(stand)
+                checkout(stand, view["payment_url"], "4642", True)
+                stand.service.set_chat_time(view["id"], stand.service.now() + 5)
+                stand.app.state.sales.tick(view["id"])
+                bot.notify(view["id"])
+                self.assertEqual(self.view(stand)["booking"], "2027-03-15")
+                fake.click(self.button(fake, "Буду платить по ссылке"))
+                bot.poll_once()
+                self.assertTrue(all(m["status"] != "active" for m in self.view(stand)["mandates"]))
+                fake.click(get_plan, message_id=welcome_id)
+                bot.poll_once()
+
+    def test_plan_contact_skips_prompt_and_full_payment_uses_its_total(self):
+        with Stand(consultation=True) as stand:
+            fake = FakeTelegram()
+            bot = self.open_bot(stand, fake)
+            issued = issue_plan(stand.service, "quiet", PlanDraft(
+                patient="Анна", doctor="Смирнов", service="имплантация", total=340_000, email="buyer@example.test",
+                stages=[{"name": "Операция", "date": "2027-03-10"}, {"name": "Коронки", "date": "2027-06-10"}],
+            ))
+            fake.message("/start " + issued["code"])
+            bot.poll_once()
+            fake.click(self.button(fake, "Оплатить всё сразу"))
+            bot.poll_once()
+            self.assertIn("Весь план: 340 000 ₽", fake.sent[-1]["text"])
+            self.assertTrue(self.button(fake, "Оплатить 340 000 ₽"))
+            self.assertNotIn("buyer@example.test", json.dumps(fake.sent, ensure_ascii=False))
+            self.assertNotIn("email", self.view(stand)["issued_plan"])
 
     def test_quote_checkout_paid_claim_and_callback_scope(self):
         with Stand() as stand:

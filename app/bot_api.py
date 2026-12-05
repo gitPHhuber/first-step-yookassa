@@ -8,10 +8,10 @@ from urllib.parse import parse_qsl
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from dialog import PHONE
 from http_policy import public_origin
 from seller import owner_digest
 from telegram_buyer import UNAVAILABLE, TelegramDialog, private_chat
+from treatment import PHONE
 
 BOT_LIMIT = 30
 AUTH_TTL = 3600
@@ -58,6 +58,7 @@ class BotTurn(BaseModel):
     callback: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     start: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     phone: str | None = Field(default=None, pattern=PHONE)
+    first_name: str | None = Field(default=None, max_length=100)
 
     @model_validator(mode="after")
     def one_action(self):
@@ -105,11 +106,12 @@ def bot_router(dialog, web_app_tokens):
             chat = ("api:" + data.chat_id if not re.fullmatch(r"[1-9][0-9]{0,15}", data.chat_id)
                     or int(data.chat_id) >= 2**52 else int(data.chat_id))
             if data.start is not None:
-                reply = bot.start(chat, data.start)
+                reply = bot.start(chat, data.start, first_name=data.first_name)
             elif data.phone is not None:
                 reply = bot.share_contact(chat, data.phone)
             else:
-                reply = bot.respond(chat, data.text) if data.text is not None else bot.click(chat, data.callback)
+                reply = (bot.respond(chat, data.text, first_name=data.first_name) if data.text is not None
+                         else bot.click(chat, data.callback))
             if reply is None:
                 raise HTTPException(409, UNAVAILABLE)
             _, _, messages, _, _ = reply

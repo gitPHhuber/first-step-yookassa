@@ -316,6 +316,7 @@ class Sales:
         defaults = {"receipt_payment_mode": "partial_prepayment", "payment_subject": "service", "large_payment_rub": 100_000}
         return (
             (root["slot"] == treatment["stages"][0]["date"] if treatment else date.fromisoformat(root["slot"]) in shop.slots)
+            and (not (treatment and treatment.get("demo")) or self.service.public_demo_for(shop.id))
             and quote(shop, offer["stage"], root["amount"], treatment=treatment) == offer
             and all(saved.get(key, defaults.get(key)) == current[key] for key in TERMS_FIELDS)
         )
@@ -709,16 +710,17 @@ class Sales:
         with self.store.db() as db:
             return {index: group["paid"] for index, group in self._stages(db, plan, root).items()}
 
-    @staticmethod
-    def _book(db, order, shop, now):
+    def _book(self, db, order, shop, now):
         slot = date.fromisoformat(order["slot"])
         treatment = json.loads(order["offer"]).get("treatment")
         planned = order["slot"] == treatment["stages"][0]["date"] if treatment else slot in shop.slots
         if not planned or slot < moscow_day(now):
             return False
+        # A simulated appointment occupies only its own plan's calendar.
+        calendar = f"{shop.id}:demo:{order['chat_id']}" if treatment and treatment.get("demo") else shop.id
         booked = db.execute(
             "INSERT INTO bookings(order_id,shop,slot,created) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-            (order["id"], order["shop"], order["slot"], now),
+            (order["id"], calendar, order["slot"], now),
         ).rowcount
         if booked and shop.demo_minutes:
             db.execute("UPDATE installments SET due=?+seq*120 WHERE plan_id=?", (now, order["id"]))

@@ -95,6 +95,7 @@ class Shop(Rules):
     large_payment_rub: Money = 100_000
     demo_minutes: bool = False
     consultation_required: bool = False
+    public_demo: bool = False
     consultation_stage: Slug | None = None
     consultation_price_range: tuple[Money, Money] | None = None
     followup_hour: int = Field(default=11, ge=0, le=23)
