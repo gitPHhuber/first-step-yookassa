@@ -53,6 +53,7 @@ let previousPaid = null;
 let pointAnimation = 0;
 let returnFocus;
 let lastMirror = "";
+let lastOperations = "";
 
 function el(tag, className = "", text = "") {
   const item = document.createElement(tag);
@@ -438,11 +439,6 @@ function renderEvents() {
         event.chain || event.reason || event.why || event.rule].filter(Boolean).join(" · "));
       reason.title = reason.textContent;
       body.append(reason);
-      if (event.payment_id) {
-        const extra = el("details");
-        extra.append(el("summary", "", "Подробности"), el("span", "sub", "Номер платежа " + event.payment_id));
-        body.append(extra);
-      }
       const result = el("td", "", event.tool ? (event.result || "") : "Решение");
       if (event.tool) result.prepend(el("code", "", event.tool));
       if (event.tokens != null) {
@@ -457,15 +453,23 @@ function renderEvents() {
 }
 
 function renderOperations() {
+  const patient = scene.patient?.trim() || `Пациент без имени, ${scene.treatment || "лечение"}`;
+  const key = JSON.stringify([scene.chat_id, patient, scene.payments]);
+  if (key === lastOperations) return;
+  lastOperations = key;
   $("operation-list").replaceChildren(...(scene.payments || []).map(payment => {
     const row = el("li");
-    const patient = scene.patient?.trim() || `Пациент без имени, ${scene.treatment || "лечение"}`;
     const text = el("span", "", payment.summary || paymentModes[payment.mode] || "Оплата");
     const amount = el("span", "amount");
     if (!payment.summary) {
       text.append(el("span", "sub", `${patient} · ${formatDay(payment.created)}`));
       amount.textContent = showAmount(payment.amount);
       amount.append(el("span", "sub", "Оплачено"));
+    }
+    if (payment.id) {
+      const extra = el("details");
+      extra.append(el("summary", "", "Подробности"), el("span", "sub", "Номер платежа " + payment.id));
+      text.append(extra);
     }
     row.append(icon("card"), text, amount);
     return row;
