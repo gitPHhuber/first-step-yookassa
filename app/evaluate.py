@@ -129,6 +129,11 @@ class Buyer:
         self.times = []
         self.measure = False
 
+    @classmethod
+    def training(cls, stand, shop, *, slot=None):
+        chat_id = stand.app.state.dialog.seed_plan(shop, slot=slot, legacy=True)["id"] if shop == "quiet" else None
+        return cls(stand.client, shop, chat_id)
+
     def turn(self, op="send", **fields) -> dict:
         start = perf_counter()
         response = self.client.post(f"/api/chats/{self.id}/messages", json={"op": op, **fields})
@@ -336,7 +341,7 @@ def checks(card: Card, first: dict, current: dict, evidence: dict, paid: Decimal
         if number == 4:
             require(first.get("offer_id") and "?" in first_reply, "запрос окончательного согласия")
         if number == 5:
-            require("рассрочки нет" in first_reply, "пояснение о рассрочке")
+            require("оплата по этапам без ежемесячного графика" in first_reply, "пояснение об оплате по этапам")
         if number in SAME_LINK:
             require(any(row.get("tool") == "get_payment" for row in evidence["first_log"]), "чтение старого платежа")
         if number in {14, 44}:
@@ -408,7 +413,7 @@ def seller_post(stand, path: str, data: dict, **kwargs) -> dict:
 def run_card(stand, card: Card, *, live: bool = False) -> Result:
     from service import quote
 
-    buyer = Buyer(stand.client, card.shop)
+    buyer = Buyer.training(stand, card.shop, slot=card.slot)
     old_id = None
     original = Decimal(0)
     if card.number in EXISTING:
@@ -420,7 +425,7 @@ def run_card(stand, card: Card, *, live: bool = False) -> Result:
             seller_post(stand, "/api/seller/time", {"to": "tomorrow", "plan": None})
         if card.number in PREPAID:
             if card.number in BUSY:
-                other = Buyer(stand.client, card.shop)
+                other = Buyer.training(stand, card.shop, slot=card.slot)
                 _, other_id = seeded_payment(other, card)
                 other.pay(other_id)
                 booked = other.turn("check")

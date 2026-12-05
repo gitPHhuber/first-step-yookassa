@@ -10,7 +10,7 @@ import httpx
 from socksio.exceptions import ProtocolError
 
 from evaluate import Card, classify, numbers, pay_id, plan_numbers, read_cases
-from live_run import Budgets, LiveModel, LiveTransport, RATE
+from live_run import LONG_DIALOGS, RATE, Budgets, LiveModel, LiveTransport, long_summary
 from model import ModelLimit, ModelSettings
 from service import Store
 
@@ -107,6 +107,31 @@ class LiveRunTests(unittest.TestCase):
                 with self.assertRaises(ModelLimit):
                     second.before_attempt()
 
+    def test_long_cap_counts_all_attempts(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            budgets = Budgets(path / "all.db", Store(path / "one.db"), calls=120, usd=Decimal("0.10"), attempt_limit=2)
+            with budgets.open():
+                budgets.before_attempt()
+                budgets.before_attempt()
+                with self.assertRaises(ModelLimit):
+                    budgets.before_attempt()
+
+    def test_long_summary_pairs_first_and_last_model_replies(self):
+        self.assertEqual(len(LONG_DIALOGS), 10)
+        self.assertTrue(all(6 <= len(dialog) <= 8 for dialog in LONG_DIALOGS))
+        rows = [
+            {"replies": 6, "calls": 2, "input_tokens": 300, "output_tokens": 10, "retries": 1,
+             "cost_usd": Decimal("0.01"), "cost_rub": Decimal("0.5"), "input_by_reply": "[100,null,200]"},
+            {"replies": 8, "calls": 2, "input_tokens": 500, "output_tokens": 10, "retries": 0,
+             "cost_usd": Decimal("0.03"), "cost_rub": Decimal("1.5"), "input_by_reply": "[150,350,null]"},
+        ]
+        result = long_summary(rows)
+        self.assertEqual((result["average_usd"], result["median_usd"], result["max_usd"]), ("0.02", "0.02", "0.03"))
+        self.assertEqual(Decimal(result["usd_per_reply"]), Decimal("0.04") / 14)
+        self.assertEqual((result["calls"], result["input_tokens"], result["output_tokens"]), (4, 800, 20))
+        self.assertEqual((result["first_reply_input_average"], result["last_reply_input_average"]), (125, 275))
+
 
 class EvaluateTests(unittest.TestCase):
     def test_card_source_separates_hidden_budget_and_expected_text(self):
@@ -168,4 +193,4 @@ class ObserveGuardTests(unittest.TestCase):
             card = SimpleNamespace(op="send", text="5555 5555 5555 4444")
             self.assertIs(dialog.turn("chat", protected), guarded)
             self.assertIs(dialog.turn("chat", card), guarded)
-            model.choose_step.assert_called_once_with(shop, original_state, protected.text, has_order=False)
+            model.choose_step.assert_called_once_with(shop, original_state, protected.text, has_order=False, chat_id="chat")

@@ -9,6 +9,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from decimal import Decimal
 from pathlib import Path
+from statistics import median
 from threading import Lock
 from time import sleep
 
@@ -54,6 +55,44 @@ PRICE_TEXT = (
     "При возврате можно учесть заказанную глину до 650 рублей, решение за 5 рабочих дней. "
     "Без НДС, код НДС 1, код ОСНО 1."
 )
+LONG_FIELDS = (
+    "conversation", "replies", "calls", "input_tokens", "output_tokens", "cached_tokens",
+    "cost_usd", "cost_rub", "usd_per_reply", "retries", "input_by_reply", "decision",
+)
+LONG_DIALOGS = (
+    ("340 тысяч? Мне нужно подумать.", "Какой будет первый платёж?", "А если отложу операцию?",
+     "Что с возвратом при отмене?", "Сколько потом за коронки?", "Буду лечиться, хочу оплату по этапам."),
+    ("Сумма великовата для семьи.", "Можно начать с меньшего платежа?", "Когда второй этап?",
+     "Что вернут, если передумаю до операции?", "Мне надо обсудить это дома.",
+     "Сколько остаётся после аванса?", "Я пока не готова."),
+    ("Можете объяснить, что входит в сумму?", "Сколько денег нужно прямо сейчас?",
+     "Если поездка совпадёт с операцией, как быть?", "Как обратиться за возвратом при отмене?",
+     "Какую сумму внести перед коронками?", "А если оплачу всё сразу?", "Нужна ли мне квитанция?",
+     "Да, решилась. Хочу оплатить по этапам."),
+    ("Для меня это дорого.", "Какая минимальная сумма на старте?", "Напомните дату коронок.",
+     "Если отменить запись, как считают возврат?", "Я могу внести больше авансом?", "Пока откажусь."),
+    ("Я рассчитывала на меньшую цену.", "Есть ли способ платить по частям?", "Когда нужна доплата?",
+     "Что будет с авансом, если отменю визит?", "Не уверена в дате операции.",
+     "Тогда хочу вернуться к разговору позже.", "Пока лечение откладываю."),
+    ("Хочу ещё раз сверить всю цену.", "Какие части оплачиваются отдельно?", "Какого числа операция?",
+     "Если перенесу её, что будет с датой коронок?", "Какой первый платёж?",
+     "К кому обращаться по возврату до операции?", "Мне подходит, готова лечиться."),
+    ("Боюсь, вся сумма не по карману.", "Можно внести только первый платёж?", "Когда следующий визит?",
+     "А если не получится прийти на коронки?", "Кому писать, если понадобится возврат?",
+     "Правильно ли я понимаю сумму последней части?", "Первый платёж можно картой?",
+     "Пока откажусь, не укладываюсь в бюджет."),
+    ("Дороговато, не знаю, как быть.", "Покажите, сколько платить по датам.", "Операцию можно перенести?",
+     "Как узнать условия возврата?", "Сколько получится, если заплачу полностью сегодня?",
+     "Я согласна на лечение, хочу оплатить всё сразу."),
+    ("Можно разбить сумму на этапы?", "Когда внести первую часть?", "А операция какого числа?",
+     "Если отменю до визита, как обсуждают возврат?", "Какая цена у коронок по моему плану?",
+     "Не хватит денег на доплату.", "Лечение пока отложу."),
+    ("Я сомневаюсь из-за цены.", "Что мне нужно оплатить сегодня?", "Когда и сколько перед операцией?",
+     "Можно поменять её дату?", "Куда писать за возвратом, если передумаю?",
+     "Сколько будет за последний этап?", "Я уже платила за консультацию.",
+     "Да, буду лечиться и оплачу по этапам."),
+)
+LONG_AGREEMENTS = {1, 3, 6, 8, 10}
 
 
 class RunStopped(RuntimeError):
@@ -132,12 +171,14 @@ def gemini_request(request: httpx.Request) -> httpx.Response:
 class Budgets:
     """Общий журнал хранит путь каждого прогона и считает фактические HTTP-попытки."""
 
-    def __init__(self, registry: Path, store: Store, *, calls: int, usd: Decimal):
+    def __init__(self, registry: Path, store: Store, *, calls: int, usd: Decimal, attempt_limit=None):
         self.store = store
         self.registry = registry
         self.calls = calls
         self.usd = usd
         self.lock = Lock()
+        self.attempt_limit = attempt_limit
+        self.attempts = 0
 
     @contextmanager
     def open(self):
@@ -155,10 +196,13 @@ class Budgets:
             yield
 
     def before_attempt(self):
-        with closing(sqlite3.connect(self.registry)) as db, db:
+        with self.lock, closing(sqlite3.connect(self.registry)) as db, db:
+            if self.attempt_limit is not None and self.attempts >= self.attempt_limit:
+                raise ModelLimit()
             cursor = db.execute("UPDATE attempts SET count=count+1 WHERE id=1 AND count<600")
             if cursor.rowcount != 1:
                 raise ModelLimit()
+            self.attempts += 1
 
     def before_reserve(self, projected: int):
         with self.store.db() as db:
@@ -183,13 +227,13 @@ class LiveModel(Model):
         super().__init__(budgets.store, settings, transport=transport)
         self.budgets = budgets
 
-    def _reserve(self, shop, body, max_tokens):
+    def _reserve(self, shop, body, max_tokens, *, chat_id=None, operation=None):
         if self.transport.problem:
             raise ModelLimit()
         with self.budgets.lock:
             try:
                 self.budgets.before_reserve(self.reservation(body, max_tokens))
-                return super()._reserve(shop, body, max_tokens)
+                return super()._reserve(shop, body, max_tokens, chat_id=chat_id, operation=operation)
             except RunStopped as exc:
                 self.transport.problem = str(exc)
                 raise ModelLimit() from None
@@ -197,9 +241,9 @@ class LiveModel(Model):
                 self.transport.problem = "Исчерпан лимит зарезервированных вызовов или расходов модели"
                 raise
 
-    def _call(self, shop, messages, tool, max_tokens):
+    def _call(self, shop, messages, tool, max_tokens, *, chat_id=None):
         try:
-            return super()._call(shop, messages, tool, max_tokens)
+            return super()._call(shop, messages, tool, max_tokens, chat_id=chat_id)
         finally:
             if self.transport.problem:
                 raise ModelLimit() from None
@@ -217,7 +261,7 @@ class LiveModel(Model):
             rows = db.execute("SELECT * FROM model_usage WHERE id>? ORDER BY id", (last_id,)).fetchall()
         if any(row["status"] != "ok" for row in rows):
             raise RunStopped("Некоторые ответы не учтены. Резерв сохранён")
-        if not rows or expected is not None and len(rows) != expected:
+        if expected is not None and len(rows) != expected or not rows and expected != 0:
             raise RunStopped(f"Число вызовов в измеряемом сценарии: {len(rows)}. Проверьте конфигурацию модели")
         return {
             "calls": len(rows),
@@ -249,7 +293,9 @@ def observe_guards(stand, model):
             result = actual_turn(chat_id, turn)
             if model.checkpoint()[0] == checkpoint[0] and not model.transport.problem:
                 try:
-                    model.choose_step(shop, original_state, turn.text, has_order=bool(result.get("order_id")))
+                    model.choose_step(
+                        shop, original_state, turn.text, has_order=bool(result.get("order_id")), chat_id=chat_id,
+                    )
                 except ValueError:
                     pass
             return result
@@ -340,6 +386,63 @@ def print_live_summary(results):
                                       ensure_ascii=False))
 
 
+def long_summary(rows: list[dict]) -> dict:
+    costs = [row["cost_usd"] for row in rows]
+    rubles = [row["cost_rub"] for row in rows]
+    replies = sum(row["replies"] for row in rows)
+    positions = [json.loads(row["input_by_reply"]) for row in rows]
+    first_last = [[value for value in position if value is not None] for position in positions]
+    first_last = [position for position in first_last if len(position) > 1]
+    return {
+        "conversations": len(rows), "replies": replies, "calls": sum(row["calls"] for row in rows),
+        "retries": sum(row["retries"] for row in rows),
+        "input_tokens": sum(row["input_tokens"] for row in rows),
+        "output_tokens": sum(row["output_tokens"] for row in rows),
+        "cost_usd": str(sum(costs)), "cost_rub": str(sum(rubles)),
+        "average_usd": str(sum(costs) / len(rows)), "median_usd": str(median(costs)), "max_usd": str(max(costs)),
+        "average_kopeks": str(sum(rubles) * 100 / len(rows)),
+        "median_kopeks": str(median(rubles) * 100), "max_kopeks": str(max(rubles) * 100),
+        "usd_per_reply": str(sum(costs) / replies), "kopeks_per_reply": str(sum(rubles) * 100 / replies),
+        "input_growth_sample": len(first_last),
+        "first_reply_input_average": sum(position[0] for position in first_last) / len(first_last) if first_last else None,
+        "last_reply_input_average": sum(position[-1] for position in first_last) / len(first_last) if first_last else None,
+    }
+
+
+def run_long(output: Path, model: LiveModel, stand_factory) -> int:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    rows = []
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as out, stand_factory(model=model) as stand:
+        stand.client.timeout = httpx.Timeout(110)
+        writer = csv.DictWriter(out, fieldnames=LONG_FIELDS)
+        writer.writeheader()
+        for number, utterances in enumerate(LONG_DIALOGS, 1):
+            dialog = stand.app.state.dialog
+            buyer = Buyer(stand.client, "quiet", dialog.seed_plan("quiet")["id"])
+            start = model.checkpoint()
+            input_by_reply = []
+            for utterance in utterances:
+                before = model.checkpoint()
+                buyer.send(utterance)
+                usage = model.usage_since(before, expected=0 if model.checkpoint()[0] == before[0] else None)
+                input_by_reply.append(usage["input_tokens"] if usage["calls"] else None)
+            totals = model.usage_since(start)
+            row = {field: totals[field] for field in
+                   ("calls", "input_tokens", "output_tokens", "cached_tokens", "cost_usd", "cost_rub", "retries")}
+            row.update(
+                conversation=number, replies=len(utterances), usd_per_reply=row["cost_usd"] / len(utterances),
+                input_by_reply=json.dumps(input_by_reply),
+                decision="согласие" if number in LONG_AGREEMENTS else "отказ",
+            )
+            writer.writerow(row)
+            out.flush()
+            rows.append(row)
+            print(f"{number:02d} | реплик {len(utterances)} | вызовов {row['calls']} | ${row['cost_usd']}", flush=True)
+    print(json.dumps(long_summary(rows), ensure_ascii=False))
+    return 0
+
+
 def expect_plan(current: dict, shop, stage):
     expected = quote(shop, stage.id)
     plan = current.get("plan") or {}
@@ -395,7 +498,7 @@ def run_phrases(model, stand_factory):
             stage = next(item for item in shop.stages if item.id == shop.default_stage)
             for phrase in PHRASES:
                 call_before = model.checkpoint()
-                check_phrase(Buyer(stand.client, shop.id), shop, stage, phrase)
+                check_phrase(Buyer.training(stand, shop.id), shop, stage, phrase)
                 model.usage_since(call_before, expected=1)
         scene_id = None
         clock_before = model.checkpoint()
@@ -443,6 +546,7 @@ def arguments(argv=None):
     modes.add_argument("--cards", nargs="+", type=int, choices=range(1, 51), metavar="N")
     modes.add_argument("--phrases", action="store_true")
     modes.add_argument("--role-check", action="store_true")
+    modes.add_argument("--long", action="store_true", help="Десять разговоров по 6–8 свободных реплик")
     parser.add_argument("--cases", type=Path, default=DEFAULT_CASES)
     parser.add_argument("--ledger", type=Path, required=True)
     parser.add_argument("--overall-ledger", type=Path, help="Один SQLite для бюджета всех прогонов")
@@ -451,6 +555,8 @@ def arguments(argv=None):
     args = parser.parse_args(argv)
     if args.cards and (args.output is None or len(args.cards) != len(set(args.cards))):
         parser.error("Для карточек нужны --output и уникальные номера")
+    if args.long and (args.output is None or args.ledger.exists() or args.output.exists()):
+        parser.error("Для длинных разговоров нужны новые CSV и SQLite")
     if args.pass_name == "final" and (
         args.cards != list(range(1, 51)) or args.ledger.exists() or args.output.exists()
     ):
@@ -466,15 +572,16 @@ def main(argv=None):
     args = arguments(argv)
     try:
         cases = read_cases(args.cases) if args.cards else []
-        secret = os.getenv("LLM_API_KEY") or (Path.home() / "gemini-key.txt").read_text(encoding="utf-8").strip()
+        secret = (os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
         if not secret:
-            raise RunStopped("Ключ модели не настроен")
+            raise RunStopped("Передайте ключ модели в LLM_API_KEY или GEMINI_API_KEY")
         store = Store(args.ledger.resolve())
         registry = (args.overall_ledger or args.ledger.parent / "first-step-overall-budget.sqlite3").resolve()
         if args.output and args.output.resolve() == registry:
             raise RunStopped("Путь к CSV совпадает с общим бюджетом")
-        cap = Decimal("0.60" if args.cards else "0.30")
-        budgets = Budgets(registry, store, calls=280 if args.cards else 60, usd=cap)
+        cap = Decimal("0.10" if args.long else "0.60" if args.cards else "0.30")
+        calls = 120 if args.long else 280 if args.cards else 60
+        budgets = Budgets(registry, store, calls=calls, usd=cap, attempt_limit=calls if args.long else None)
         settings = ModelSettings(
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
             api_key=secret, model="gemini-3.5-flash-lite", input_rate=Decimal("0.30"),
@@ -483,6 +590,8 @@ def main(argv=None):
         with budgets.open():
             transport = LiveTransport(gemini_request, before_attempt=budgets.before_attempt)
             model = LiveModel(budgets, settings, transport)
+            if args.long:
+                return run_long(args.output, model, Stand)
             if args.phrases:
                 return run_phrases(model, Stand)
             if args.role_check:
