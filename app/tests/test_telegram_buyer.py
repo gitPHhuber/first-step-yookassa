@@ -108,6 +108,7 @@ class BuyerTelegramTests(unittest.TestCase):
             self.assertEqual(len(fake.sent), 1)
             self.assertEqual(fake.sent[0]["text"], (
                 "Анна, здравствуйте. Доктор Смирнов составил вам план лечения: имплантация, 340 000 ₽.\n"
+                "Платить всё сразу не нужно.\n"
                 "Сейчас 20 000 ₽. Это закрепит операцию на 10 марта.\n"
                 "100 000 ₽ до 7 марта, перед операцией. 220 000 ₽ до 7 июня, перед коронками.\n"
                 "Начнём с 20 000 ₽?"
@@ -187,10 +188,10 @@ class BuyerTelegramTests(unittest.TestCase):
             bot = self.open_bot(stand, fake)
             fake.message("/start")
             bot.poll_once()
-            self.assertIn("Это учебная клиника «Стоматология доктора Смирнова»", fake.sent[-1]["text"])
+            self.assertIn("Это учебная клиника доктора Смирнова", fake.sent[-1]["text"])
             fake.push(message={"chat": {"id": CHAT, "type": "private", "first_name": "Илья"}, "text": "/start demo"})
             bot.poll_once()
-            get_plan = self.button(fake, "Получить учебный план")
+            get_plan = self.button(fake, "Имплантация зуба, 340 000 ₽")
             welcome_id = len(fake.sent)
             fake.click(get_plan)
             bot.poll_once()
@@ -200,14 +201,14 @@ class BuyerTelegramTests(unittest.TestCase):
             self.assertEqual(first["issued_plan"]["stages"][1]["date"], "2027-06-15")
             self.assertTrue(fake.sent[-1]["text"].startswith("Илья, здравствуйте."))
             self.assertEqual(fake.sent[-1]["entities"][0]["type"], "italic")
-            advance = self.button(fake, "Начать с 20 000 ₽")
-            plan_message_id = len(fake.sent)
             fake.click(self.button(fake, "Показать, что придёт завтра"))
             bot.poll_once()
             self.assertIn("Как прошла консультация у доктора Смирнов?", fake.sent[-1]["text"])
             self.assertEqual([x["text"] for row in fake.sent[-1]["reply_markup"]["inline_keyboard"] for x in row],
-                             ["Буду лечиться", "Дорого", "Пока думаю"])
-            fake.click(advance, message_id=plan_message_id)
+                             ["Буду лечиться", "Пока нет", "Показать, что придёт, если промолчать"])
+            fake.click(self.button(fake, "Буду лечиться"))
+            bot.poll_once()
+            fake.click(self.button(fake, "Начать с 20 000 ₽"))
             bot.poll_once()
             self.assertTrue(self.button(fake, "Оплатить 20 000 ₽"))
             fake.click(get_plan, message_id=welcome_id)
@@ -264,9 +265,10 @@ class BuyerTelegramTests(unittest.TestCase):
             calls = dict(call.args for call in transport.call_args_list)
             menu = calls["setChatMenuButton"]["menu_button"]
             self.assertEqual(menu, {"type": "web_app", "text": "Мой план", "web_app": {"url": ORIGIN + "/tg?shop=quiet"}})
-            description = "Помощник по оплате лечения. Учебная клиника для хакатона ЮKassa, деньги не списываются"
+            description = "Клиника доктора Смирнова. Учебный помощник по оплате лечения для хакатона ЮKassa, деньги не списываются"
             self.assertEqual(calls["setMyDescription"]["description"], description)
             self.assertEqual(calls["setMyShortDescription"]["short_description"], description)
+            self.assertEqual(calls["setMyName"], {"name": "Клиника доктора Смирнова"})
 
     def test_quote_checkout_paid_claim_and_callback_scope(self):
         with Stand() as stand:

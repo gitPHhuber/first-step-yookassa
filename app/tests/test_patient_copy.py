@@ -5,14 +5,14 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from dialog import REASON_QUESTION
 from patient_copy import FORBIDDEN, MODEL_OPENERS, model_opener
-from service import at_ten
+from service import at_ten, rub
 from telegram_buyer import TelegramBuyer
 from tests.showcase import http
 from tests.stand import Stand
-from tests.test_agent import Script
 from tests.test_telegram_buyer import CHAT, ORIGIN, FakeTelegram
-from treatment import PlanDraft, issue_plan
+from treatment import DEMO_EXAMPLES, PlanDraft, issue_plan
 
 BRANCHES = (
     "Цена и сомнение", "Пока думаю", "Вопрос врачу", "Вся сумма", "Меньший первый взнос",
@@ -54,13 +54,14 @@ class Conversation:
         self.telegram.click(button)
         self.add(self.bot.poll_once)
 
-    def start(self, *, demo=False, advance=20_000, total=340_000, contact=True):
+    def start(self, *, demo=False, example="implant", advance=20_000, total=340_000, contact=True):
         if demo:
             self.transcript.append("Нажатие — Start")
             self.clicks += 1
             self.telegram.message("/start")
             self.add(self.bot.poll_once)
-            self.click("Получить учебный план")
+            name, price, _ = DEMO_EXAMPLES[example]
+            self.click(f"{name}, {rub(price)}")
         else:
             issue = issue_plan(self.service, "quiet", PlanDraft(
                 patient="Анна", doctor="Смирнов", service="имплантация", total=total,
@@ -139,20 +140,18 @@ def transcripts(stand):
     yield "Число действий", [f"{main.clicks} нажатий. {main.characters} знаков."]
 
     case = opened()
-    stand.service.model = Script()
-    stand.service.model.steps = [("finish", {"intent": "offer", "opener": MODEL_OPENERS[1]})]
     case.send("340 тысяч? Дорого, я подумаю")
-    assert any(row["source"] == "модель" and row["why"] == MODEL_OPENERS[1] for row in case.dialog.get(case.id)["log"])
-    stand.service.model = None
-    case.send("Я подумаю")
+    case.click("Дорого")
+    assert "Сейчас 20 000 ₽" in case.telegram.sent[-1]["text"]
     yield BRANCHES[0], case.transcript[1:]
 
     case = opened()
     case.send("Дорого")
+    case.click("Дорого")
     case.click("Пока думаю")
     case.followup(date(2027, 3, 2))
     case.followup(date(2027, 3, 3))
-    assert sum("Вы просили напомнить" in m["text"] for m in case.telegram.sent) == 1
+    assert sum("Больше предложений не будет" in m["text"] for m in case.telegram.sent) == 1
     yield BRANCHES[1], case.transcript[3:]
 
     case = opened()
@@ -225,6 +224,7 @@ def transcripts(stand):
         case = opened()
         case.send("Не буду платить")
         case.followup(date(2026, 12, 5))
+        case.followup(date(2026, 12, 6))
         yield BRANCHES[11], case.transcript[1:]
 
     case = opened()
@@ -263,8 +263,11 @@ def render(sections):
             markup = entry.get("reply_markup", {})
             buttons = [button["text"] for row in (markup.get("inline_keyboard") or markup.get("keyboard") or [])
                        for button in row]
-            assert 0 < len(entry["text"].splitlines()) <= 4, (title, entry)
-            assert len(buttons) <= 3, (title, buttons)
+            lines = entry["text"].splitlines()
+            opening = len(lines) > 1 and lines[1] == "Платить всё сразу не нужно."
+            assert 0 < len(lines) <= (5 if opening else 4), (title, entry)
+            normal_buttons = [label for label in buttons if not label.startswith("Показать, что придёт")]
+            assert len(normal_buttons) <= (4 if entry["text"] == REASON_QUESTION else 3), (title, buttons)
             assert not FORBIDDEN.search("\n".join([entry["text"], *buttons])), (title, entry)
             blocks.extend(["> " + line for line in entry["text"].splitlines()])
             if buttons:
@@ -287,7 +290,7 @@ class PatientCopyTests(unittest.TestCase):
             for branch in BRANCHES:
                 self.assertIn(f"## {branch}\n", output)
             web = http(stand.client.post("/api/chats", json={"shop": "quiet", "public_demo": True}))
-            self.assertLessEqual(len(web["messages"][0]["text"].splitlines()), 4)
+            self.assertLessEqual(len(web["messages"][0]["text"].splitlines()), 5)
             self.assertEqual(web["actions"][0]["op"], "pay")
             web = http(stand.client.post(f"/api/chats/{web['id']}/messages",
                                         json={"op": "pay", "text": web["actions"][0]["value"]}))

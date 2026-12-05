@@ -201,6 +201,20 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
                 FROM objections b JOIN chats c ON c.id=b.chat_id
                 WHERE {chat_filter} AND b.reason='Нужно подумать'""", chat_parameters,
         ).fetchone()
+        followup = db.execute(
+            f"""SELECT
+                COUNT(CASE WHEN p.reason='expensive' THEN 1 END) AS expensive,
+                COUNT(CASE WHEN p.reason='scared' THEN 1 END) AS scared,
+                COUNT(CASE WHEN p.reason='no_time' THEN 1 END) AS no_time,
+                COUNT(CASE WHEN p.reason='other' THEN 1 END) AS other,
+                COUNT(p.follow_sent) AS contacted,
+                COUNT(CASE WHEN EXISTS(
+                    SELECT 1 FROM orders o JOIN plans k ON k.id=o.id
+                    WHERE o.shop=p.shop AND o.chat_id=p.chat_id AND o.verified_at>=p.follow_sent
+                ) THEN 1 END) AS returned
+                FROM treatment_plans p WHERE {issued_filter} AND NOT COALESCE(json_extract(p.draft,'$.demo'),0)""",
+            issued_parameters,
+        ).fetchone()
         receipts = db.execute(
             f"""SELECT COUNT(*) FROM receipts r JOIN orders o ON o.id=r.order_id
                 WHERE {order_filter} AND r.status='succeeded' AND r.number<>''""", parameters,
@@ -289,6 +303,10 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
     queue = [dict(part, kind="stage") for part in installments if not part["stage_confirmed"]] + approvals
     return {
         "now": now, "demo": service.demo and not scope.shop, "training_data": service.demo,
+        "followup": {
+            "reasons": {reason: followup[reason] for reason in ("expensive", "scared", "no_time", "other")},
+            "returned": followup["returned"], "contacted": followup["contacted"],
+        },
         "money": {"received": received, "returned": returned, "waiting": waiting},
         "economics": {"days": 30, "model_rub": usage["rub"], "waiting": waiting,
                       "paid_plans": len(paid_plans), "received": sum(row["amount"] for row in recent),
@@ -636,7 +654,7 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         if not known:
             raise HTTPException(409, "Пациент должен сначала написать боту клиники")
         try:
-            sender(shop_id, int(recipient), "Клиника подготовила для вас план. Откройте личную ссылку.", link)
+            sender(shop_id, int(recipient), "Клиника подготовила для вас план. Откройте личную ссылку.", link, code=code)
         except ValueError as error:
             raise HTTPException(409, str(error)) from None
         return {"ok": True}

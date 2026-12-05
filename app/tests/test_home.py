@@ -99,7 +99,9 @@ class HomeTests(unittest.TestCase):
             path = f"/api/chats/{plan['id']}/messages"
             response = stand.client.post(path, json={"text": "Дорого, я подумаю"})
             assert response.status_code == 200
-            assert "Начнём с 20 000 ₽" in response.json()["messages"][-1]["text"]
+            assert "Что останавливает?" in response.json()["messages"][-1]["text"]
+            reason = stand.client.post(path, json={"op": "action", "text": "Дорого"})
+            assert "Начнём с 20 000 ₽" in reason.json()["messages"][-1]["text"]
             assert calls == ["/chat/completions"]
             summary = stand.client.get("/api/seller", auth=AUTH)
             assert summary.status_code == 200

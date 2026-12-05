@@ -38,8 +38,13 @@ def stage_words(name):
     words = {
         "операция": ("операцию", "перед операцией", "Операция", "закреплена", "подтверждена"),
         "коронки": ("установку коронок", "перед коронками", "Установка коронок", "закреплена", "подтверждена"),
+        "диагностика": ("диагностику", "перед диагностикой", "Диагностика", "закреплена", "подтверждена"),
     }
     name = " ".join(name.split())
+    if procedure := re.fullmatch(r"процедура (\d+)", name, re.I):
+        number = procedure[1]
+        return (f"процедуру № {number}", f"перед процедурой № {number}", f"Процедура № {number}",
+                "закреплена", "подтверждена")
     return words.get(name.lower(), (f"визит «{name}»", f"перед визитом «{name}»", f"Визит «{name}»",
                                     "закреплён", "подтверждён"))
 
@@ -48,9 +53,19 @@ def plan_lines(plan, shop, now):
     first = plan["parts"][0]
     visit = stage_words(first["name"])[0]
     lines = [f"Сейчас {rub(plan['now'])}. Это закрепит {visit} на {date_label(first['date'])}."]
+    if first["name"].casefold() == "диагностика":
+        lines[0] = f"Сейчас {rub(plan['now'])} за диагностику. Дата {date_label(first['date'])} будет за вами."
+    payments = schedule(shop, plan, date.fromisoformat(first["date"]), now)
+    if len(payments) > 1 and len({part["amount"] for part in payments}) == 1 and all(
+        re.fullmatch(r"процедура \d+", plan["parts"][part["stage_index"]]["name"], re.I) and not part["split"]
+        for part in payments
+    ):
+        dates = ", ".join(date_label(moscow_day(part["due"])) for part in payments)
+        lines.append(f"По {rub(payments[0]['amount'])} перед каждой процедурой, до {dates}.")
+        return lines
     later = [f"{rub(part['amount'])} до {date_label(moscow_day(part['due']))}, "
              f"{stage_words(plan['parts'][part['stage_index']]['name'])[1]}"
-             for part in schedule(shop, plan, date.fromisoformat(first["date"]), now)]
+             for part in payments]
     if later:
         lines.append(". ".join(later) + ".")
     return lines
@@ -58,10 +73,10 @@ def plan_lines(plan, shop, now):
 
 def plan_opening(issued, plan, shop, now, *, tail=None):
     intro = f"Доктор {issued['doctor']} составил вам план лечения" if issued["doctor"] else "Клиника составила вам план"
-    return "\n".join((
-        f"{issued['patient'].split()[0]}, здравствуйте. {intro}: {issued['service']}, {rub(issued['total'])}.",
-        *plan_lines(plan, shop, now), tail or f"Начнём с {rub(plan['now'])}?",
-    ))
+    lines = [f"{issued['patient'].split()[0]}, здравствуйте. {intro}: {issued['service']}, {rub(issued['total'])}."]
+    if plan["now"] < plan["total"]:
+        lines.append("Платить всё сразу не нужно.")
+    return "\n".join([*lines, *plan_lines(plan, shop, now), tail or f"Начнём с {rub(plan['now'])}?"])
 
 
 def payment_link_text(plan, note=None):

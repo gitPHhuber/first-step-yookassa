@@ -322,7 +322,8 @@ async function boot({newChat = false} = {}) {
       data = await request("/api/chats", {shop: shop.id, start});
     } else if (!data) {
       const demo = params.get("demo") === "1" && !embedded;
-      data = await (demo || newChat ? request("/api/chats", {shop: shop.id, public_demo: demo}) : savedOrNew(shop.id));
+      const example = params.get("example") || "implant";
+      data = await (demo || newChat ? request("/api/chats", {shop: shop.id, public_demo: demo, example}) : savedOrNew(shop.id));
     }
     if (revision !== generation) return;
     install(data, shop, {explicitShop: desired});
@@ -786,8 +787,13 @@ function patientControls() {
     });
     return [pay];
   }
-  return (view.actions || []).map(({text, value, op}) => chip(text, () =>
+  const buttons = (view.actions || []).map(({text, value, op}) => chip(text, () =>
     op === "pay" ? run({op, text: value}) : sendAction(value)));
+  if (view.demo_preview) {
+    const text = view.demo_preview === "tomorrow" ? "Показать, что придёт завтра" : "Показать, что придёт, если промолчать";
+    buttons.push(chip(text, () => run({op: "preview", text: view.demo_preview})));
+  }
+  return buttons;
 }
 
 function renderQuick() {
@@ -801,7 +807,7 @@ function renderQuick() {
   replaceWhenChanged(control, [view.id, view.closed, items, view.offer_id, view.consent,
     view.invoice_requested, view.suggest_stages, view.suggest_dates, view.slot, free, view.order_id,
     view.messages?.length === 1, view.payment_status, Boolean(view.payment_url), view.handoffs,
-    view.actions, view.issued_plan, merchant?.consultation_required, movable, view.card_consent,
+    view.actions, view.issued_plan, view.demo_preview, merchant?.consultation_required, movable, view.card_consent,
     view.card_reminder, view.patient_checkout, view.payment_button, view.payment_url, card], () => {
     if (view.closed) return telegramLinked ? [] : [chip("Начать заново", () => restart())];
     if (view.issued_plan && !view.invoice_requested) return patientControls();

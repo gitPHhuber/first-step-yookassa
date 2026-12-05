@@ -10,21 +10,16 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from dialog import CONSULT, DOCTOR, FULL, PAY_BY_LINK, Turn, date_label, payment_action, treatment_followup
+from dialog import DEMO_PREVIEWS, DOCTOR, FULL, PAY_BY_LINK, Turn, date_label, payment_action
 from patient_copy import CONTACT_QUESTION, plan_opening
 from service import rub
-from treatment import EMAIL, PHONE
+from treatment import DEMO_EXAMPLES, DEMO_WELCOME, EMAIL, PHONE
 from telegram_seller import TelegramError
 
 UNAVAILABLE = "Эта кнопка устарела. Напишите в чат, чтобы обновить условия."
 UPDATE_ERROR = "Чат Telegram не ответил. Следующая попытка позже."
-DEMO_WELCOME = (
-    "Здравствуйте! Это учебная клиника «Стоматология доктора Смирнова». "
-    "Так работает помощник по оплате лечения в боте настоящей клиники.\n\n"
-    "Представьте: вы были на консультации, врач составил план лечения на 340 000 ₽. "
-    "Нажмите кнопку, и я пришлю этот план так, как его получает пациент."
-)
-DEMO_DESCRIPTION = "Помощник по оплате лечения. Учебная клиника для хакатона ЮKassa, деньги не списываются"
+DEMO_NAME = "Клиника доктора Смирнова"
+DEMO_DESCRIPTION = f"{DEMO_NAME}. Учебный помощник по оплате лечения для хакатона ЮKassa, деньги не списываются"
 DEMO_TIP = ("Можно отвечать своими словами, например: „дорого, я подумаю“ "
             "или „а можно начать с десяти тысяч?“")
 MODES = {"link": "По ссылке", "auto": "С сохранением карты", "invoice": "По счёту"}
@@ -113,7 +108,10 @@ class TelegramDialog:
 
     def bind(self, db, chat, chat_id, *, keep_demo=False):
         db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=? "
-                   "AND (NOT ? OR json_extract(turn,'$.op')!='demo_plan')", (self.shop, chat, keep_demo))
+                   "AND (chat_id IS NULL OR chat_id=? OR NOT EXISTS("
+                   "SELECT 1 FROM treatment_plans p WHERE p.chat_id=buyer_tg_callbacks.chat_id "
+                   "AND NOT COALESCE(json_extract(p.draft,'$.demo'),0))) "
+                   "AND (NOT ? OR json_extract(turn,'$.op')!='demo_plan')", (self.shop, chat, chat_id, keep_demo))
         db.execute("INSERT OR REPLACE INTO buyer_tg_chats VALUES(?,?,?,NULL)", (self.shop, chat, chat_id))
 
     def start(self, chat, code=None, *, first_name=None):
@@ -125,18 +123,19 @@ class TelegramDialog:
             self.bind(db, chat, view["id"])
         if demo:
             reply = callback_message(chat, view["id"], DEMO_WELCOME, [
-                [("Получить учебный план", {"op": "demo_plan", "patient": first_name})],
-                [(CONSULT, {"op": "send", "text": CONSULT})],
+                [(f"{name}, {rub(total)}", {"op": "demo_plan", "patient": first_name, "example": example})]
+                for example, (name, total, _) in DEMO_EXAMPLES.items()
             ])
+            # The demo welcome replaces the opening from the dialog history.
             reply[4].append("history:0")
             return reply
         return self._reply(chat, view, None, opening=True)
 
-    def demo_plan(self, chat, patient):
+    def demo_plan(self, chat, patient, example):
         patient = (" ".join((patient or "").split())[:100] or "Анна")
         if re.search(r"\d{12}|(?:\d[ -]?){13}", patient):
             patient = "Анна"
-        issued = self.dialog.public_demo_plan(self.shop, patient=patient, telegram_chat=str(chat))
+        issued = self.dialog.public_demo_plan(self.shop, patient=patient, telegram_chat=str(chat), example=example)
         view = self.dialog.open_plan(self.shop, issued["code"], telegram_chat=chat)
         with self.store.db(write=True) as db:
             self.bind(db, chat, view["id"], keep_demo=True)
@@ -161,18 +160,16 @@ class TelegramDialog:
         show_consent = compact and not view["closed"] and pending and (
             opening or any(f"mandate:{m['id']}" not in seen for m in pending)
         )
-        if opening and issued and not view["order_id"] and view.get("actions"):
+        if opening and issued and len(history) == 1 and not view["order_id"] and view.get("actions"):
             service = self.dialog.service
             advance = f"Начать с {rub(view['plan']['now'])}"
             tip = DEMO_TIP + f" Начнём с {rub(view['plan']['now'])}?"
             text = (plan_opening(issued, view["plan"], service.shops[self.shop], service.now(), tail=tip)
                     if issued.get("demo") else history[0]["text"])
-            rows = [
-                [(advance, {"op": "pay", "text": advance})],
-                [(DOCTOR, {"op": "send", "text": DOCTOR}),
-                 ("Показать, что придёт завтра", {"op": "demo_tomorrow"}) if issued.get("demo")
-                 else (FULL, {"op": "send", "text": FULL})],
-            ]
+            rows = [[(advance, {"op": "pay", "text": advance})],
+                    [(DOCTOR, {"op": "send", "text": DOCTOR}), (FULL, {"op": "send", "text": FULL})]]
+            if preview := view.get("demo_preview"):
+                rows.append([(DEMO_PREVIEWS[preview], {"op": "preview", "text": preview})])
             reply = callback_message(chat, view["id"], text, rows)
             reply[4].append("history:0")
             if issued.get("demo"):
@@ -274,8 +271,12 @@ class TelegramDialog:
                 if not reminder["moved"]:
                     button("Перенести", op="send", text="Перенесите списание")
             payloads = [{"text": text} for text in filter(None, texts)]
-            if payloads and keys:
-                payloads[-1]["buttons"] = keys[:3]
+            if payloads:
+                keys = keys[:max(3, len(view.get("actions", [])))]
+                if preview := view.get("demo_preview"):
+                    button(DEMO_PREVIEWS[preview], op="preview", text=preview)
+                if keys:
+                    payloads[-1]["buttons"] = keys
             if show_consent:
                 events.extend(f"mandate:{mandate['id']}" for mandate in pending)
                 agree = action_code({"op": "send", "text": "Да", "mandate_ids": [m["id"] for m in pending]})
@@ -328,7 +329,8 @@ class TelegramDialog:
     def click(self, chat, code, message_id=None):
         with self.store.db() as db:
             row = db.execute(
-                """SELECT c.chat_id,c.email,b.turn FROM buyer_tg_callbacks b JOIN buyer_tg_chats c
+                """SELECT COALESCE(b.chat_id,c.chat_id) AS target,c.chat_id,c.email,b.turn
+                   FROM buyer_tg_callbacks b JOIN buyer_tg_chats c
                    USING(shop,telegram_chat) WHERE b.code=? AND b.shop=? AND b.telegram_chat=? AND b.message_id IS ?""",
                 (code, self.shop, chat, message_id),
             ).fetchone()
@@ -336,34 +338,32 @@ class TelegramDialog:
             return None
         data = json.loads(row["turn"])
         email = row["email"]
+        chat_id = row["target"]
+        if data["op"] != "demo_plan" and chat_id != row["chat_id"]:
+            with self.store.db(write=True) as db:
+                db.execute("UPDATE buyer_tg_chats SET chat_id=?,email=NULL WHERE shop=? AND telegram_chat=?",
+                           (chat_id, self.shop, chat))
+            email = None
         if data["op"] == "confirm":
             if email is None:
                 return None
             data["email"] = email
         match data["op"]:
             case "demo_plan":
-                return self.demo_plan(chat, data["patient"])
+                return self.demo_plan(chat, data["patient"], data.get("example", "implant"))
             case "demo_tomorrow":
-                view = self.dialog.get(row["chat_id"])
-                if not view.get("issued_plan", {}).get("demo"):
-                    return None
-                text, choices = treatment_followup(view["issued_plan"])
-                buttons = [(choice["text"], {"op": "send", "text": choice["value"], "preview": True})
-                           for choice in choices]
-                reply = callback_message(chat, view["id"], text, [buttons[:2], buttons[2:]])
-                reply[4].append("demo:preview")
-                return reply
+                data = {"op": "preview", "text": "tomorrow"}
             case "pay" if data["text"] != FULL:
-                return self.prepare_checkout(chat, row["chat_id"], data["text"])
+                return self.prepare_checkout(chat, chat_id, data["text"])
             case "pay_by_link":
                 data = {"op": "send", "text": PAY_BY_LINK}
             case "contact":
                 return None
         if data["op"] == "pay":
             data["op"] = "send"
-        with self.dialog.service.chat_time(row["chat_id"]):
+        with self.dialog.service.chat_time(chat_id):
             data.pop("preview", None)
-            view = self.dialog.turn(row["chat_id"], Turn.model_validate(data), button=True)
+            view = self.dialog.turn(chat_id, Turn.model_validate(data), button=True)
         if view["order_id"] and data["op"] == "confirm":
             self._clear_email(chat)
             email = None
@@ -389,6 +389,7 @@ class TelegramDialog:
             row = db.execute(
                 "SELECT c.chat_id,b.turn FROM buyer_tg_callbacks b JOIN buyer_tg_chats c USING(shop,telegram_chat) "
                 "WHERE b.shop=? AND b.telegram_chat=? AND json_extract(b.turn,'$.op')='contact' "
+                "AND (b.chat_id IS NULL OR b.chat_id=c.chat_id) "
                 "ORDER BY b.rowid DESC LIMIT 1", (self.shop, chat),
             ).fetchone()
         if not row:
@@ -413,15 +414,12 @@ class TelegramDialog:
     def save_reply(self, db, reply, *, replace=True):
         chat, chat_id, _, actions, events = reply
         if replace and chat_id:
-            if "demo:preview" in events:
-                db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=? AND json_extract(turn,'$.preview')",
-                           (self.shop, chat))
-            else:
-                db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=? "
-                           "AND json_extract(turn,'$.op')!='demo_plan'", (self.shop, chat))
+            db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=? "
+                       "AND (chat_id IS NULL OR chat_id=?) AND json_extract(turn,'$.op')!='demo_plan'",
+                       (self.shop, chat, chat_id))
         db.executemany(
-            "INSERT INTO buyer_tg_callbacks(code,shop,telegram_chat,turn) VALUES(?,?,?,?)",
-            [(code, self.shop, chat, turn) for code, turn in actions],
+            "INSERT INTO buyer_tg_callbacks(code,shop,telegram_chat,turn,chat_id) VALUES(?,?,?,?,?)",
+            [(code, self.shop, chat, turn, chat_id) for code, turn in actions],
         )
         db.executemany("INSERT OR IGNORE INTO buyer_tg_events VALUES(?,?)",
                        [(chat_id, event) for event in events])
@@ -450,6 +448,7 @@ class TelegramBuyer(TelegramDialog):
         }})
         self.transport("setMyDescription", {"description": DEMO_DESCRIPTION})
         self.transport("setMyShortDescription", {"short_description": DEMO_DESCRIPTION})
+        self.transport("setMyName", {"name": DEMO_NAME})
 
     def _respond(self, message):
         if not isinstance(message, dict):
@@ -530,11 +529,21 @@ class TelegramBuyer(TelegramDialog):
 
     def notify(self, chat_id=None):
         with self.store.lock:
+            if chat_id is None:
+                self._resume_queued_plans()
             with self.store.db() as db:
                 recipients = db.execute(
-                    "SELECT telegram_chat,chat_id,email FROM buyer_tg_chats "
-                    "WHERE shop=? AND typeof(telegram_chat)='integer' AND (? IS NULL OR chat_id=?)",
-                    (self.shop, chat_id, chat_id),
+                    """SELECT telegram_chat,chat_id,email FROM buyer_tg_chats
+                       WHERE shop=? AND typeof(telegram_chat)='integer' AND (? IS NULL OR chat_id=?)
+                       UNION ALL
+                       SELECT t.telegram_chat,p.chat_id,NULL FROM treatment_plans p JOIN buyer_tg_chats t
+                       ON p.shop=t.shop AND p.telegram_chat=CAST(t.telegram_chat AS TEXT)
+                       WHERE p.shop=? AND typeof(t.telegram_chat)='integer' AND p.chat_id<>t.chat_id
+                       AND (? IS NULL OR p.chat_id=?) AND NOT COALESCE(json_extract(p.draft,'$.demo'),0)
+                       AND (p.expires>? OR p.telegram_queued IS NOT NULL OR EXISTS(
+                           SELECT 1 FROM orders o WHERE o.chat_id=p.chat_id AND o.verified_at IS NOT NULL
+                       ))""",
+                    (self.shop, chat_id, chat_id, self.shop, chat_id, chat_id, self.dialog.service.now()),
                 ).fetchall()
             for row in recipients:
                 local_chat = row["chat_id"]
@@ -549,21 +558,57 @@ class TelegramBuyer(TelegramDialog):
                         self._queue(db, reply[0], reply[2])
         self._flush()
 
+    def _resume_queued_plans(self):
+        now = self.dialog.service.now()
+        with self.store.db() as db:
+            plans = db.execute(
+                """SELECT p.code,t.telegram_chat FROM treatment_plans p JOIN buyer_tg_chats t
+                   ON p.shop=t.shop AND p.telegram_chat=CAST(t.telegram_chat AS TEXT)
+                   JOIN chats c ON c.id=t.chat_id
+                   WHERE p.shop=? AND typeof(t.telegram_chat)='integer' AND p.chat_id IS NULL
+                   AND p.telegram_queued IS NOT NULL AND p.follow_at<=? AND p.expires>? AND p.stopped=0
+                   AND NOT COALESCE(json_extract(c.state,'$.contact_opt_out'),0)""",
+                (self.shop, now, now),
+            ).fetchall()
+        for plan in plans:
+            # Before full plan delivery, the outbox carried a link and no conversation had been opened.
+            view = self.dialog.open_plan(self.shop, plan["code"], telegram_chat=plan["telegram_chat"])
+            with self.store.db(write=True) as db:
+                db.execute("INSERT OR IGNORE INTO buyer_tg_events VALUES(?, 'history:0')", (view["id"],))
+            self.dialog.followup(view["id"])
+
     def send_issued_plan(self, chat, text, url, *, code=None):
+        with self.store.lock:
+            self._send_issued_plan(chat, text, url, code)
+
+    def _send_issued_plan(self, chat, text, url, code):
         with self.store.db(write=True) as db:
             known = db.execute("SELECT 1 FROM buyer_tg_chats WHERE shop=? AND telegram_chat=?",
                                (self.shop, chat)).fetchone()
             if type(chat) is not int or not known:
                 raise ValueError("Чат пациента в Telegram ещё неизвестен")
             if code is not None:
-                plan = db.execute("SELECT telegram_queued FROM treatment_plans WHERE shop=? AND code=? AND telegram_chat=?",
+                plan = db.execute("SELECT telegram_queued FROM treatment_plans WHERE shop=? AND code=? "
+                                  "AND (telegram_chat=? OR (telegram_chat IS NULL AND chat_id IS NULL))",
                                   (self.shop, code, str(chat))).fetchone()
                 if plan is None:
                     raise ValueError("Личная ссылка больше не доступна для этого чата")
                 if plan["telegram_queued"] is not None:
                     return
-                db.execute("UPDATE treatment_plans SET telegram_queued=? WHERE code=?", (self.dialog.service.now(), code))
-            self._queue(db, chat, [{"text": text, "buttons": [[{"text": "Открыть план", "url": url}]]}])
+            else:
+                self._queue(db, chat, [{"text": text, "buttons": [[{"text": "Открыть план", "url": url}]]}])
+                return
+        try:
+            view = self.dialog.open_plan(self.shop, code, telegram_chat=chat)
+        except HTTPException as error:
+            raise ValueError(error.detail) from None
+        reply = self._reply(chat, view, None, opening=True)
+        with self.store.db(write=True) as db:
+            # Keep the new plan selected for typed replies while older plan buttons retain their own chat.
+            self.bind(db, chat, view["id"])
+            self.save_reply(db, reply)
+            self._queue(db, chat, reply[2])
+            db.execute("UPDATE treatment_plans SET telegram_queued=? WHERE code=?", (self.dialog.service.now(), code))
 
     def _handle(self, update):
         update_id = update["update_id"]

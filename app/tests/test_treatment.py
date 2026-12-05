@@ -123,7 +123,7 @@ class TreatmentTests(unittest.TestCase):
             dialog = stand.app.state.dialog
             initial = dialog.new("quiet")
             self.assertIsNone(initial["plan"])
-            self.assertIn("Стоматология доктора Смирнова", initial["messages"][0]["text"])
+            self.assertIn("Клиника доктора Смирнова", initial["messages"][0]["text"])
             quoted = dialog.turn(initial["id"], Turn(text="Сколько стоит имплантация?"))
             self.assertIn("назовёт врач", quoted["messages"][-1]["text"])
             self.assertNotIn("340", quoted["messages"][-1]["text"])
@@ -172,7 +172,7 @@ class TreatmentTests(unittest.TestCase):
                 self.assertEqual(len(dialog.get(chat)["messages"]), 2)
                 self.assertIn("Как прошла консультация", dialog.get(chat)["messages"][-1]["text"])
                 declined = dialog.turn(chat, Turn(text="Не буду платить"))
-                self.assertIn("оставлю план в чате", declined["messages"][-1]["text"])
+                self.assertIn("Что останавливает?", declined["messages"][-1]["text"])
                 with stand.store.db() as db:
                     next_offer = db.execute("SELECT offer_at FROM treatment_plans WHERE chat_id=?", (chat,)).fetchone()[0]
                     self.assertIsNotNone(db.execute(
@@ -189,18 +189,18 @@ class TreatmentTests(unittest.TestCase):
                 self.assertEqual(changed["issued_plan"]["total"], 340000)
                 dialog.turn(chat, Turn(text="Принять предложение"))
                 self.assertEqual(list_plans(stand.service, "quiet")[0]["offer_status"], "accepted")
-                selected = dialog.turn(chat, Turn(text="Начать с 19 000 ₽"))
-                self.assertEqual((selected["plan"]["total"], selected["plan"]["now"]), (323000, 19000))
-                self.assertEqual([part["amount"] for part in selected["schedule"]], [95000, 209000])
+                selected = dialog.turn(chat, Turn(text="Начать с 18 000 ₽"))
+                self.assertEqual((selected["plan"]["total"], selected["plan"]["now"]), (306000, 18000))
+                self.assertEqual([part["amount"] for part in selected["schedule"]], [90000, 198000])
                 pending = dialog.turn(chat, Turn(op="confirm", mode="link", offer_id=selected["offer_id"],
                                                  email="test@example.com"))
                 checkout(stand, pending["payment_url"], "4444", False)
                 paid = dialog.turn(chat, Turn(op="check"))
-                self.assertEqual(paid["received"], 19000)
+                self.assertEqual(paid["received"], 18000)
                 with stand.store.db() as db:
                     data = json.loads(db.execute("SELECT args FROM demo_operations WHERE kind='payment'").fetchone()[0])
-                self.assertEqual(data["amount"]["value"], "19000.00")
-                self.assertEqual(data["receipt"]["items"][0]["amount"]["value"], "19000.00")
+                self.assertEqual(data["amount"]["value"], "18000.00")
+                self.assertEqual(data["receipt"]["items"][0]["amount"]["value"], "18000.00")
 
     def test_silence_gets_one_offer_and_no_third_message(self):
         with Stand(consultation=True) as stand:
@@ -211,7 +211,7 @@ class TreatmentTests(unittest.TestCase):
             dialog.followup(chat, force=True)
             view = dialog.get(chat)
             self.assertEqual(len(view["messages"]), 3)
-            self.assertEqual([action["text"] for action in view["actions"]], ["Начать с 20 000 ₽", "Не сейчас"])
+            self.assertEqual([action["text"] for action in view["actions"]], ["Начать с 18 000 ₽", "Не сейчас"])
 
     def test_stop_cancels_both_scheduled_messages(self):
         with Stand(consultation=True) as stand:

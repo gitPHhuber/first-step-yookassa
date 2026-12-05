@@ -162,7 +162,7 @@ def app_factory(*, interval: float = 4) -> FastAPI:
             if len(set(configured_tokens)) != len(configured_tokens):
                 raise ValueError("У каждого магазина и назначения должен быть свой бот Telegram")
             if buyer_tg_token and "quiet" not in service.shops:
-                raise ValueError("Подключите «Стоматологию доктора Смирнова» для бота из окружения")
+                raise ValueError("Подключите «Клинику доктора Смирнова» для бота из окружения")
             service.start_buyer_bot = start_buyer_bot
             service.notify_buyers = notify_buyers
             service.send_issued_plan = send_issued_plan

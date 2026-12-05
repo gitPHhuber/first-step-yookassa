@@ -22,6 +22,19 @@ MONTHS = (
 )
 
 
+DEMO_WELCOME = (
+    "Здравствуйте! Это учебная клиника доктора Смирнова. "
+    "Так работает помощник по оплате лечения в боте настоящей клиники. "
+    "Представьте: вы были на консультации, врач назвал сумму. "
+    "Выберите пример, и я пришлю план так, как его получает пациент"
+)
+DEMO_EXAMPLES = {
+    "implant": ("Имплантация зуба", 340_000, 20_000),
+    "vision": ("Лазерная коррекция зрения", 130_000, 10_000),
+    "cosmetology": ("Курс косметологии", 96_000, 16_000),
+}
+
+
 def demo_payment_note(local: bool):
     card = "5555 5555 5555 4642" if local else "5555 5555 5555 4444"
     return f"Учебная оплата, деньги не списываются: карта {card}, срок любой будущий, код 123"
@@ -272,7 +285,7 @@ def plan_view(row, shop, now, *, seller=False, order_offer=None):
     if seller:
         info.update(code=row["code"], shop=row["shop"], chat_id=row["chat_id"], telegram_chat=row["telegram_chat"],
                     expires=row["expires"], follow_at=row["follow_at"], opened=row["chat_id"] is not None,
-                    telegram_queued=row["telegram_queued"] is not None)
+                    telegram_queued=row["telegram_queued"] is not None, reason=row["reason"])
     elif shop.id != "show-room":
         info.pop("source", None)
     return info
@@ -334,5 +347,5 @@ def offer_message(rule, total, until):
         text = " ".join(rule.text.replace(";", ".").replace("·", ",").split())
         return f"Клиника предлагает подарок, {text}. Начнём?"
     discounted = discounted_total(total, rule.percent)
-    return (f"Клиника просила передать. Если начнёте до {deadline}, план будет стоить "
-            f"{rub(discounted)} вместо {rub(total)}.\nБольше предложений не будет.")
+    return (f"Клиника просила передать: если начнёте до {deadline}, план будет стоить "
+            f"{rub(discounted)} вместо {rub(total)}. Больше предложений не будет.")
