@@ -1,0 +1,180 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from model import Model, ModelSettings
+from seller import COOKIE, owner_digest, seller_router
+from service import Service, Store
+
+ADMIN = ("seller", "seller-local-test")
+QUIET_KEY = "local-code-quiet-seller"
+WARM_KEY = "local-code-warm-seller"
+
+
+class RecordedWorkflow:
+    def __init__(self, store):
+        self.store = store
+        self.calls = []
+
+    def stages_paid(self, plan_id):
+        return {0: plan_id == "quiet-order"}
+
+    def confirm_stage(self, id_):
+        self.calls.append(("stage", id_))
+        return True
+
+    def request_payment(self, id_):
+        with self.store.db() as db:
+            approved = db.execute("SELECT kind FROM payment_approvals WHERE order_id=?", (id_,)).fetchone()
+        self.calls.append((approved["kind"], id_))
+
+    def tick(self, chat_id):
+        with self.store.db() as db:
+            rows = db.execute(
+                """SELECT a.order_id,a.kind FROM payment_approvals a JOIN orders o ON o.id=a.order_id
+                   WHERE a.kind='auto' AND o.chat_id=?""", (chat_id,),
+            )
+            self.calls.extend((row["kind"], row["order_id"]) for row in rows)
+
+
+class SellerTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = Store(Path(directory.name) / "seller.sqlite3")
+        with patch.dict("os.environ", {"YOOKASSA_MCP_TOKEN": "", "YOOKASSA_MCP_TOKENS": "{}"}):
+            self.service = Service(self.store, True, "2027-03-01")
+        self.service.initialize()
+        self.worker = RecordedWorkflow(self.store)
+        self.model = Model(self.store, ModelSettings())
+        self.app = FastAPI()
+        self.app.state.public_base_url = ""
+        self.app.include_router(seller_router(self.service, self.worker, self.worker, self.model, ADMIN[1]))
+        self.client = TestClient(self.app)
+        self.addCleanup(self.client.close)
+        now = self.service.now()
+        real_now = self.model.clock()
+        self.service.show_chat = "scene-chat"
+
+        with self.store.db(write=True) as db:
+            for shop, key in [("quiet", QUIET_KEY), ("warm", WARM_KEY)]:
+                db.execute(
+                    "INSERT INTO merchants VALUES(?,?,?,?,1)",
+                    (shop, "{}", "training-" + shop, owner_digest(key)),
+                )
+            for shop, chat in [("quiet", "quiet-chat"), ("warm", "warm-chat"), ("show-room", "scene-chat")]:
+                db.execute("INSERT INTO chats VALUES(?,?,?)", (chat, shop, "{}"))
+            for id_, shop, chat, amount, paid, gate in [
+                ("quiet-order", "quiet", "quiet-chat", 20000, now, None),
+                ("quiet-part", "quiet", "quiet-chat", 100000, None, "auto"),
+                ("warm-order", "warm", "warm-chat", 5000, None, "link"),
+                ("scene-order", "show-room", "scene-chat", 30000, now, None),
+            ]:
+                db.execute(
+                    """INSERT INTO orders(id,chat_id,shop,offer,slot,amount,currency,created,expires,status,
+                                          verified_at,approval_needed)
+                       VALUES(?,?,?,?,?,?,'RUB',?,?,?,?,?)""",
+                    (id_, chat, shop, json.dumps({"name": "Услуга"}), "2027-03-10", amount,
+                     now, now + 1800, "succeeded" if paid else "new", paid, gate),
+                )
+            for id_ in ["quiet-order", "warm-order", "scene-order"]:
+                db.execute(
+                    "INSERT INTO plans(id,email,automatic,consent,agreed,terms) VALUES(?, 'buyer@example.test',1,'',?,'{}')",
+                    (id_, now),
+                )
+            db.execute("INSERT INTO bookings VALUES('quiet-order','quiet','2027-03-10',?)", (now,))
+            db.execute(
+                """INSERT INTO installments(id,plan_id,seq,name,due,service_day,stage_index)
+                   VALUES('quiet-part','quiet-order',1,'Остаток',?,'2027-03-10',1)""", (now + 3600,)
+            )
+            db.execute(
+                """INSERT INTO handoffs(id,chat_id,order_id,reason,created)
+                   VALUES(1,'quiet-chat','quiet-order','mismatch',?),(2,'warm-chat','warm-order','human',?)""",
+                (now, now),
+            )
+            db.execute(
+                """INSERT INTO mcp_log(chat_id,order_id,tool,arguments,result,created,repeats,last_at)
+                   VALUES('quiet-chat','quiet-order','get_payment',?,'{"status":"succeeded","email":"hidden"}',?,3,?)""",
+                (json.dumps({"why": "Сверка", "token": "hidden", "email": "hidden"}), now, now),
+            )
+
+            db.executemany(
+                """INSERT INTO model_usage(shop,status,input,output,cached,created,cost_usd,cost_rub)
+                   VALUES(?,'ok',10,20,5,?,?,?)""",
+                [("quiet", real_now, "0.001", "0.1"), ("show-room", real_now, "0.1", "10")],
+            )
+
+    def test_scopes_and_cookies(self):
+        denied = self.client.get("/api/seller")
+        self.assertEqual(denied.status_code, 401)
+        self.assertEqual(denied.headers["WWW-Authenticate"], 'Basic realm="Seller"')
+        self.assertEqual(self.client.get("/seller/login").status_code, 200)
+        self.assertEqual(self.client.get("/seller", auth=ADMIN).status_code, 200)
+        admin = self.client.get("/api/seller", auth=ADMIN).json()
+        self.assertEqual(admin["money"], {"received": 20000, "returned": 0.0, "waiting": 0})
+        self.assertTrue(admin["demo"] and admin["training_data"])
+        self.assertEqual({row["shop"] for row in admin["orders"]}, {"warm", "quiet"})
+        self.assertEqual(admin["mcp_log"][0]["repeats"], 3)
+        self.assertNotIn("hidden", json.dumps(admin))
+        self.assertTrue(next(plan for plan in admin["plans"] if plan["id"] == "quiet-order")["confirmed_service"])
+        self.assertEqual((admin["usage"]["calls"], admin["economics"]["model_rub"]), (1, "0.1"))
+        scene = self.client.get("/api/seller?chat=scene-chat", auth=ADMIN).json()
+        self.assertEqual({row["shop"] for row in scene["orders"]}, {"show-room"})
+        self.assertFalse(scene["demo"])
+        self.assertEqual(scene["economics"]["model_rub"], "10")
+        self.assertEqual(self.client.get("/api/seller?chat=quiet-chat", auth=ADMIN).status_code, 404)
+        self.assertEqual(self.client.get("/api/seller?chat=scene-chat", headers={"X-Seller-Key": QUIET_KEY}).status_code, 404)
+
+        self.app.state.public_base_url = "https://seller.example.test"
+        with TestClient(self.app, base_url="https://seller.example.test") as https:
+            response = https.post("/api/seller/session", json={"key": WARM_KEY})
+            self.assertEqual(response.status_code, 200)
+            cookie = response.headers["Set-Cookie"]
+            self.assertIn(COOKIE + "=", cookie)
+            for attr in ("HttpOnly", "Secure", "SameSite=strict", "Path=/"):
+                self.assertIn(attr, cookie)
+            view = https.get("/api/seller", auth=ADMIN).json()
+            self.assertEqual(set(view["shops"]), {"warm"})
+            self.assertFalse(view["demo"])
+            bad = https.get("/api/seller", auth=ADMIN, headers={"X-Seller-Key": "x" * 24})
+            self.assertEqual((bad.status_code, bad.json()["detail"]), (401, "Проверьте код кабинета"))
+            https.post("/api/seller/session/clear")
+            self.assertEqual(https.get("/api/seller").status_code, 401)
+
+    def test_manager_can_gate_both_link_and_autocharge(self):
+        data = self.client.get("/api/seller", auth=ADMIN).json()
+        self.assertEqual({(item["id"], item["kind"]) for item in data["approvals"]},
+                         {("warm-order", "link"), ("quiet-part", "stage"), ("quiet-part", "auto")})
+        self.assertEqual(self.worker.calls, [])
+        path = "/api/seller/approvals/"
+        quiet = {"X-Seller-Key": QUIET_KEY}
+        warm = {"X-Seller-Key": WARM_KEY}
+        self.assertEqual(self.client.post(path + "warm-order", headers=quiet, json={"kind": "link"}).status_code, 404)
+        self.assertEqual(self.client.post(path + "quiet-part", headers=quiet, json={"kind": "link"}).status_code, 409)
+        self.assertEqual(self.client.post(path + "warm-order", headers=warm, json={"kind": "link"}).json(), {"ok": True})
+        self.assertEqual(self.worker.calls, [("link", "warm-order")])
+        self.assertEqual(self.client.post(path + "quiet-part", headers=quiet, json={"kind": "auto"}).json(), {"ok": True})
+        self.assertEqual(self.worker.calls, [("link", "warm-order"), ("auto", "quiet-part")])
+        with self.store.db() as db:
+            got = {(row["order_id"], row["kind"]) for row in db.execute("SELECT * FROM payment_approvals")}
+        self.assertEqual(got, {("warm-order", "link"), ("quiet-part", "auto")})
+
+    def test_handoff_review_cannot_cross_shop_or_review_human_request(self):
+        path = "/api/seller/handoffs/"
+        warm = {"X-Seller-Key": WARM_KEY}
+        quiet = {"X-Seller-Key": QUIET_KEY}
+        self.assertEqual(self.client.post(path + "1/review", headers=warm).status_code, 404)
+        self.assertEqual(self.client.post(path + "2/review", auth=ADMIN).status_code, 404)
+        self.assertEqual(self.client.post(path + "1/review", headers=quiet).json(), {"ok": True})
+        reviewed = self.client.get("/api/seller", headers=quiet).json()["handoffs"][0]
+        self.assertTrue(reviewed["reviewed_at"])
+        self.client.post(path + "1/review", headers=quiet)
+        self.assertEqual(
+            self.client.get("/api/seller", headers=quiet).json()["handoffs"][0]["reviewed_at"],
+            reviewed["reviewed_at"],
+        )

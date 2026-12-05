@@ -1,0 +1,366 @@
+import hashlib
+import json
+import time
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from http_policy import public_origin, require_admin
+from sales import REASONS, REVIEWABLE, TOOL_INFO
+
+COOKIE = "first_step_seller"
+SHOW = "show-room"
+PERIOD = 30 * 86_400
+WAIT_BLOCKS = {"busy", "mismatch", "payment_error", "dispute", "retry_failed", "pending_expired"}
+SELLER_PAGE = Path(__file__).with_name("static") / "seller.html"
+
+
+@dataclass(frozen=True)
+class Scope:
+    shop: str | None = None
+    chat: str | None = None
+
+    def filter(self, alias: str, chat_column: str = "chat_id") -> tuple[str, tuple]:
+        if self.chat:
+            return f"{alias}.shop=? AND {alias}.{chat_column}=?", (SHOW, self.chat)
+        if self.shop:
+            return f"{alias}.shop=?", (self.shop,)
+        return f"{alias}.shop<>?", (SHOW,)
+
+    def permits(self, shop: str, chat: str) -> bool:
+        if self.chat:
+            return shop == SHOW and chat == self.chat
+        return shop == self.shop if self.shop else shop != SHOW
+
+
+require_basic = require_admin
+
+
+def owner_digest(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def shop_for_key(service, key: str) -> str | None:
+    if not 20 <= len(key) <= 120:
+        return None
+    with service.store.db() as db:
+        row = db.execute(
+            "SELECT id FROM merchants WHERE owner_hash=? AND enabled=1 AND id<>?",
+            (owner_digest(key), SHOW),
+        ).fetchone()
+    return row["id"] if row else None
+
+
+def authorize(request: Request, password: str, service, chat: str | None = None) -> Scope:
+    chat = request.query_params.get("chat") if chat is None else chat
+    if chat:
+        try:
+            require_basic(request, password)
+        except HTTPException:
+            raise HTTPException(404, "Показ не найден") from None
+        if chat != getattr(service, "show_chat", None):
+            raise HTTPException(404, "Показ не найден")
+        with service.store.db() as db:
+            if not db.execute("SELECT 1 FROM chats WHERE id=? AND shop=?", (chat, SHOW)).fetchone():
+                raise HTTPException(404, "Показ не найден")
+        return Scope(SHOW, chat)
+
+    header = request.headers.get("X-Seller-Key")
+    if header:
+        shop = shop_for_key(service, header)
+        if not shop:
+            raise HTTPException(401, "Проверьте код кабинета")
+        return Scope(shop)
+
+    shop = shop_for_key(service, request.cookies.get(COOKIE, ""))
+    if shop:
+        return Scope(shop)
+    require_basic(request, password)
+    return Scope()
+
+
+def set_seller_cookie(response: Response, key: str, request: Request) -> None:
+    origin = public_origin(request)
+    response.set_cookie(COOKIE, key, httponly=True, secure=origin.startswith("https://"), samesite="strict", path="/")
+
+
+def object_json(text) -> dict:
+    try:
+        result = json.loads(text)
+    except (TypeError, ValueError):
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def log_entry(row) -> dict:
+    args = object_json(row["arguments"])
+    raw = row["result"]
+    result = object_json(raw)
+    tool = row["tool"]
+    label, why, rule = TOOL_INFO.get(tool, ("Проверка", None, None))
+    if tool == "create_payment" and args.get("mandate_id"):
+        label = "Отправил запрос на списание"
+    status = raw if raw in {"started", "error"} else result.get("status", "ok")
+    if type(result.get("count")) is int:
+        status = f"Записей в ответе: {result['count']}"
+    return {
+        "id": row["id"], "chat_id": row["chat_id"], "order_id": row["order_id"],
+        "tool": tool if tool != "decision" else None, "result": status, "created": row["created"],
+        "label": args.get("label") or label, "why": args.get("why") or why,
+        "rule": args.get("rule") or rule, "mandate_id": args.get("mandate_id"),
+        "repeats": row["repeats"], "last_at": row["last_at"] or row["created"],
+    }
+
+
+def scoped_usage(model, scope: Scope, db):
+    since = time.time() - PERIOD
+    if scope.shop:
+        return model.usage(shop=scope.shop, since=since)
+    shops = db.execute("SELECT DISTINCT shop FROM model_usage WHERE created>=? AND shop<>?", (since, SHOW))
+    stats = [model.usage(shop=row["shop"], since=since) for row in shops]
+    result = {
+        key: sum(stat[key] for stat in stats)
+        for key in ("calls", "input", "output", "cached", "unavailable")
+    }
+    result["estimated"] = any(stat["estimated"] for stat in stats)
+    for key in ("usd", "rub"):
+        result[key] = (
+            None if any(stat[key] is None for stat in stats)
+            else str(sum((Decimal(stat[key]) for stat in stats), Decimal(0)))
+        )
+    return result
+
+
+def seller_view(service, worker, model, scope: Scope) -> dict:
+    now = service.now_for(SHOW) if scope.chat and hasattr(service, "now_for") else service.now()
+    order_filter, parameters = scope.filter("o")
+    chat_filter, chat_parameters = scope.filter("c", "id")
+
+    with service.store.db() as db:
+        db.execute("BEGIN")
+        orders = list(map(dict, db.execute(
+            f"""SELECT o.id,o.chat_id,o.shop,o.amount,o.status,o.payment_id,o.slot,o.created,o.verified_at,
+                i.plan_id,i.seq,i.due,i.service_day,
+                COALESCE(i.name,json_extract(o.offer,'$.name')) AS name,
+                declined.created AS declined_at,declined_mandate.retry_due,
+                (SELECT a.mode FROM attempts a WHERE a.order_id=o.id AND a.status='succeeded'
+                 ORDER BY a.rowid DESC LIMIT 1) AS paid_mode,
+                EXISTS(SELECT 1 FROM mandates m WHERE m.part_id=o.id AND m.status='active') AS automatic
+                FROM orders o LEFT JOIN installments i ON i.id=o.id
+                LEFT JOIN attempts declined ON declined.rowid=(
+                    SELECT a.rowid FROM attempts a WHERE a.order_id=o.id AND a.mode IN ('auto','retry')
+                    AND a.status='canceled' ORDER BY a.rowid DESC LIMIT 1
+                )
+                LEFT JOIN mandates declined_mandate ON declined_mandate.id=declined.mandate_id
+                WHERE {order_filter} ORDER BY o.created DESC,o.rowid DESC""", parameters
+        )))
+        plans = list(map(dict, db.execute(
+            f"""SELECT p.id,o.chat_id,o.shop,o.slot,p.status,p.agreed,p.automatic,
+                (SELECT COUNT(*) FROM installments i WHERE i.plan_id=p.id) AS parts
+                FROM plans p JOIN orders o ON o.id=p.id WHERE {order_filter}
+                ORDER BY o.created DESC,o.rowid DESC""", parameters
+        )))
+        bookings = list(map(dict, db.execute(
+            f"""SELECT b.* FROM bookings b JOIN orders o ON o.id=b.order_id
+                WHERE {order_filter} ORDER BY b.created DESC""", parameters
+        )))
+        installments = list(map(dict, db.execute(
+            f"""SELECT o.id,o.shop,o.amount,o.slot,i.name,i.plan_id,i.due,i.service_day,i.stage_confirmed,o.chat_id
+                FROM installments i JOIN orders o ON o.id=i.id JOIN plans p ON p.id=i.plan_id
+                JOIN bookings b ON b.order_id=p.id
+                WHERE {order_filter} AND p.status='active' AND o.verified_at IS NULL
+                ORDER BY i.due,i.seq""", parameters
+        )))
+        approvals = list(map(dict, db.execute(
+            f"""SELECT o.id,o.shop,o.amount,o.slot,
+                COALESCE(i.name,json_extract(o.offer,'$.name'),'Первая часть') AS name,
+                COALESCE(i.plan_id,o.id) AS plan_id,i.due,i.service_day,i.stage_confirmed,o.approval_needed AS kind
+                FROM orders o LEFT JOIN installments i ON i.id=o.id
+                JOIN plans p ON p.id=COALESCE(i.plan_id,o.id)
+                WHERE {order_filter} AND p.status='active' AND o.verified_at IS NULL
+                  AND o.approval_needed IN ('link','auto')
+                  AND NOT EXISTS (SELECT 1 FROM payment_approvals a
+                                  WHERE a.order_id=o.id AND a.kind=o.approval_needed)
+                ORDER BY o.created,o.rowid""", parameters
+        )))
+        refunds = list(map(dict, db.execute(
+            f"""SELECT r.*,o.shop FROM refunds r JOIN orders o ON o.id=r.order_id
+                WHERE {order_filter} ORDER BY r.rowid DESC""", parameters
+        )))
+        handoffs = list(map(dict, db.execute(
+            f"""SELECT h.*,c.shop FROM handoffs h JOIN chats c ON c.id=h.chat_id
+                WHERE {chat_filter} ORDER BY h.created DESC,h.id DESC""", chat_parameters
+        )))
+        logs = [log_entry(row) for row in db.execute(
+            f"""SELECT l.* FROM mcp_log l JOIN chats c ON c.id=l.chat_id
+                WHERE {chat_filter} ORDER BY l.id DESC""", chat_parameters
+        )]
+        objections = [
+            row["reason"] for row in db.execute(
+                f"""SELECT b.reason FROM objections b JOIN chats c ON c.id=b.chat_id
+                    WHERE {chat_filter}
+                    AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.chat_id=c.id AND o.verified_at IS NOT NULL)""",
+                chat_parameters,
+            )
+        ]
+        usage = scoped_usage(model, scope, db)
+
+    blocked = {item["chat_id"] for item in handoffs if item["reason"] in WAIT_BLOCKS}
+    received = sum(order["amount"] for order in orders if order["verified_at"] is not None)
+    returned = sum(refund["amount"] for refund in refunds if refund["status"] == "succeeded") / 100
+    waiting = sum(
+        part["amount"] for part in installments
+        if now <= part["due"] <= now + PERIOD and part["chat_id"] not in blocked
+    )
+    recent = [row for row in orders if row["verified_at"] is not None and row["verified_at"] >= now - PERIOD]
+    paid_plans = {row["plan_id"] or row["id"] for row in recent}
+    booked = {item["order_id"] for item in bookings}
+    for plan in plans:
+        plan["confirmed_service"] = (
+            plan["id"] in booked and plan["status"] == "active" and worker.stages_paid(plan["id"]).get(0, False)
+        )
+    for item in handoffs:
+        code = item["reason"]
+        item["reason"] = REASONS.get(code, "Нужна проверка сотрудника")
+        item["reviewable"] = code in REVIEWABLE
+    for refund in refunds:
+        calculation = object_json(refund.pop("calculation"))
+        if refund["status"] == "proposed" and (
+            not calculation or calculation.get("used_cents", 0) >= calculation.get("paid_cents", 0)
+        ):
+            refund["status"] = "obsolete"
+        refund.update({
+            key: value for key, value in calculation.items()
+            if key not in {"id", "status", "order_id", "amount", "shop"}
+        })
+    for part in installments:
+        part.pop("chat_id")
+    queue = [dict(part, kind="stage") for part in installments if not part["stage_confirmed"]] + approvals
+    shops = {id_: shop.name for id_, shop in service.shops.items() if not scope.shop and id_ != SHOW or id_ == scope.shop}
+    return {
+        "now": now, "demo": service.demo and not scope.shop, "training_data": service.demo,
+        "money": {"received": received, "returned": returned, "waiting": waiting},
+        "economics": {"days": 30, "model_rub": usage["rub"], "waiting": waiting,
+                      "paid_plans": len(paid_plans), "received": sum(row["amount"] for row in recent)},
+        "usage": usage, "orders": orders, "plans": plans, "bookings": bookings,
+        "installments": installments, "approvals": queue, "fulfillable": [], "refunds": refunds,
+        "summary": None, "notifications": [], "handoffs": handoffs, "mcp_log": logs,
+        "objections": objections, "shops": shops,
+    }
+
+
+class SessionInput(BaseModel):
+    key: Annotated[str, Field(min_length=20, max_length=120)]
+
+
+class ApprovalInput(BaseModel):
+    kind: Literal["stage", "link", "auto", "fulfilled"]
+
+
+class AmendInput(BaseModel):
+    amount: Annotated[int, Field(strict=True, ge=1, le=1_000_000_000)]
+    due: Annotated[float, Field(strict=True, ge=0, le=4_102_441_200)]
+    service_day: date
+
+
+def seller_router(service, sales, worker, model, password: str) -> APIRouter:
+    routes = APIRouter()
+    store = service.store
+
+    @routes.get("/seller")
+    def seller_page(request: Request):
+        authorize(request, password, service)
+        return FileResponse(SELLER_PAGE, media_type="text/html")
+
+    @routes.get("/seller/login")
+    def login_page():
+        return FileResponse(SELLER_PAGE, media_type="text/html")
+
+    @routes.post("/api/seller/session")
+    def login(data: SessionInput, request: Request, response: Response):
+        if not shop_for_key(service, data.key):
+            raise HTTPException(401, "Проверьте код кабинета")
+        set_seller_cookie(response, data.key, request)
+        return {"ok": True}
+
+    @routes.post("/api/seller/session/clear")
+    def logout(response: Response):
+        response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict")
+        return {"ok": True}
+
+    @routes.get("/api/seller")
+    def seller(request: Request):
+        scope = authorize(request, password, service)
+        return seller_view(service, worker, model, scope)
+
+    @routes.post("/api/seller/handoffs/{id_}/review")
+    def review(id_: int, request: Request):
+        scope = authorize(request, password, service)
+        with store.db(write=True) as db:
+            row = db.execute(
+                "SELECT h.reason,h.chat_id,c.shop FROM handoffs h JOIN chats c ON c.id=h.chat_id WHERE h.id=?",
+                (id_,),
+            ).fetchone()
+            if not row or not scope.permits(row["shop"], row["chat_id"]) or row["reason"] not in REVIEWABLE:
+                raise HTTPException(404, "Спорная операция не найдена")
+            now = service.now_for(SHOW) if scope.chat and hasattr(service, "now_for") else service.now()
+            db.execute("UPDATE handoffs SET reviewed_at=COALESCE(reviewed_at,?) WHERE id=?", (now, id_))
+        return {"ok": True}
+
+    def order_in_scope(db, id_: str, scope: Scope):
+        row = db.execute(
+            """SELECT o.id,o.shop,o.chat_id,o.status,o.verified_at,o.approval_needed,i.plan_id,p.status AS plan_status
+               FROM orders o LEFT JOIN installments i ON i.id=o.id LEFT JOIN plans p ON p.id=COALESCE(i.plan_id,o.id)
+               WHERE o.id=?""", (id_,)
+        ).fetchone()
+        if not row or not scope.permits(row["shop"], row["chat_id"]):
+            raise HTTPException(404, "Часть плана не найдена")
+        return row
+
+    @routes.post("/api/seller/approvals/{id_}")
+    def approve(id_: str, data: ApprovalInput, request: Request):
+        scope = authorize(request, password, service)
+        kind = data.kind
+        with store.lock:
+            with store.db(write=True) as db:
+                row = order_in_scope(db, id_, scope)
+                if kind in {"stage", "auto"} and not row["plan_id"]:
+                    raise HTTPException(404, "Подтверждение не найдено")
+                if kind in {"link", "auto"}:
+                    if row["approval_needed"] != kind:
+                        raise HTTPException(409, "Подтверждение изменилось. Обновите карточку.")
+                    if row["plan_status"] != "active" or row["verified_at"] is not None:
+                        raise HTTPException(404, "Подтверждение не найдено")
+                    db.execute("INSERT OR IGNORE INTO payment_approvals(order_id,kind) VALUES(?,?)", (id_, kind))
+            if kind == "stage" and not worker.confirm_stage(id_):
+                raise HTTPException(404, "Подтверждение не найдено")
+            if kind == "fulfilled":
+                fulfill = getattr(worker, "fulfill", None)
+                if fulfill is None or not fulfill(id_):
+                    raise HTTPException(404, "Подтверждение не найдено")
+            elif kind == "link" and not row["plan_id"]:
+                sales.request_payment(id_)
+            else:
+                worker.tick(chat_id=row["chat_id"])
+        return {"ok": True}
+
+    @routes.post("/api/seller/installments/{id_}/amend")
+    def amend(id_: str, data: AmendInput, request: Request):
+        scope = authorize(request, password, service)
+        with store.lock:
+            with store.db() as db:
+                row = order_in_scope(db, id_, scope)
+                if not row["plan_id"]:
+                    raise HTTPException(404, "Часть плана не найдена")
+            edit = getattr(worker, "amend", None)
+            if edit is None or not edit(id_, data.amount, data.due, data.service_day):
+                raise HTTPException(409, "Сейчас нельзя изменить эту часть. Проверьте сумму, даты и состояние оплаты.")
+        return {"ok": True}
+
+    return routes

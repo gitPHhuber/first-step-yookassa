@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Кабинет продавца · Первый шаг</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/seller.css">
+  <script src="/static/seller.js" defer></script>
+</head>
+<body class="seller">
+<main class="page">
+  <header class="top">
+    <a class="brand" href="/" aria-label="Первый шаг">
+      <svg viewBox="0 0 26 14" aria-hidden="true">
+        <circle cx="3" cy="11" r="2" fill="var(--teal)" stroke="none"/>
+        <path d="M5 11h6c4 0 3-8 8-8"/><circle cx="22" cy="3" r="2.4"/>
+      </svg>
+      Первый шаг
+    </a>
+    <a class="link small" href="/connect">Подключить магазин</a>
+  </header>
+
+  <section id="seller-login" class="seller-login" hidden>
+    <h1 class="h1">Вход в магазин</h1>
+    <p class="muted">Введите код, полученный при подключении.</p>
+    <form>
+      <label for="seller-key">Код доступа</label>
+      <input id="seller-key" class="seller-input" type="password" minlength="20" maxlength="120"
+             autocomplete="current-password" required>
+      <button class="btn" type="submit">Открыть кабинет</button>
+    </form>
+    <a class="link" href="/seller">Войти с паролем стенда</a>
+  </section>
+
+  <div id="seller-heading" class="hero" hidden>
+    <div><h1 class="h1">Кабинет продавца</h1><p class="muted">Деньги, согласования и спорные платежи по вашим магазинам</p></div>
+    <div class="seller-controls">
+      <button class="link" id="seller-switch" type="button">Сменить вход</button>
+      <button class="btn ghost s" id="seller-refresh" type="button">Обновить</button>
+    </div>
+  </div>
+
+  <p id="seller-status" class="seller-status" role="status" hidden></p>
+  <p id="seller-error" class="seller-error" role="alert" hidden></p>
+  <a id="seller-login-link" class="link" href="/seller/login" hidden>Войти в магазин</a>
+
+  <div id="seller-dashboard" hidden>
+    <dl id="seller-money" class="figs"></dl>
+    <p id="seller-economics" class="note"></p>
+    <section class="block" aria-labelledby="seller-queue-title">
+      <div class="block-head"><h2 class="h2" id="seller-queue-title">Ждёт вашей кнопки</h2><span class="count" id="seller-queue-count"></span></div>
+      <ul class="rows plain" id="seller-queue"></ul>
+    </section>
+    <section class="block" aria-labelledby="seller-plans-title">
+      <div class="block-head"><h2 class="h2" id="seller-plans-title">Планы покупателей</h2><span class="count" id="seller-plans-count"></span></div>
+      <ul class="plans big" id="seller-plans"></ul>
+    </section>
+    <section class="block seller-secondary" aria-label="Детали работы магазина">
+      <details class="fold"><summary>Журнал вызовов MCP</summary><div id="seller-log"></div></details>
+      <details class="fold"><summary>Доплаты и даты этапов</summary><div id="seller-parts"></div></details>
+      <details class="fold"><summary>История возвратов и проверок</summary><div id="seller-history"></div></details>
+      <details class="fold"><summary>Почему уходили покупатели</summary><div id="seller-objections"></div></details>
+      <details class="fold"><summary>Сводка и уведомления</summary><div id="seller-summary"></div></details>
+      <details class="fold" id="seller-demo" hidden><summary>Режим показа</summary><div id="seller-demo-controls"></div></details>
+    </section>
+  </div>
+</main>
+</body>
+</html>

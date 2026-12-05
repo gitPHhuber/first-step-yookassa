@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from demo import Demo, router
 from demo_admin import demo_admin_router
@@ -16,6 +17,7 @@ from model import Model
 from http_policy import public_origin, validate_origin
 from order_dialog import OrderDialog
 from recovery import RecoveryWorker
+from seller import seller_router
 from service import HERE, Service, Store
 
 
@@ -76,6 +78,8 @@ def app_factory(*, interval: float = 5) -> FastAPI:
     app.state.seller_password = password
 
     app.state.public_base_url = origin
+    app.include_router(seller_router(service, worker, worker, app.state.model, password))
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
     @app.middleware("http")
     async def restrict_origin(request: Request, call_next):
