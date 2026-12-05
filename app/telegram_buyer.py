@@ -124,10 +124,12 @@ class TelegramDialog:
         with self.store.db(write=True) as db:
             self.bind(db, chat, view["id"])
         if demo:
-            return callback_message(chat, view["id"], DEMO_WELCOME, [
+            reply = callback_message(chat, view["id"], DEMO_WELCOME, [
                 [("Получить учебный план", {"op": "demo_plan", "patient": first_name})],
                 [(CONSULT, {"op": "send", "text": CONSULT})],
             ])
+            reply[4].append("history:0")
+            return reply
         return self._reply(chat, view, None, opening=True)
 
     def demo_plan(self, chat, patient):
