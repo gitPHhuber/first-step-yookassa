@@ -8,7 +8,11 @@
     <title>АТЛАС — стоматология</title>
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="/site/site.css">
+    <link rel="stylesheet" href="/demo/patient.css">
     <script defer src="/site/site.js"></script>
+    <script defer src="/demo/patient.js"></script>
+    <script defer src="/widget/embed.js" data-clinic="atlas"></script>
+    <script defer src="/site/patient-entry.js"></script>
 </head>
 <body>
     <a class="skip-link" href="#main">К содержанию</a>
@@ -29,7 +33,7 @@
                 <h1 id="clinic-title">Стоматология<br>с понятным<br>планом</h1>
                 <p>Услуги, цены и запись на приём в одном месте.</p>
                 <div class="hero-actions">
-                    <a class="button button-primary" href="/cabinet?clinic=atlas&amp;intent=book">Записаться на приём <span aria-hidden="true">↗</span></a>
+                    <a class="button button-primary" href="/cabinet?clinic=atlas&amp;intent=book" data-book-visit>Записаться на приём <span aria-hidden="true">↗</span></a>
                     <a class="price-link" href="#prices">Посмотреть цены <span aria-hidden="true">↓</span></a>
                 </div>
             </div>

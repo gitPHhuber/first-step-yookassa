@@ -1,63 +1,70 @@
 const params = new URLSearchParams(location.search);
 const clinic = params.get("clinic") ?? "";
-const openingMessage = params.get("intent") === "book" ? "book" : "start";
 const api = "/api/clinics/" + encodeURIComponent(clinic);
 const storageKey = "first-step.demo-session." + clinic;
+const intents = new Set(["chat", "book", "visits", "pay", "prices", "reminder"]);
+const labels = { book: "Записаться", visits: "Мои записи", pay: "Оплата", prices: "Услуги и цены", reminder: "Напоминание о приёме" };
+const channel = params.get("channel") ?? "";
+const parentOrigin = getParentOrigin();
+const embedded = window.parent !== window && parentOrigin !== null && /^[a-f0-9]{32}$/.test(channel);
+const chat = document.querySelector("#chat");
+const accessNote = document.querySelector("#access-note");
 const conversation = document.querySelector("#conversation");
 const feedback = document.querySelector("#feedback");
 const form = document.querySelector("#message-form");
 const input = document.querySelector("#message");
 const sendButton = document.querySelector("#send-button");
-const linkButton = document.querySelector("#link-button");
+const closeButton = document.querySelector("#close-chat");
 const retryButton = document.querySelector("#retry-button");
-const demoNote = document.querySelector("#demo-note");
 const reminderPanel = document.querySelector("#reminder");
 const reminderText = document.querySelector("#reminder-text");
 const reminderActions = document.querySelector("#reminder-actions");
-const phoneButton = document.querySelector("#phone-button");
-const phoneStatus = document.querySelector("#phone-connected");
-const phoneDialog = document.querySelector("#phone-dialog");
-const phoneForm = document.querySelector("#phone-form");
-const codeForm = document.querySelector("#code-form");
-const phoneNumber = document.querySelector("#phone-number");
-const phoneCode = document.querySelector("#phone-code");
-const phoneChallengeInput = document.querySelector("#phone-challenge");
-const codeExpiry = document.querySelector("#code-expiry");
-const phoneFeedback = document.querySelector("#phone-feedback");
-
-let token = storedToken();
-let busy = false;
-let ready = false;
-let currentActions = [];
 const pendingDeliveries = new Map();
+
+let token = null;
+let registered = false;
+let ready = false;
+let busy = false;
+let opened = !embedded;
+let opening = false;
+let openingIntent = "chat";
+let currentActions = [];
+let sessionVersion = 0;
+let conversationVersion = 0;
+let authVersion = 0;
+let authPromise = null;
+let authCandidate = null;
 let reminderId = null;
 let reminderLoading = false;
-let reminderRefreshPending = false;
-let conversationVersion = 0;
-let phoneChallenge = null;
-let replacementPending = false;
+
+function getParentOrigin() {
+    try {
+        const value = params.get("parent_origin");
+        const url = new URL(value);
+        return ["http:", "https:"].includes(url.protocol) && url.origin === value ? value : null;
+    } catch { return null; }
+}
 
 function storedToken() {
     try {
+        if (embedded && parentOrigin === location.origin && typeof window.parent.AtlasPatient?.getToken === "function") {
+            const value = window.parent.AtlasPatient.getToken(clinic);
+            return typeof value === "string" && value ? value : null;
+        }
         return localStorage.getItem(storageKey);
     } catch {
-        showTemporaryProfile();
         return null;
     }
 }
 
-function saveToken(value) {
-    token = value;
-    try {
-        if (value) localStorage.setItem(storageKey, value);
-        else localStorage.removeItem(storageKey);
-    } catch {
-        showTemporaryProfile();
-    }
+function notifyParent(type, extra = {}) {
+    if (embedded) window.parent.postMessage({ source: "atlas-widget", type, clinic, channel, ...extra }, parentOrigin);
 }
 
-function showTemporaryProfile() {
-    demoNote.textContent = "Учебные записи и платежи. Демо-профиль действует до закрытия или обновления страницы.";
+function patientChanged() {
+    if (!embedded || parentOrigin !== location.origin) return;
+    // This carries no patient records or bearer, and cannot reach an external clinic page.
+    window.parent.dispatchEvent(new window.parent.CustomEvent("atlas:patient-changed", { detail: { clinic } }));
 }
 
 function showFeedback(text, isError = false) {
@@ -65,104 +72,132 @@ function showFeedback(text, isError = false) {
     feedback.toggleAttribute("data-error", isError);
 }
 
-function showPhoneFeedback(text, isError = false) {
-    phoneFeedback.textContent = text;
-    phoneFeedback.toggleAttribute("data-error", isError);
-}
-
-function showPhoneStatus(connected) {
-    phoneButton.hidden = connected;
-    phoneStatus.hidden = !connected;
+function clearReminder() {
+    reminderId = null;
+    reminderPanel.hidden = true;
+    reminderText.textContent = "";
+    reminderActions.replaceChildren();
+    pendingDeliveries.delete("reminder");
 }
 
 function resetConversation() {
+    sessionVersion++;
+    conversationVersion++;
+    ready = false;
+    busy = false;
     pendingDeliveries.clear();
     clearReminder();
     currentActions = [];
     conversation.querySelectorAll(".message").forEach((bubble) => bubble.remove());
     input.value = "";
+    showFeedback("");
+    retryButton.hidden = true;
+    updateControls();
 }
 
-function recoverReplacedSession() {
-    if (!replacementPending) return;
-    replacementPending = false;
-    if (phoneDialog.open) phoneDialog.close();
-    void connect();
+function setRegistration(available) {
+    if (!available) {
+        if (registered || ready) resetConversation();
+        if (embedded) opened = false;
+    }
+    registered = available;
+    chat.hidden = !available;
+    accessNote.hidden = available || embedded;
+    updateControls();
+    notifyParent("state", { registered: available });
+}
+
+async function authorize() {
+    const candidate = storedToken();
+    if (authPromise && candidate === authCandidate) return authPromise;
+    const version = ++authVersion;
+    if (candidate !== token) {
+        const wasRegistered = registered;
+        resetConversation();
+        token = candidate;
+        registered = false;
+        chat.hidden = true;
+        if (wasRegistered) notifyParent("state", { registered: false });
+    }
+    if (!candidate) {
+        setRegistration(false);
+        return false;
+    }
+    authCandidate = candidate;
+    const check = (async () => {
+        let available = false;
+        try {
+            const response = await fetch(api + "/cabinet", {
+                headers: { Accept: "application/json", Authorization: "Bearer " + candidate },
+                credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10000),
+            });
+            if (response.ok) {
+                const profile = await response.json();
+                available = profile.phone_connected === true || profile.telegram_connected === true;
+            }
+        } catch {
+            // Fail closed; do not start a guest session to recover a missing registration.
+        }
+        if (version !== authVersion || storedToken() !== candidate) return false;
+        setRegistration(available);
+        return available;
+    })();
+    authPromise = check;
+    try { return await check; }
+    finally { if (authPromise === check) authPromise = null; }
 }
 
 function updateControls() {
     form.setAttribute("aria-busy", String(busy));
-    input.disabled = !ready;
-    sendButton.disabled = busy || !ready;
-    linkButton.disabled = busy || !ready;
-    phoneButton.disabled = busy || !ready;
-    phoneDialog.setAttribute("aria-busy", String(busy));
-    phoneDialog.querySelectorAll("input, button").forEach((control) => { control.disabled = busy; });
-    currentActions.forEach((button) => { button.disabled = busy || !ready; });
-    for (const button of reminderActions.children) button.disabled = busy || !ready;
+    input.disabled = !ready || !registered;
+    sendButton.disabled = busy || !ready || !registered;
+    currentActions.forEach((button) => { button.disabled = busy || !ready || !registered; });
+    for (const button of reminderActions.children) button.disabled = busy || !ready || !registered;
+}
+
+function ensureSession(version) {
+    if (version !== sessionVersion || !registered || token !== storedToken()) {
+        throw new Error("Сессия изменилась. Откройте ассистента снова.");
+    }
 }
 
 async function request(path, { method = "GET", data, authenticated = false } = {}) {
+    const version = sessionVersion;
     const headers = { Accept: "application/json" };
-    const requestToken = authenticated ? token : null;
-    if (authenticated) headers.Authorization = "Bearer " + requestToken;
+    if (authenticated) {
+        ensureSession(version);
+        headers.Authorization = "Bearer " + token;
+    }
     if (data) headers["Content-Type"] = "application/json";
     const response = await fetch(api + path, {
-        method,
-        headers,
-        body: data ? JSON.stringify(data) : undefined,
-        credentials: "omit",
-        redirect: "error",
-        signal: AbortSignal.timeout(10000),
+        method, headers, body: data ? JSON.stringify(data) : undefined,
+        credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10000),
     });
-    if (response.status === 401 && authenticated) {
-        if (token === requestToken) {
-            const replacement = storedToken();
-            if (replacement && replacement !== requestToken) {
-                token = replacement;
-                resetConversation();
-                replacementPending = true;
-            } else if (replacement === requestToken) {
-                saveToken(null);
-            } else {
-                token = null;
-            }
-            pendingDeliveries.clear();
-            ready = false;
-            showPhoneStatus(false);
-            clearReminder();
-        }
-        throw new Error("Сессия истекла. Подключитесь снова.");
+    if (authenticated) ensureSession(version);
+    if (authenticated && response.status === 401) {
+        setRegistration(false);
+        throw new Error("Сессия истекла. Войдите в личный кабинет.");
     }
-    if (response.status === 404 && path === "") {
-        throw new Error("Клиника с таким кодом недоступна.");
-    }
-    if (!response.ok) {
-        if (response.status === 400 && path.startsWith("/phone/")) {
-            const result = await response.json().catch(() => null);
-            if (typeof result?.detail === "string") throw new Error(result.detail);
-        }
-        throw new Error("Не удалось выполнить запрос. Попробуйте снова.");
-    }
-    return response.json();
+    if (!response.ok) throw new Error("Не удалось выполнить запрос. Попробуйте снова.");
+    const result = await response.json();
+    if (authenticated) ensureSession(version);
+    return result;
 }
 
-function reply(text, requestId) {
-    const data = { text };
-    if (requestId) data.request_id = requestId;
-    return request("/chat", { method: "POST", data, authenticated: true });
-}
-
-async function deliver(text, channel) {
-    let delivery = pendingDeliveries.get(channel);
+async function deliver(text, deliveryChannel) {
+    let delivery = pendingDeliveries.get(deliveryChannel);
     if (delivery?.text !== text) {
         const bytes = crypto.getRandomValues(new Uint8Array(16));
         const requestId = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
         delivery = { text, requestId };
-        pendingDeliveries.set(channel, delivery);
+        pendingDeliveries.set(deliveryChannel, delivery);
     }
-    const message = await reply(text, delivery.requestId);
-    pendingDeliveries.delete(channel);
+    // Keep the receipt after a lost response so a manual retry cannot duplicate a booking/payment.
+    const message = await request("/chat", {
+        method: "POST", data: { text, request_id: delivery.requestId }, authenticated: true,
+    });
+    pendingDeliveries.delete(deliveryChannel);
+    patientChanged();
     return message;
 }
 
@@ -178,9 +213,8 @@ function addMessage(text, user = false) {
 }
 
 function scrollToMessage(bubble) {
-    // Keep the beginning of a long reply readable.
     const offset = bubble.getBoundingClientRect().top - conversation.getBoundingClientRect().top;
-    conversation.scrollTop += offset - 12;
+    conversation.scrollTop += offset - 14;
 }
 
 function actionButton(label, onClick) {
@@ -209,48 +243,44 @@ function showReply(message) {
     scrollToMessage(bubble);
 }
 
-async function perform(task, pendingMessage, notify = showFeedback) {
-    if (busy) return;
+function errorText(error) {
+    return error instanceof TypeError || error.name === "TimeoutError"
+        ? "Не удалось связаться с ассистентом. Проверьте соединение и повторите действие."
+        : error.message;
+}
+
+async function perform(task, pendingMessage) {
+    if (!ready || !registered || busy) return;
     busy = true;
+    const version = sessionVersion;
     conversationVersion++;
     updateControls();
-    notify(pendingMessage);
+    showFeedback(pendingMessage);
     try {
+        if (!await authorize()) return;
+        ensureSession(version);
         await task();
-        notify("");
+        ensureSession(version);
+        showFeedback("");
     } catch (error) {
-        const message = error instanceof TypeError || error.name === "TimeoutError"
-            ? "Ассистент недоступен. Проверьте соединение и попробуйте снова."
-            : error.message;
-        notify(message, true);
+        if (version === sessionVersion && registered) showFeedback(errorText(error), true);
     } finally {
-        busy = false;
-        retryButton.hidden = ready;
-        updateControls();
-        recoverReplacedSession();
-        void refreshReminder();
+        if (version === sessionVersion) {
+            busy = false;
+            updateControls();
+            void refreshReminder();
+        }
     }
 }
 
 async function send(value, label, action = null) {
-    if (!ready || busy) return;
     await perform(async () => {
         const message = await deliver(value, "chat");
         addMessage(label, true);
         if (!action && input.value.trim() === value) input.value = "";
         showReply(message);
-        if (action && (document.activeElement === action || document.activeElement === document.body)) {
-            (currentActions[0] ?? input).focus({ preventScroll: true });
-        }
     }, "Ассистент отвечает…");
-}
-
-function clearReminder() {
-    reminderId = null;
-    reminderPanel.hidden = true;
-    reminderText.textContent = "";
-    reminderActions.replaceChildren();
-    pendingDeliveries.delete("reminder");
+    if (opened && action && ready) (currentActions[0] ?? input).focus({ preventScroll: true });
 }
 
 function showReminder({ text, actions }) {
@@ -263,167 +293,80 @@ function showReminder({ text, actions }) {
 }
 
 async function answerReminder(value) {
-    if (!ready || busy) return;
     await perform(async () => {
         const message = await deliver(value, "reminder");
         const command = value.split(":", 1)[0];
-        if (command === "decline" || command === "move") {
-            showReminder(message);
-        } else {
+        if (command === "decline" || command === "move") showReminder(message);
+        else {
             if (command === "visits") clearReminder();
-            const bubble = addMessage(message.text);
-            scrollToMessage(bubble);
-            input.focus({ preventScroll: true });
+            showReply(message);
         }
     }, "Обновляем запись…");
+    if (opened && ready) input.focus({ preventScroll: true });
 }
 
 async function refreshReminder() {
-    if (!ready || busy || document.hidden) return;
-    if (reminderLoading) {
-        reminderRefreshPending = true;
-        return;
-    }
+    const externalEmbed = embedded && parentOrigin !== location.origin;
+    if (!registered || (!externalEmbed && (!ready || !opened)) || busy || reminderLoading || document.hidden) return;
     reminderLoading = true;
     const version = conversationVersion;
     try {
         const { reminder } = await request("/reminder", { authenticated: true });
-        if (version !== conversationVersion || !ready) return;
-        if (!reminder) {
-            if (reminderId) clearReminder();
-        } else if (reminderId !== reminder.id) {
-            reminderId = reminder.id;
-            showReminder(reminder);
-        }
+        if (version !== conversationVersion || !registered) return;
+        if (externalEmbed) notifyParent("reminder", { due: Boolean(reminder) });
+        if (!reminder) { if (reminderId) clearReminder(); }
+        else if (reminderId !== reminder.id) { reminderId = reminder.id; showReminder(reminder); }
+    } catch {
+        // Background connection failures do not replace the patient's current reply.
+    } finally { reminderLoading = false; }
+}
+
+async function connect(intent = "chat") {
+    if (!registered || busy) return;
+    openingIntent = intent;
+    busy = true;
+    const version = sessionVersion;
+    showFeedback("Подключаем ассистента…");
+    retryButton.hidden = true;
+    updateControls();
+    try {
+        const profile = await request("");
+        ensureSession(version);
+        document.querySelector("#clinic-name").textContent = profile.name + " · запись и оплата";
+        const greeting = await deliver(intent === "chat" ? "start" : intent, "opening");
+        ready = true;
+        showReply(greeting);
+        showFeedback("");
     } catch (error) {
-        // A background network failure should not interrupt the conversation.
-        if (!ready && !busy) {
-            showFeedback(error.message, true);
+        if (version === sessionVersion && registered) {
+            showFeedback(errorText(error), true);
             retryButton.hidden = false;
-            updateControls();
-            recoverReplacedSession();
         }
     } finally {
-        reminderLoading = false;
-        if (reminderRefreshPending) {
-            reminderRefreshPending = false;
+        if (version === sessionVersion) {
+            busy = false;
+            updateControls();
             void refreshReminder();
         }
     }
 }
 
-async function connect() {
-    await perform(async () => {
-        const profile = await request("");
-        document.querySelector("#clinic-name").textContent = "Ассистент клиники «" + profile.name + "»";
-        // Check a restored session on a menu request before starting a new demo profile.
-        let greeting;
-        if (token) {
-            try {
-                greeting = await reply(openingMessage);
-            } catch (error) {
-                if (token) throw error;
-            }
-        }
-        if (!greeting) {
-            const session = await request("/sessions", { method: "POST" });
-            saveToken(session.token);
-            greeting = await reply(openingMessage);
-        }
-        try {
-            const { connected } = await request("/phone", { authenticated: true });
-            showPhoneStatus(connected === true);
-        } catch (error) {
-            if (!token) throw error;
-        }
-        conversation.querySelectorAll(".message").forEach((bubble) => bubble.remove());
-        ready = true;
-        showReply(greeting);
-    }, "Подключаем ассистента…");
-}
-
-function resetPhoneForm() {
-    phoneChallenge = null;
-    phoneForm.reset();
-    codeForm.reset();
-    phoneChallengeInput.value = "";
-    phoneForm.hidden = false;
-    codeForm.hidden = true;
-    codeExpiry.textContent = "";
-    showPhoneFeedback("");
-}
-
-phoneButton.addEventListener("click", () => {
-    resetPhoneForm();
-    phoneDialog.showModal();
-});
-
-document.querySelector("#close-phone").addEventListener("click", () => phoneDialog.close());
-document.querySelector("#reset-phone").addEventListener("click", () => {
-    resetPhoneForm();
-    phoneNumber.focus();
-});
-phoneDialog.addEventListener("cancel", (event) => {
-    if (busy) event.preventDefault();
-});
-phoneDialog.addEventListener("close", resetPhoneForm);
-
-phoneForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!ready || busy) return;
-    await perform(async () => {
-        const { challenge_id, expires_in } = await request("/phone/challenge", {
-            method: "POST",
-            data: { phone: phoneNumber.value.trim() },
-            authenticated: true,
-        });
-        phoneChallenge = challenge_id;
-        phoneChallengeInput.value = challenge_id;
-        const minutes = Math.ceil(expires_in / 60);
-        codeExpiry.textContent = "Срок действия кода — " + minutes + " мин.";
-        phoneForm.reset();
-        phoneForm.hidden = true;
-        codeForm.hidden = false;
-    }, "Запрашиваем код…", showPhoneFeedback);
-    if (phoneChallenge) phoneCode.focus();
-});
-
-codeForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!phoneChallenge || !ready || busy) return;
-    let verified = false;
-    await perform(async () => {
-        const { token: verifiedToken } = await request("/phone/verify", {
-            method: "POST",
-            data: { challenge_id: phoneChallenge, code: phoneCode.value.trim() },
-            authenticated: true,
-        });
-        saveToken(verifiedToken);
-        replacementPending = false;
-        resetConversation();
-        showPhoneStatus(true);
-        ready = false;
-        verified = true;
-    }, "Проверяем код…", showPhoneFeedback);
-    if (verified) {
-        phoneDialog.close();
-        await connect();
-        if (ready) input.focus({ preventScroll: true });
-    } else {
-        phoneCode.value = "";
-        phoneCode.focus();
-    }
-});
-
-function telegramUrl(value) {
-    if (!value) return null;
+async function openChat(intent) {
+    if (!intents.has(intent) || opening) return;
+    opening = true;
     try {
-        const url = new URL(value);
-        if (url.protocol === "https:" && url.hostname === "t.me" && !url.username && !url.password) return url.href;
-    } catch {
-        return null;
-    }
-    return null;
+        if (!await authorize()) return;
+        opened = true;
+        if (embedded) closeButton.focus({ preventScroll: true });
+        if (!ready) await connect(intent);
+        else if (intent !== "chat") await send(intent, labels[intent]);
+        else void refreshReminder();
+    } finally { opening = false; }
+}
+
+function closeChat() {
+    opened = false;
+    notifyParent("close");
 }
 
 form.addEventListener("submit", (event) => {
@@ -431,36 +374,43 @@ form.addEventListener("submit", (event) => {
     const text = input.value.trim();
     if (text) void send(text, text);
 });
-
-linkButton.addEventListener("click", () => {
-    void perform(async () => {
-        const link = await request("/link", { method: "POST", authenticated: true });
-        const minutes = Math.ceil(link.expires_in / 60);
-        const url = telegramUrl(link.telegram_url);
-        const command = "/start " + link.code;
-        const instruction = url
-            ? "Для привязки аккаунта откройте бота или отправьте ему команду " + command
-            : "Telegram-бот для этого стенда пока не подключён. Команда для репетиции — " + command;
-        const bubble = addMessage(instruction + "\nСрок действия кода — " + minutes + " мин.");
-        if (url) {
-            const anchor = document.createElement("a");
-            anchor.className = "action";
-            anchor.href = url;
-            anchor.target = "_blank";
-            anchor.rel = "noopener noreferrer";
-            anchor.textContent = "Открыть Telegram";
-            bubble.append(anchor);
-        }
-        scrollToMessage(bubble);
-    }, "Готовим код подключения…");
+closeButton.addEventListener("click", closeChat);
+retryButton.addEventListener("click", async () => {
+    if (await authorize()) await connect(openingIntent);
+});
+document.addEventListener("keydown", (event) => {
+    if (!embedded || !opened) return;
+    if (event.key === "Escape") { event.preventDefault(); closeChat(); }
+    if (event.key === "Tab") {
+        const controls = Array.from(chat.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]')).filter((el) => el.getClientRects().length);
+        const first = controls[0];
+        const last = controls.at(-1);
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }
+});
+window.addEventListener("message", (event) => {
+    if (!embedded || event.source !== window.parent || event.origin !== parentOrigin) return;
+    const data = event.data;
+    if (!data || data.source !== "atlas-widget" || data.clinic !== clinic || data.channel !== channel) return;
+    if (data.type === "open" && intents.has(data.intent)) void openChat(data.intent);
+    else if (data.type === "close") opened = false;
+    else if (data.type === "session") void authorize();
+});
+window.addEventListener("storage", (event) => {
+    if (event.key === storageKey || event.key === null) void authorize();
+});
+document.addEventListener("visibilitychange", async () => {
+    if (!document.hidden && await authorize()) void refreshReminder();
 });
 
-retryButton.addEventListener("click", () => { void connect(); });
-
 if (/^[a-z0-9][a-z0-9-]{0,62}$/.test(clinic)) {
-    void connect();
-    document.addEventListener("visibilitychange", () => { void refreshReminder(); });
-    window.setInterval(() => { void refreshReminder(); }, 60000);
+    document.querySelector("#cabinet-link").href = "/cabinet?clinic=" + encodeURIComponent(clinic);
+    closeButton.hidden = !embedded;
+    accessNote.hidden = embedded;
+    if (embedded) void authorize().then((available) => { if (available) void refreshReminder(); });
+    else void openChat(intents.has(params.get("intent")) ? params.get("intent") : "chat");
+    window.setInterval(async () => { if (!document.hidden && await authorize()) void refreshReminder(); }, 60000);
 } else {
-    showFeedback("Проверьте код клиники в настройках виджета.", true);
+    document.querySelector("#access-message").textContent = "Проверьте код клиники в настройках виджета.";
 }

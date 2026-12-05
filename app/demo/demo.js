@@ -6,38 +6,11 @@
   const parameters = new URLSearchParams(location.search);
   const requestedClinic = parameters.get("clinic");
   const clinic = clinics.has(requestedClinic) ? requestedClinic : "atlas";
-  const bookingRequested = parameters.get("intent") === "book";
 
-  function cabinetUrl(profile, assistantEnabled = true, book = false) {
+  function cabinetUrl(profile, assistantEnabled = true) {
     const query = new URLSearchParams({ clinic: profile });
     if (!assistantEnabled) query.set("assistant", "off");
-    if (book) query.set("intent", "book");
     return "/cabinet?" + query;
-  }
-
-  function loadCabinet() {
-    const name = clinics.get(clinic);
-    document.title = "Личный кабинет · " + name;
-    document.querySelector(".brand").textContent = name;
-    document.getElementById("integration-link").href =
-      "/integration?" + new URLSearchParams({ clinic });
-
-    if (parameters.get("assistant") === "off") {
-      document.getElementById("assistant-off").hidden = false;
-      document.getElementById("enable-assistant").href = cabinetUrl(clinic, true, bookingRequested);
-      return;
-    }
-
-    const moduleScript = document.createElement("script");
-    moduleScript.src = "/widget/embed.js";
-    moduleScript.dataset.clinic = clinic;
-    if (bookingRequested) moduleScript.dataset.intent = "book";
-    moduleScript.defer = true;
-    const mount = document.getElementById("assistant-container");
-    moduleScript.addEventListener("error", () => {
-      mount.textContent = "Ассистент временно недоступен. Обновите страницу через несколько секунд.";
-    });
-    mount.append(moduleScript);
   }
 
   function loadIntegration() {
@@ -74,6 +47,5 @@
     render();
   }
 
-  if (document.body.dataset.page === "cabinet") loadCabinet();
   if (document.body.dataset.page === "integration") loadIntegration();
 })();

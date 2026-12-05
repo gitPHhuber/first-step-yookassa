@@ -1,7 +1,9 @@
+import json
 import os
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
@@ -29,7 +31,48 @@ class PhoneCode(BaseModel):
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 
+def widget_embed_origins(raw: str) -> dict[str, list[str]]:
+    error = "WIDGET_EMBED_ORIGINS must map clinic IDs to lists of exact HTTPS origins (HTTP only for localhost/127.0.0.1)"
+    try:
+        configured = json.loads(raw)
+    except ValueError:
+        raise ValueError(error) from None
+    if not isinstance(configured, dict):
+        raise ValueError(error)
+    for clinic, origins in configured.items():
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", clinic) or not isinstance(origins, list):
+            raise ValueError(error)
+        for origin in origins:
+            match = re.fullmatch(r"(https?)://([a-z0-9.-]+)(?::([1-9][0-9]{0,4}))?", origin) if isinstance(origin, str) else None
+            if match is None:
+                raise ValueError(error)
+            scheme, host, port = match.groups()
+            if (len(host) > 253
+                    or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split("."))
+                    or (port is not None and int(port) > 65535)
+                    or (scheme == "http" and host not in {"localhost", "127.0.0.1"})):
+                raise ValueError(error)
+    return configured
+
+
+class WidgetFiles(StaticFiles):
+    def __init__(self, directory: Path, embed_origins: dict[str, list[str]]):
+        super().__init__(directory=directory)
+        self.embed_origins = embed_origins
+
+    async def get_response(self, path: str, scope) -> Response:
+        response = await super().get_response(path, scope)
+        query = parse_qs(scope.get("query_string", b"").decode("utf-8", errors="replace"), keep_blank_values=True)
+        clinics = query.get("clinic", [])
+        # URLSearchParams.get in chat.js uses the first value. Ambiguous queries
+        # must never borrow another clinic's permission to embed the page.
+        origins = self.embed_origins.get(clinics[0], []) if len(clinics) == 1 else []
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'self'" + "".join(" " + origin for origin in origins)
+        return response
+
+
 def app_factory(database: Path | None = None) -> FastAPI:
+    embed_origins = widget_embed_origins(os.environ.get("WIDGET_EMBED_ORIGINS", "{}"))
     path = database or db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     assistant = ClinicAssistant(path, PROFILES)
@@ -82,6 +125,22 @@ def app_factory(database: Path | None = None) -> FastAPI:
         response.headers["Cache-Control"] = "no-store"
         return {"token": identities.new_session(clinic)}
 
+    @app.get("/api/clinics/{clinic}/cabinet")
+    def patient_cabinet(clinic: str, response: Response, owner: str = Depends(patient)):
+        response.headers["Cache-Control"] = "no-store"
+        phone_connected = phones.connected(clinic, owner)
+        telegram_connected = identities.telegram_connected(clinic, owner)
+        visit_fields = ("service_name", "doctor", "starts_at", "amount", "visit_status", "payment_status")
+        return {
+            "visits": [
+                {field: visit[field] for field in visit_fields}
+                for visit in assistant.appointments(clinic, owner)
+            ],
+            "phone_connected": phone_connected,
+            "telegram_connected": telegram_connected,
+            "verified": phone_connected or telegram_connected,
+        }
+
     @app.get("/api/clinics/{clinic}/phone")
     def phone_status(clinic: str, response: Response, owner: str = Depends(patient)):
         response.headers["Cache-Control"] = "no-store"
@@ -132,7 +191,8 @@ def app_factory(database: Path | None = None) -> FastAPI:
         response.headers["Cache-Control"] = "no-store"
         return {"code": code, "expires_in": LINK_TTL, "telegram_url": url}
 
-    for folder in ("site", "demo", "widget"):
+    for folder in ("site", "demo"):
         app.mount(f"/{folder}", StaticFiles(directory=APP_DIR / folder), name=folder)
+    app.mount("/widget", WidgetFiles(APP_DIR / "widget", embed_origins), name="widget")
 
     return app

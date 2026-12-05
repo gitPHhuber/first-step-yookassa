@@ -1,0 +1,37 @@
+(() => {
+  const clinic = "atlas";
+  let opening = false;
+
+  document.addEventListener("click", async (event) => {
+    const trigger = event.target.closest("[data-book-visit]");
+    if (!trigger || event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (opening) return;
+    if (!document.querySelector('[data-atlas-chat="' + clinic + '"]')) {
+      location.assign(trigger.href || "/cabinet?clinic=atlas&intent=book");
+      return;
+    }
+    opening = true;
+    trigger.setAttribute("aria-busy", "true");
+    let feedback = trigger.parentElement.querySelector(".booking-feedback");
+    if (!feedback) {
+      feedback = document.createElement("span");
+      feedback.className = "booking-feedback";
+      feedback.setAttribute("role", "status");
+      trigger.after(feedback);
+    }
+    feedback.textContent = "";
+    try {
+      const patient = window.AtlasPatient;
+      if (!patient) throw new Error("Patient access is unavailable");
+      const cabinet = await patient.getCabinet(clinic);
+      if (!cabinet?.verified && !await patient.signIn(clinic)) return;
+      window.dispatchEvent(new CustomEvent("atlas:open-chat", { detail: { clinic, intent: "book" } }));
+    } catch {
+      feedback.textContent = "Не удалось открыть запись. Проверьте соединение и попробуйте снова.";
+    } finally {
+      trigger.removeAttribute("aria-busy");
+      opening = false;
+    }
+  });
+})();

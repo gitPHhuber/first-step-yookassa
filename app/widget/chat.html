@@ -4,63 +4,50 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="no-referrer">
-    <title>Ассистент «Первый шаг»</title>
+    <title>Ассистент клиники · Первый шаг</title>
     <link rel="stylesheet" href="chat.css">
     <script src="chat.js" defer></script>
 </head>
 <body>
-    <main class="chat" aria-labelledby="chat-title">
+    <section class="access-note" id="access-note" aria-live="polite">
+        <p class="eyebrow">Первый шаг</p>
+        <h1>Ваш ассистент рядом</h1>
+        <p id="access-message">Войдите в личный кабинет клиники. После регистрации здесь появится помощник по записям и оплате.</p>
+        <a id="cabinet-link" href="/cabinet" target="_top">В личный кабинет <span aria-hidden="true">↗</span></a>
+    </section>
+    <main class="chat" id="chat" aria-labelledby="chat-title" hidden>
         <header class="chat-header">
-            <div class="brand-mark" aria-hidden="true">↗</div>
+            <div class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 28 28" fill="none"><path d="M14 4v20M4 14h20M7 7l14 14M7 21 21 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </div>
             <div class="chat-heading">
-                <h1 id="chat-title">Первый шаг</h1>
-                <p id="clinic-name">Ассистент клиники</p>
+                <p class="eyebrow">Первый шаг</p>
+                <h1 id="chat-title">Ассистент клиники</h1>
+                <p class="clinic-name" id="clinic-name">Запись, напоминания и оплата</p>
             </div>
-            <div class="channel-controls">
-                <button type="button" class="link-button" id="phone-button" aria-haspopup="dialog" disabled>Войти по телефону</button>
-                <span class="phone-connected" id="phone-connected" role="status" hidden>Вход по телефону подключён</span>
-                <button type="button" class="link-button" id="link-button" disabled>Связать с Telegram</button>
-            </div>
+            <button type="button" class="icon-button" id="close-chat" aria-label="Закрыть чат" hidden>
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </button>
         </header>
         <section class="reminder" id="reminder" aria-labelledby="reminder-title" hidden>
-            <h2 id="reminder-title">Напоминание о приёме</h2>
+            <h2 id="reminder-title"><span class="reminder-dot" aria-hidden="true"></span>Скоро ваш приём</h2>
             <p id="reminder-text" aria-live="polite"></p>
             <div class="actions" id="reminder-actions"></div>
         </section>
-        <div class="conversation" id="conversation" role="log" aria-label="Переписка" tabindex="0">
-            <p class="demo-note" id="demo-note">Демо-профиль · учебные записи и платежи</p>
+        <div class="conversation" id="conversation" role="log" aria-label="Переписка с ассистентом" aria-live="polite" tabindex="0">
+            <p class="demo-note" id="demo-note">Демонстрация · учебные записи и платежи</p>
         </div>
         <footer class="chat-footer">
-            <p class="feedback" id="feedback" role="status">Подключаем ассистента…</p>
-            <button type="button" class="link-button" id="retry-button" hidden>Подключиться снова</button>
+            <p class="feedback" id="feedback" role="status"></p>
+            <button type="button" class="action retry-button" id="retry-button" hidden>Попробовать снова</button>
             <form id="message-form">
-                <label for="message" class="sr-only">Напишите ассистенту</label>
-                <input id="message" name="message" maxlength="500" required placeholder="Напишите ассистенту…" autocomplete="off" disabled>
-                <button type="submit" class="send-button" id="send-button" aria-label="Отправить" disabled>↑</button>
+                <label for="message" class="sr-only">Сообщение ассистенту</label>
+                <input id="message" name="message" maxlength="500" required placeholder="Чем могу помочь?" autocomplete="off" disabled>
+                <button type="submit" class="send-button" id="send-button" aria-label="Отправить сообщение" disabled>
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
             </form>
         </footer>
     </main>
-    <dialog class="phone-dialog" id="phone-dialog" aria-labelledby="phone-title">
-        <div class="phone-dialog-heading">
-            <h2 id="phone-title">Войти по телефону</h2>
-            <button type="button" class="link-button" id="close-phone">Закрыть</button>
-        </div>
-        <p>Код доступен организатору в локальном терминале. Для показа используйте вымышленный номер.</p>
-        <form id="phone-form">
-            <label for="phone-number">Номер телефона</label>
-            <input id="phone-number" type="tel" placeholder="+7 000 000-00-00" maxlength="24" autocomplete="off" required autofocus>
-            <button type="submit" class="link-button">Запросить код</button>
-        </form>
-        <form id="code-form" hidden>
-            <p id="code-expiry"></p>
-            <label for="phone-challenge">Идентификатор запроса</label>
-            <input id="phone-challenge" type="text" readonly>
-            <label for="phone-code">Код из терминала</label>
-            <input id="phone-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" aria-describedby="code-expiry" required>
-            <button type="submit" class="link-button">Войти</button>
-            <button type="button" class="link-button" id="reset-phone">Другой номер</button>
-        </form>
-        <p class="feedback" id="phone-feedback" role="status"></p>
-    </dialog>
 </body>
 </html>

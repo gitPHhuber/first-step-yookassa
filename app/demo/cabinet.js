@@ -1,0 +1,296 @@
+(() => {
+  if (document.body.dataset.page !== "cabinet") return;
+
+  const clinics = new Map([["atlas", "АТЛАС"], ["demo-clinic", "Сфера"]]);
+  const parameters = new URLSearchParams(location.search);
+  const clinic = clinics.has(parameters.get("clinic")) ? parameters.get("clinic") : "atlas";
+  const assistantEnabled = parameters.get("assistant") !== "off";
+  const patient = window.AtlasPatient;
+  const element = (id) => document.getElementById(id);
+  const dateFormat = new Intl.DateTimeFormat("ru-RU", {
+    day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Moscow",
+  });
+  const timeFormat = new Intl.DateTimeFormat("ru-RU", {
+    hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow",
+  });
+  const rubles = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 0 });
+  const visitStates = new Map([
+    ["scheduled", "Ожидает подтверждения"], ["confirmed", "Визит подтверждён"], ["cancelled", "Визит отменён"],
+  ]);
+  const paymentStates = new Map([
+    ["not_created", "Счёт ещё не создан"], ["pending", "Ожидает оплаты"],
+    ["succeeded", "Оплачено"], ["cancelled", "Оплата отменена"],
+  ]);
+  let token = patient?.getToken(clinic) ?? null;
+  let cabinet = null;
+  let requestVersion = 0;
+  let activeRequest = null;
+  let refreshTimer;
+  let actionPending = false;
+  let assistantScript = null;
+  let assistantReady = null;
+
+  function feedback(message = "", retry = false) {
+    element("portal-feedback").textContent = message;
+    element("retry-load").hidden = !retry;
+  }
+
+  function upcomingVisit() {
+    if (cabinet?.verified !== true) return null;
+    return (cabinet?.visits ?? [])
+      .filter((visit) => visit.visit_status !== "cancelled" && Date.parse(visit.starts_at) > Date.now())
+      .sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at))[0];
+  }
+
+  function textNode(tag, className, value) {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = value;
+    return node;
+  }
+
+  function visitRow(visit) {
+    const row = document.createElement("li");
+    row.className = "visit-row";
+    row.dataset.visitStatus = visit.visit_status;
+    row.dataset.paymentStatus = visit.payment_status;
+    const start = new Date(visit.starts_at);
+    const when = textNode("div", "visit-when", "");
+    when.append(
+      textNode("span", "visit-date", dateFormat.format(start)),
+      textNode("span", "visit-time", timeFormat.format(start) + " МСК"),
+    );
+    const main = textNode("div", "visit-main", "");
+    main.append(textNode("h3", "visit-service", visit.service_name), textNode("p", "visit-doctor", visit.doctor));
+    const details = textNode("div", "visit-details", "");
+    details.append(
+      textNode("span", "visit-amount", rubles.format(visit.amount)),
+      textNode("span", "visit-status", visitStates.get(visit.visit_status) ?? "Статус визита уточняется"),
+      textNode("span", "visit-payment", paymentStates.get(visit.payment_status) ?? "Статус оплаты уточняется"),
+    );
+    row.append(when, main, details);
+    return row;
+  }
+
+  function render() {
+    const verified = cabinet?.verified === true;
+    const next = upcomingVisit();
+    document.body.dataset.patient = verified ? "registered" : "guest";
+    element("account-state").textContent = verified ? "Вы вошли" : "Гостевой доступ";
+    element("phone-label").textContent = cabinet?.phone_connected ? "Телефон подключён" : "Вход по телефону";
+    element("telegram-label").textContent = cabinet?.telegram_connected ? "Telegram подключён" : "Связать Telegram";
+    element("assistant-nav").hidden = !verified || !assistantEnabled;
+
+    element("scheduling-title").textContent = next
+      ? dateFormat.format(new Date(next.starts_at)) + " в " + timeFormat.format(new Date(next.starts_at))
+      : "Запланируйте визит";
+    element("scheduling-detail").textContent = next
+      ? next.service_name + " · " + next.doctor
+      : "Выберите удобное время для консультации.";
+    if (element("scheduling-status")) {
+      element("scheduling-status").hidden = !next;
+      element("scheduling-status").textContent = next
+        ? (visitStates.get(next.visit_status) ?? "") + " · Время московское"
+        : "";
+    }
+    element("hero-action").textContent = !assistantEnabled && verified
+      ? "Подключить ассистента"
+      : next ? "Управлять визитом" : verified ? "Выбрать время" : "Войти и записаться";
+    const showAssistant = verified && assistantEnabled;
+    element("secondary-title").textContent = showAssistant ? "Ассистент клиники" : "Мои визиты";
+    element("secondary-text").textContent = showAssistant
+      ? "Поможет выбрать время, подтвердить визит и оплатить приём."
+      : "Ваши записи и сведения об оплате — в одном месте.";
+    element("secondary-action").textContent = showAssistant ? "Открыть чат" : "Открыть визиты";
+    element("secondary-icon")?.setAttribute("href", "/demo/icons.svg#" + (showAssistant ? "spark" : "visits"));
+    const visits = verified ? (cabinet.visits ?? []) : [];
+    element("visits-note").textContent = !verified
+      ? "Войдите, чтобы увидеть свои записи и оплату."
+      : visits.length ? "История записей и оплаты. Время приёмов указано по Москве." : "У вас пока нет записей. Выберите время первого визита.";
+    element("visit-list").replaceChildren(...visits.map(visitRow));
+    element("visits-book").textContent = !assistantEnabled && verified
+      ? "Подключить ассистента" : verified ? "Записаться на приём" : "Войти и записаться";
+  }
+
+  function syncSession() {
+    const current = patient?.getToken(clinic) ?? null;
+    if (current !== token) {
+      token = current;
+      cabinet = null;
+      requestVersion += 1;
+      feedback();
+      render();
+    }
+    return current;
+  }
+
+  function refreshCabinet() {
+    clearTimeout(refreshTimer);
+    const requestedToken = syncSession();
+    const version = ++requestVersion;
+    const request = (async () => {
+      element("visit-list").setAttribute("aria-busy", "true");
+      try {
+        const result = await patient.getCabinet(clinic);
+        if (version !== requestVersion) return;
+        if (requestedToken !== patient.getToken(clinic)) {
+          scheduleRefresh();
+          return;
+        }
+        cabinet = result?.verified === true ? result : null;
+        feedback();
+        render();
+      } catch {
+        if (version !== requestVersion) return;
+        if (requestedToken !== patient.getToken(clinic)) {
+          scheduleRefresh();
+          return;
+        }
+        feedback(cabinet
+          ? "Не удалось обновить кабинет. Показаны последние загруженные данные."
+          : "Не удалось загрузить кабинет. Проверьте соединение и попробуйте снова.", true);
+      } finally {
+        if (version === requestVersion) element("visit-list").setAttribute("aria-busy", "false");
+      }
+    })();
+    activeRequest = request;
+    request.finally(() => { if (activeRequest === request) activeRequest = null; });
+    return request;
+  }
+
+  function scheduleRefresh() {
+    syncSession();
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(refreshCabinet, 40);
+  }
+
+  function currentView() {
+    return new URLSearchParams(location.search).get("section") === "visits" ? "visits" : "overview";
+  }
+
+  function showView(view, navigate = false) {
+    if (navigate && view !== currentView()) {
+      const url = new URL(location.href);
+      if (view === "visits") url.searchParams.set("section", view);
+      else url.searchParams.delete("section");
+      history.pushState(null, "", url);
+    }
+    for (const name of ["overview", "visits"]) {
+      element("panel-" + name).hidden = view !== name;
+      document.querySelectorAll('[data-view="' + name + '"]').forEach((button) => {
+        if (view === name) button.setAttribute("aria-current", "page");
+        else button.removeAttribute("aria-current");
+      });
+    }
+    if (element("page-title")) element("page-title").textContent = view === "visits" ? "Мои визиты" : "Личный кабинет";
+  }
+
+  function mountAssistant() {
+    if (!assistantEnabled) return Promise.resolve(false);
+    if (assistantReady) return assistantReady;
+    assistantReady = new Promise((resolve) => {
+      assistantScript = document.createElement("script");
+      assistantScript.src = "/widget/embed.js";
+      assistantScript.dataset.clinic = clinic;
+      assistantScript.addEventListener("load", () => resolve(true), { once: true });
+      assistantScript.addEventListener("error", () => {
+        assistantScript.remove();
+        assistantReady = null;
+        feedback("Ассистент временно недоступен. Попробуйте открыть чат ещё раз.");
+        resolve(false);
+      }, { once: true });
+      element("assistant-container").append(assistantScript);
+    });
+    return assistantReady;
+  }
+
+  async function access(intent, channel) {
+    if (actionPending) return;
+    actionPending = true;
+    const trigger = document.activeElement;
+    trigger?.setAttribute("aria-busy", "true");
+    try {
+      if (activeRequest) await activeRequest;
+      syncSession();
+      const verified = cabinet?.verified === true;
+      if (channel || !verified) {
+        const accepted = channel ? await patient.manage(clinic, channel) : await patient.signIn(clinic);
+        if (!accepted) return;
+        await refreshCabinet();
+        // A focus or identity event can request fresher data while this load runs.
+        while (activeRequest) await activeRequest;
+        if (!cabinet?.verified) return;
+      }
+      if (!assistantEnabled) {
+        element("enable-assistant").scrollIntoView({ block: "center", behavior: "smooth" });
+        element("enable-assistant").focus({ preventScroll: true });
+        return;
+      }
+      const accessToken = syncSession();
+      if (await mountAssistant() && accessToken === patient.getToken(clinic) && cabinet?.verified) {
+        window.dispatchEvent(new CustomEvent("atlas:open-chat", { detail: { clinic, intent } }));
+      }
+    } catch {
+      feedback("Не удалось открыть кабинет. Проверьте соединение и попробуйте снова.", true);
+    } finally {
+      trigger?.removeAttribute("aria-busy");
+      actionPending = false;
+    }
+  }
+
+  document.title = "Личный кабинет · " + clinics.get(clinic);
+  element("brand-name").textContent = clinics.get(clinic);
+  element("integration-link").href = "/integration?" + new URLSearchParams({ clinic });
+  element("clinic-home").href = clinic === "atlas" ? "/" : element("integration-link").href;
+  if (clinic !== "atlas") {
+    (element("clinic-home").querySelector("span") ?? element("clinic-home")).textContent = "К стенду клиники";
+  }
+  element("today").textContent = new Intl.DateTimeFormat("ru-RU", {
+    day: "numeric", month: "long", timeZone: "Europe/Moscow",
+  }).format(new Date());
+  element("assistant-off").hidden = assistantEnabled;
+  const enabledUrl = new URL(location.href);
+  enabledUrl.searchParams.delete("assistant");
+  enabledUrl.searchParams.delete("intent");
+  element("enable-assistant").href = enabledUrl.href;
+  render();
+  showView(currentView());
+
+  if (!patient) {
+    feedback("Вход временно недоступен. Обновите страницу и попробуйте снова.");
+    return;
+  }
+  document.querySelectorAll("[data-view]").forEach((button) => {
+    button.addEventListener("click", () => showView(button.dataset.view, true));
+  });
+  window.addEventListener("popstate", () => showView(currentView()));
+  element("hero-action").addEventListener("click", () => access(upcomingVisit() ? "visits" : "book"));
+  element("visits-book").addEventListener("click", () => access("book"));
+  element("secondary-action").addEventListener("click", () => {
+    if (cabinet?.verified && assistantEnabled) access("chat");
+    else {
+      showView("visits", true);
+      element("main")?.focus({ preventScroll: true });
+    }
+  });
+  element("assistant-nav").addEventListener("click", () => access("chat"));
+  element("phone-access").addEventListener("click", () => access("chat", "phone"));
+  element("telegram-access").addEventListener("click", () => access("chat", "telegram"));
+  element("retry-load").addEventListener("click", refreshCabinet);
+  for (const eventName of ["atlas:patient-changed", "atlas:session-changed"]) {
+    window.addEventListener(eventName, (event) => { if (event.detail?.clinic === clinic) scheduleRefresh(); });
+  }
+  window.addEventListener("focus", scheduleRefresh);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) scheduleRefresh(); });
+  mountAssistant();
+  const loaded = refreshCabinet();
+  if (parameters.get("intent") === "book") {
+    const cleanUrl = new URL(location.href);
+    cleanUrl.searchParams.delete("intent");
+    history.replaceState(null, "", cleanUrl);
+    // Consuming the intent avoids reopening login/chat on reload or Back.
+    if (performance.getEntriesByType("navigation")[0]?.type !== "reload") {
+      loaded.then(() => access("book"));
+    }
+  }
+})();

@@ -3,34 +3,73 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f7f4">
   <title>Личный кабинет · Клиника АТЛАС</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/demo/demo.css">
-  <script src="/demo/demo.js" defer></script>
+  <link rel="stylesheet" href="/demo/cabinet.css">
+  <link rel="stylesheet" href="/demo/patient.css">
+  <script defer src="/demo/patient.js"></script>
+  <script defer src="/demo/cabinet.js"></script>
 </head>
 <body data-page="cabinet">
   <a class="skip-link" href="#main">К содержанию</a>
-  <header class="topbar">
-    <div class="shell topbar-inner">
-      <span class="brand">АТЛАС</span>
-      <nav aria-label="Навигация">
-        <a href="/">Сайт «АТЛАС»</a>
-        <a id="integration-link" href="/integration">Интеграция</a>
+  <div class="portal-layout">
+    <aside class="rail" aria-label="Разделы кабинета">
+      <div class="wordmark"><span id="brand-name">АТЛАС</span><small>Стоматология</small></div>
+      <nav class="portal-nav" aria-label="Личный кабинет">
+        <button type="button" class="nav-item" data-view="overview" aria-current="page"><svg aria-hidden="true"><use href="/demo/icons.svg#home"/></svg>Обзор</button>
+        <button type="button" class="nav-item" data-view="visits"><svg aria-hidden="true"><use href="/demo/icons.svg#calendar"/></svg>Мои визиты</button>
+        <button type="button" class="nav-item" id="assistant-nav" hidden><svg aria-hidden="true"><use href="/demo/icons.svg#bubble"/></svg>Ассистент</button>
       </nav>
-    </div>
-  </header>
-  <main class="shell main" id="main">
-    <header class="intro">
-      <h1>Личный кабинет</h1>
-      <p>Учебный профиль пациента</p>
-    </header>
-    <section id="assistant-off" class="empty-state" aria-labelledby="assistant-off-title" hidden>
-      <h2 id="assistant-off-title">Ассистент отключён</h2>
-      <p>Здесь появится чат, когда клиника подключит модуль «Первый шаг».</p>
-      <a class="button" id="enable-assistant" href="/cabinet?clinic=atlas">Подключить ассистента</a>
-    </section>
-    <section id="assistant-container" aria-label="Ассистент клиники"></section>
-    <noscript>Для показа ассистента включите JavaScript.</noscript>
-  </main>
+      <a class="site-link" id="clinic-home" href="/"><svg aria-hidden="true"><use href="/demo/icons.svg#external"/></svg><span>На сайт клиники</span></a>
+    </aside>
+    <main id="main" class="workspace" tabindex="-1">
+      <header class="workspace-head">
+        <h1 id="page-title">Личный кабинет</h1>
+        <div class="today"><svg aria-hidden="true"><use href="/demo/icons.svg#calendar"/></svg><span id="today"></span></div>
+      </header>
+      <div id="portal-feedback" role="status" aria-live="polite"></div>
+      <button class="text-action" id="retry-load" type="button" hidden>Попробовать снова</button>
+      <section id="panel-overview" aria-label="Обзор кабинета">
+        <section class="next-visit" aria-labelledby="scheduling-title">
+          <div class="next-content">
+            <div class="next-label"><svg aria-hidden="true"><use href="/demo/icons.svg#calendar"/></svg>Ближайший приём</div>
+            <h2 id="scheduling-title">Запланируйте визит</h2>
+            <p id="scheduling-detail">Выберите удобное время для консультации.</p>
+            <p id="scheduling-status" hidden></p>
+            <button type="button" class="primary-action" id="hero-action">Войти и записаться</button>
+          </div>
+          <div class="room"><img src="/demo/treatment-room.webp" alt="Стоматологическое кресло у окна" width="1260" height="1008" fetchpriority="high"></div>
+        </section>
+        <div class="overview-details">
+          <section class="info-card summary-card" aria-labelledby="secondary-title">
+            <div class="card-symbol" aria-hidden="true"><svg><use id="secondary-icon" href="/demo/icons.svg#visits"/></svg></div>
+            <div class="summary-copy">
+              <h2 id="secondary-title">Мои визиты</h2>
+              <p id="secondary-text">Здесь появятся ваши записи и сведения об оплате.</p>
+              <button type="button" class="text-action" id="secondary-action">Открыть визиты</button>
+            </div>
+          </section>
+          <section class="info-card profile-card" aria-labelledby="profile-title">
+            <div class="profile-heading"><h2 id="profile-title">Профиль пациента</h2><span id="account-state"></span></div>
+            <button type="button" class="channel-row" id="phone-access"><svg aria-hidden="true"><use href="/demo/icons.svg#phone"/></svg><span id="phone-label">Вход по телефону</span><svg class="chevron" aria-hidden="true"><use href="/demo/icons.svg#next"/></svg></button>
+            <button type="button" class="channel-row" id="telegram-access"><svg aria-hidden="true"><use href="/demo/icons.svg#telegram"/></svg><span id="telegram-label">Связать Telegram</span><svg class="chevron" aria-hidden="true"><use href="/demo/icons.svg#next"/></svg></button>
+          </section>
+        </div>
+      </section>
+      <section id="panel-visits" aria-label="Мои визиты" hidden>
+        <p id="visits-note"></p>
+        <ul class="visits" id="visit-list"></ul>
+        <button class="primary-action visit-action" id="visits-book" type="button">Записаться на приём</button>
+      </section>
+      <section id="assistant-off" class="off-note" hidden>
+        <h2>Ассистент отключён</h2><p>Для демонстрации подключите модуль «Первый шаг» к кабинету этой клиники.</p>
+        <a id="enable-assistant" href="/cabinet?clinic=atlas">Подключить ассистента</a>
+      </section>
+      <noscript>Для входа и записи включите JavaScript.</noscript>
+      <footer class="portal-footer"><span>Учебный кабинет</span><a id="integration-link" href="/integration">Стенд подключения</a></footer>
+      <div id="assistant-container"></div>
+    </main>
+  </div>
 </body>
 </html>

@@ -126,6 +126,12 @@ class IdentityStore:
             ).fetchone()
             return row[0] if row else None
 
+    def telegram_connected(self, clinic: str, patient: str) -> bool:
+        with self._connection() as db:
+            return db.execute(
+                "SELECT 1 FROM telegram_accounts WHERE clinic=? AND patient=?", (clinic, patient)
+            ).fetchone() is not None
+
     def telegram_accounts(self, clinic: str) -> list[tuple[str, str]]:
         with self._connection() as db:
             return db.execute("SELECT telegram_id, patient FROM telegram_accounts WHERE clinic=?",
