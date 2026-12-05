@@ -1,0 +1,211 @@
+import json
+from datetime import date
+from uuid import uuid4
+
+from dialog import REASONS, date_label
+from payments import MCPError
+from service import iso, moscow_day, quote, rub, schedule
+
+
+class OrderDialog:
+    def __init__(self, sales):
+        self.sales = sales
+        self.service = sales.service
+        self.store = self.service.store
+
+    def summary(self, root):
+        with self.store.db() as db:
+            total = db.execute(
+                "SELECT coalesce(sum(amount),0) AS amount FROM orders WHERE verified_at IS NOT NULL AND "
+                "(id=? OR id IN (SELECT id FROM installments WHERE plan_id=?))", (root["id"], root["id"]),
+            ).fetchone()["amount"]
+        if not total:
+            return "Оплата пока не подтверждена."
+        offer = json.loads(root["offer"])
+        return f"Подтверждена оплата {rub(total)}. Остаток {rub(self.plan_total(root, offer) - total)}."
+
+    def plan_total(self, root, offer):
+        with self.store.db() as db:
+            parts = db.execute("SELECT o.amount FROM installments i JOIN orders o ON o.id=i.id WHERE i.plan_id=?",
+                               (root["id"],)).fetchall()
+        return root["amount"] + sum(row["amount"] for row in parts) if parts else offer["total"]
+
+    def checkout(self, dialog, chat, shop, state, turn, root):
+        if root and root["status"] != "canceled":
+            if self.sales.payment_url(root["id"]):
+                return "Ссылка на этот заказ уже есть. Можно воспользоваться ею или проверить оплату."
+            if root["approval_needed"] == "link":
+                return "Ссылку подтвердит сотрудник. Она появится в этом чате."
+            return self.check(chat, shop, state, root, "")
+        draft = state.get("draft") or {}
+        if (
+            not draft.get("ready") or turn.op == "confirm" and turn.offer_id != draft["id"]
+            or root and draft.get("replacement") != root["id"]
+        ):
+            return "Сначала проверьте актуальные этап, сумму и дату."
+        if not turn.email or not turn.mode:
+            return "Выберите способ оплаты и укажите почту для чека под планом."
+        offer, slot = draft["plan"], date.fromisoformat(draft["slot"])
+        if quote(shop, offer["stage"], offer["now"]) != offer or slot not in shop.slots:
+            state.pop("draft", None)
+            return "Условия изменились. Уточните этап и дату, чтобы получить новый расчёт."
+        if slot not in self.service.available_slots(shop):
+            state.pop("draft", None)
+            self.sales.handoff(chat["id"], root["id"] if root else None, "busy")
+            return "Передал сотруднику. Причина: дата занята."
+        now = self.service.now()
+        parts = schedule(shop, offer, slot, now)
+        if not shop.demo_minutes and parts and moscow_day(parts[0]["due"]) <= moscow_day(now):
+            return "До ближайшей доплаты слишком мало времени. Выберите более позднюю дату или оплату этапа целиком."
+        if turn.mode == "auto" and not parts:
+            return "Выберите оплату по ссылке или счёту."
+        if turn.mode not in self.sales.first_modes:
+            return "Этот способ оплаты пока недоступен. Выберите оплату по ссылке."
+        consent = dialog.consent(offer, slot, parts)[turn.mode]
+        order_id = self.sales.place(chat, shop, offer, slot, turn.email, turn.mode, consent)
+        state.pop("draft", None)
+        try:
+            order = self.sales.request_payment(order_id)
+        except MCPError:
+            return "Проверка займёт больше времени. Я продолжу её в фоне."
+        if order["approval_needed"] == "link":
+            return "Ссылку подтвердит сотрудник. Она появится в этом чате."
+        if self.sales.payment_url(order_id):
+            return f"Вот ссылка на {rub(offer['now'])}.\nПосле оплаты проверю, прошёл ли платёж."
+        if order["verified_at"] is not None:
+            return self.summary(order)
+        return "Проверка займёт больше времени. Я продолжу её в фоне."
+
+    def check(self, chat, shop, state, root, text, *, expired=False, dispute=False):
+        claim = bool(text) and any(word in text for word in ("платил", "платили", "платила"))
+        prefix = "Вы сказали, что уже платили.\n" if claim else ""
+        if claim:
+            self.sales.decision(chat["id"], "Проверил заявленную оплату", "Покупатель сообщил об оплате",
+                                "Сначала сверяем известную операцию", root["id"] if root else None)
+        if root is None:
+            try:
+                self.sales.check_unlinked(chat["id"], shop.id)
+            except MCPError:
+                return prefix + "Подтверждения оплаты пока нет. Уточните заказ у продавца."
+            if dispute:
+                self.sales.handoff(chat["id"], None, "dispute")
+            return prefix + "Подтверждения пока нет. Дата не закреплена."
+        if root["verified_at"] is not None and not expired:
+            with self.store.db() as db:
+                part = db.execute(
+                    "SELECT o.id FROM installments i JOIN orders o ON o.id=i.id WHERE i.plan_id=? "
+                    "AND o.verified_at IS NULL AND EXISTS (SELECT 1 FROM attempts a WHERE a.order_id=o.id) "
+                    "ORDER BY i.seq LIMIT 1", (root["id"],),
+                ).fetchone()
+            checked_id = part["id"] if part else root["id"]
+        else:
+            checked_id = root["id"]
+        try:
+            result = self.sales.check(checked_id, search=claim)
+        except MCPError:
+            return prefix + "Проверка займёт больше времени. Я продолжу её в фоне."
+        if result is None:
+            return prefix + "Подтверждения пока нет. Дата не закреплена."
+        if expired and result["status"] == "canceled" and checked_id == root["id"]:
+            offer = json.loads(root["offer"])
+            slot = root["slot"]
+            if quote(shop, offer["stage"], offer["now"]) == offer and date.fromisoformat(slot) in self.service.available_slots(shop):
+                state["draft"] = {"id": uuid4().hex, "plan": offer, "slot": slot, "ready": True,
+                                  "replacement": root["id"], "suggest_dates": False}
+                return f"Старый платёж отменён.\n{rub(offer['now'])}, {date_label(slot)}.\nПодходит?"
+        with self.store.db() as db:
+            booking = db.execute("SELECT 1 FROM bookings WHERE order_id=?", (root["id"],)).fetchone()
+            busy = db.execute("SELECT 1 FROM handoffs WHERE chat_id=? AND reason='busy'", (chat["id"],)).fetchone()
+        if result["verified_at"] is not None:
+            if busy:
+                return prefix + f"Оплата {rub(result['amount'])} подтверждена. Время недоступно, передал сотруднику."
+            return prefix + self.summary(root)
+        if result["status"] == "canceled":
+            return prefix + "Платёж отменён. Оплата не подтверждена."
+        if expired and self.sales.attempt(result["id"]):
+            self.sales.handoff(chat["id"], root["id"], "pending_expired")
+            return prefix + "Оплата пока не подтверждена, прежний платёж ещё открыт. Передал сотруднику."
+        if dispute:
+            self.sales.handoff(chat["id"], root["id"], "dispute")
+            return prefix + "Подтверждения оплаты пока нет. Передал сотруднику. Причина: спор по оплате."
+        return prefix + ("Подтверждения пока нет. Место за вами." if booking else
+                         "Подтверждения пока нет. Дата не закреплена.")
+
+    def present(self, view, chat, state):
+        root = self.sales.root(chat["id"])
+        if not root:
+            return view
+        with self.store.db() as db:
+            booking = db.execute("SELECT slot FROM bookings WHERE order_id=?", (root["id"],)).fetchone()
+            plan = db.execute("SELECT * FROM plans WHERE id=?", (root["id"],)).fetchone()
+            parts = db.execute(
+                "SELECT o.*,i.name,i.due,i.moved,i.stage_index,i.stage_confirmed FROM installments i "
+                "JOIN orders o ON o.id=i.id WHERE i.plan_id=? ORDER BY i.seq", (root["id"],),
+            ).fetchall()
+            ledger = db.execute(
+                "SELECT r.* FROM refunds r JOIN orders o ON r.order_id=o.id WHERE o.chat_id=?",
+                (chat["id"],),
+            ).fetchall()
+            receipts = db.execute("""
+                SELECT r.id,r.status,r.number,r.refund_id,r.order_id
+                FROM receipts r JOIN orders o ON o.id=r.order_id WHERE o.chat_id=? ORDER BY r.rowid
+                """, (chat["id"],)).fetchall()
+            block = db.execute(
+                "SELECT 1 FROM handoffs WHERE chat_id=? AND reason IN "
+                "('mismatch','busy','dispute','payment_error','pending_expired','refund','terms_changed')",
+                (chat["id"],),
+            ).fetchone()
+        paid = (root, *parts)
+        attempt = self.sales.attempt(root["id"])
+        view.update(
+            order_id=root["id"], booking=booking["slot"] if booking else None,
+            plan_status=plan["status"] if plan else None,
+            payment_id=root["payment_id"] or (attempt["remote_id"] if attempt else None),
+            payment_status=root["status"],
+            received=sum(x["amount"] for x in paid if x["verified_at"] is not None),
+            refunded=sum(x["amount"] for x in ledger if x["status"] == "succeeded") / 100,
+            confirmed_service=bool(booking and plan and plan["status"] == "active"
+                                   and all(x["verified_at"] is not None for x in [root, *(
+                                       row for row in parts if row["stage_index"] == 0
+                                   )])),
+        )
+        if root["status"] != "canceled" or not view["offer_id"]:
+            offer = json.loads(root["offer"])
+            if parts:
+                for index, stage in enumerate(offer["parts"]):
+                    orders = [part for part in parts if part["stage_index"] == index]
+                    stage["price"] = sum(part["amount"] for part in orders) + (root["amount"] if index == 0 else 0)
+                    stage["remaining"] = sum(part["amount"] for part in orders if part["verified_at"] is None)
+                    if index == 0 and root["verified_at"] is None:
+                        stage["remaining"] += root["amount"]
+                offer["total"] = sum(x["amount"] for x in paid)
+                offer["remaining"] = offer["total"] - view["received"]
+            elif root["verified_at"] is not None:
+                offer["remaining"] = max(0, offer["total"] - root["amount"])
+            view.update(plan=offer, slot=root["slot"], offer_id=None, consent=None, suggest_dates=False, schedule=[
+                {"id": p["id"], "name": p["name"], "amount": p["amount"], "due": moscow_day(p["due"]).isoformat(),
+                 "due_at": iso(p["due"]), "status": p["status"], "moved": bool(p["moved"]),
+                 "approved": bool(p["stage_confirmed"])} for p in parts
+            ])
+        view["receipts"] = [{k: row[k] for k in ("id", "status", "number", "refund_id")} for row in receipts]
+        actual_payment_receipts = {row["order_id"] for row in receipts if not row["refund_id"]}
+        actual_refund_receipts = {row["refund_id"] for row in receipts if row["refund_id"]}
+        view["receipts"].extend(
+            {"id": f"payment_{row['id']}", "status": "pending", "number": None, "refund_id": None}
+            for row in paid if row["verified_at"] is not None and row["id"] not in actual_payment_receipts
+        )
+        view["receipts"].extend(
+            {"id": f"refund_{row['id']}", "status": "pending", "number": None, "refund_id": row["remote_id"]}
+            for row in ledger if row["remote_id"] and row["status"] in {"pending", "succeeded"}
+            and row["remote_id"] not in actual_refund_receipts
+        )
+        if not block and (not state.get("closed") or plan and plan["status"] == "active") and (
+            not plan or plan["status"] == "active"
+        ):
+            for part in paid:
+                url = self.sales.payment_url(part["id"])
+                if url:
+                    name = json.loads(root["offer"])["name"] if part["id"] == root["id"] else part["name"]
+                    view.update(payment_url=url, payment_part={"name": name, "amount": part["amount"]})
+                    break
+        return view

@@ -12,6 +12,7 @@ from threading import RLock
 from zoneinfo import ZoneInfo
 
 from config import Shop, load_shops, shop_rules, shop_tokens
+from payments import Gateway
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 DAY = timedelta(days=1)
@@ -170,6 +171,13 @@ class Service:
         self.store = store
         self.demo = demo
         self.start = start
+        port = os.getenv("PORT") or "8000"
+        self.mcp_url = os.getenv("YOOKASSA_MCP_URL") or (
+            f"http://127.0.0.1:{port}/demo/mcp" if demo else "https://mcp.yookassa.ru/hackathon"
+        )
+        self.rest_shop = os.getenv("YOOKASSA_SHOP_ID", "")
+        self.rest_secret = os.getenv("YOOKASSA_SECRET_KEY", "")
+        self.primary_shop = os.getenv("YOOKASSA_MCP_SHOP") or "quiet"
         self.tokens = shop_tokens(demo)
         self.shops = load_shops(HERE / "shops")
         self.elapsed_since = time.monotonic() - time.time()
@@ -208,6 +216,11 @@ class Service:
                 raise ValueError("У каждого исходного и подключённого магазина должны быть свои код и MCP-токен")
             self.shops[row["id"]] = shop_rules(json.loads(row["settings"]))
             self.tokens[row["id"]] = row["token"]
+
+    def gateway(self, shop_id):
+        primary = shop_id == self.primary_shop
+        return Gateway(self.mcp_url, self.tokens.get(shop_id, ""), demo=self.demo,
+                       shop_id=self.rest_shop if primary else "", secret=self.rest_secret if primary else "")
 
     def available_slots(self, shop: Shop) -> list[date]:
         today = moscow_day(self.now())

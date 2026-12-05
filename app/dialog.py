@@ -1,5 +1,6 @@
 import json
 import re
+from contextlib import nullcontext
 from datetime import date
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -158,6 +159,7 @@ class Dialog:
         self.service = service
         self.store = service.store
         self.limit = limit
+        self.orders = None
 
     def shop_view(self, shop):
         if shop.demo_minutes and max(shop.slots) <= moscow_day(self.service.now()):
@@ -255,7 +257,7 @@ class Dialog:
                 "rule": args.get("rule", ""), "mandate_id": args.get("mandate_id"),
                 "repeats": row["repeats"], "last_at": iso(row["last_at"]) if row["last_at"] else None,
             })
-        return {
+        view = {
             "id": chat_id, "shop": chat["shop"], "messages": state["history"], "closed": bool(state.get("closed")),
             "plan": plan, "slot": slot, "has_selection": bool(state.get("stage")),
             "suggest_stages": bool(state.get("suggest_stages")), "available": self.date_options(shop),
@@ -271,9 +273,10 @@ class Dialog:
             "payment_part": None, "handoffs": [REASONS.get(r["reason"], "Проверка сотрудником") for r in handoffs],
             "mandates": [], "log": log, "receipts": [],
         }
+        return self.orders.present(view, chat, state) if self.orders else view
 
     def turn(self, chat_id, turn):
-        with self.store.lock:
+        with self.store.lock, (self.orders.sales.turn() if self.orders else nullcontext()):
             chat, shop, state = self.chat(chat_id)
             display = {
                 "check": "Проверьте оплату", "confirm": "Согласен с этапом, датой и суммой",
@@ -286,7 +289,10 @@ class Dialog:
                 reply = "Пожалуйста, не отправляйте реквизиты карты. Их можно вводить только на странице оплаты."
             else:
                 reply = self.reply(chat, shop, state, turn, folded(turn.text))
+            _, _, persisted = self.chat(chat_id)
+            concurrent = persisted["history"][len(previous):]
             previous.extend(({"role": "user", "text": cleaned}, {"role": "assistant", "text": reply}))
+            previous.extend(concurrent)
             with self.store.db(write=True) as db:
                 db.execute("UPDATE chats SET state=? WHERE id=?", (json.dumps(state, ensure_ascii=False), chat_id))
             return self.get(chat_id)
@@ -295,6 +301,7 @@ class Dialog:
         chat_id = chat["id"]
         stage_name = turn.stage or state.get("stage")
         local = intent_of(shop, text)
+        root = self.orders.sales.root(chat_id) if self.orders else None
         if state.get("closed") and not state.get("contact_opt_out"):
             state["closed"] = False
         if local == "disable":
@@ -302,6 +309,9 @@ class Dialog:
             self.decision(chat_id, "Остановил списания", "Покупатель отозвал согласие", "Будущие ссылки доступны")
             return "Будущих списаний в этом чате нет."
         if turn.op == "check" or local in {"check", "dispute", "expired"}:
+            if self.orders:
+                return self.orders.check(chat, shop, state, root, text, expired=local == "expired",
+                                         dispute=local == "dispute")
             return "Подтверждения пока нет. Дата не закреплена."
         if state.get("closed"):
             return "Мы уже закончили разговор."
@@ -310,7 +320,9 @@ class Dialog:
         if local == "refund":
             state.pop("draft", None)
             return "Подтверждённой оплаты для возврата нет."
-        if turn.op == "confirm":
+        if turn.op == "confirm" or (AGREE.fullmatch(text) and state.get("draft", {}).get("ready")):
+            if self.orders:
+                return self.orders.checkout(self, chat, shop, state, turn, root)
             return "Сначала проверьте актуальные этап, сумму и дату."
         if local not in STOP:
             count = state.get("turns", 0)
@@ -328,7 +340,7 @@ class Dialog:
             engine = self.service.model
             if getattr(engine, "configured", False):
                 try:
-                    choice = engine.choose_step(shop, state, turn.text)
+                    choice = engine.choose_step(shop, state, turn.text, has_order=root is not None)
                 except ModelLimit as exc:
                     return str(exc)
                 except ValueError:
@@ -373,7 +385,18 @@ class Dialog:
         if local == "move":
             return "Перенос доступен в карточке согласованной доплаты."
         if local == "invoice":
+            if root and root["status"] != "canceled":
+                return "На этот заказ уже оформлена оплата. Проверьте её или обратитесь к сотруднику."
             state["invoice"] = True
+        if root and root["status"] != "canceled":
+            if named and named != json.loads(root["offer"])["stage"]:
+                return "Для другой услуги откройте новый разговор."
+            if root["status"] == "new":
+                return "Платёж уже проверяется. Используйте подтверждение прежнего предложения или проверку оплаты."
+            report = self.orders.check(chat, shop, state, root, "")
+            if self.orders.sales.payment_url(root["id"]):
+                return report + "\nСсылка на этот платёж уже в чате."
+            return report
         if stage_name and stage is None:
             state.pop("draft", None)
             return "Этот этап нельзя оплатить отдельно."
@@ -382,6 +405,11 @@ class Dialog:
             state.pop("draft", None)
             return f"Начать можно с {rub(selected.minimum)}.\nЕсли будет удобно позже, вернитесь к плану в чате."
         if stage is None:
+            requested = turn.slot or select_day(shop, text)
+            options = self.date_options(shop)
+            if requested and not any(option["id"] == requested for option in options):
+                dates = ", ".join(option["label"] for option in options if option["free"])
+                return "Этой даты в расписании нет." + (f" Свободные даты: {dates}." if dates else "")
             state.update(suggest_stages=True)
             return "Какую услугу посчитать?"
         same_stage = stage.id == state.get("stage")
@@ -422,13 +450,15 @@ class Dialog:
         state["slot"] = slot
         monthly = local == "installments" and re.search(MONTHLY, text)
         ready = bool(slot and local != "wait" and not monthly)
-        state["draft"] = {"id": uuid4().hex, "plan": plan, "slot": slot, "ready": ready,
+        replacement = (state.get("draft") or {}).get("replacement")
+        state["draft"] = {"id": uuid4().hex, "plan": plan, "slot": slot, "ready": ready, "replacement": replacement,
                           "suggest_dates": bool(not slot and local not in {"wait", "explain"} and not monthly)}
         self.decision(chat_id, "Рассчитал план", "Покупатель уточнил условия", "Суммы и даты из прайса продавца")
         calc = f"Сейчас {rub(plan['now'])} из {rub(plan['total'])}. Останется {rub(plan['remaining'])}."
         tone = ("Понимаю, до зарплаты сложно." if "зарплат" in text else
                 "Понимаю, сумма большая." if "дорог" in text else "")
         if monthly:
+            self.decision(chat_id, "Остановил предложение", "Запрос ежемесячных платежей", "Оплата по этапам")
             return ("Рассрочки нет: это не кредит, ежемесячного графика нет, вы платите перед каждым этапом "
                     f"без долга и процентов.\n{calc} Даты и суммы есть в плане.")
         if local == "wait":

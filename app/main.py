@@ -8,6 +8,8 @@ from fastapi import FastAPI
 from demo import Demo, router
 from dialog import Dialog, chat_router
 from model import Model
+from order_dialog import OrderDialog
+from sales import Sales
 from service import HERE, Service, Store
 
 
@@ -34,6 +36,8 @@ def app_factory() -> FastAPI:
     app.state.service = service
     app.state.model = service.model = Model(store)
     app.state.dialog = Dialog(service, limit)
+    app.state.sales = Sales(service)
+    app.state.dialog.orders = OrderDialog(app.state.sales)
     app.include_router(chat_router(app.state.dialog))
     if service.demo:
         app.state.demo = Demo(service)
