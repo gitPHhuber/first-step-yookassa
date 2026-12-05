@@ -115,6 +115,20 @@ class BotTests(unittest.TestCase):
             self.assertEqual(response.json()["messages"][-1]["buttons"][0][0]["text"], "Оплатить 20 000 ₽")
             self.assertEqual(self.turn(stand, key, phone=phone).status_code, 409)
 
+            email_plan = issue_plan(stand.service, "quiet", PlanDraft(
+                patient="Анна", doctor="Смирнов", service="имплантация", total=340_000,
+                stages=[{"name": "Операция", "date": "2027-03-12"}, {"name": "Коронки", "date": "2027-06-12"}],
+            ))
+            opening = self.turn(stand, key, start=email_plan["code"]).json()["messages"][0]
+            full = opening["buttons"][1][1]
+            self.assertEqual(full["text"], "Оплатить всё сразу")
+            self.assertEqual(self.turn(stand, key, callback=full["callback"]).status_code, 200)
+            response = self.turn(stand, key, text="test@example.com")
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()["messages"][0]["remove_keyboard"])
+            self.assertEqual(response.json()["messages"][-1]["buttons"][0][0]["text"], "Оплатить 340 000 ₽")
+            self.assertNotIn("test@example.com", response.text)
+
     def test_signed_mini_app_is_bound_to_shop_and_telegram_user(self):
         with patch.dict("os.environ", {"TELEGRAM_WEB_APP_TOKENS": json.dumps({"quiet": SIGNING_TOKEN})}), Stand() as stand:
             key = self.issue(stand, auth=AUTH)

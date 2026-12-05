@@ -224,6 +224,9 @@ class TelegramDialog:
                     paid_notice = (headline.removesuffix(" прошла.") + " получена. "
                                    f"{stage} {date_label(view['booking'])} {agreement} за вами.")
                     texts.append(paid_notice)
+                    link_notice = "Следующие части можно оплатить по ссылкам."
+                    if text.endswith(link_notice):
+                        texts.append(link_notice)
                     events.append(event)
                 else:
                     append(event, text)
@@ -397,11 +400,11 @@ class TelegramDialog:
                 if not view.get("issued_plan", {}).get("demo"):
                     return None
                 text, choices = treatment_followup(view["issued_plan"])
-                return callback_message(chat, view["id"], text, [[
-                    (choice["text"], {"op": "send", "text": choice["value"]}) for choice in choices[:2]
-                ], [
-                    (choice["text"], {"op": "send", "text": choice["value"]}) for choice in choices[2:]
-                ]])
+                buttons = [(choice["text"], {"op": "send", "text": choice["value"], "preview": True})
+                           for choice in choices]
+                reply = callback_message(chat, view["id"], text, [buttons[:2], buttons[2:]])
+                reply[4].append("demo:preview")
+                return reply
             case "pay":
                 return self.prepare_checkout(chat, row["chat_id"], data["text"])
             case "pay_by_link":
@@ -410,6 +413,7 @@ class TelegramDialog:
             case "contact":
                 return None
         with self.dialog.service.chat_time(row["chat_id"]):
+            data.pop("preview", None)
             view = self.dialog.turn(row["chat_id"], Turn.model_validate(data), button=True)
         if view["order_id"] and data["op"] == "confirm":
             self._clear_email(chat)
@@ -466,8 +470,12 @@ class TelegramDialog:
     def save_reply(self, db, reply, *, replace=True):
         chat, chat_id, _, actions, events = reply
         if replace and chat_id:
-            db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=? "
-                       "AND json_extract(turn,'$.op')!='demo_plan'", (self.shop, chat))
+            if "demo:preview" in events:
+                db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=? AND json_extract(turn,'$.preview')",
+                           (self.shop, chat))
+            else:
+                db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=? "
+                           "AND json_extract(turn,'$.op')!='demo_plan'", (self.shop, chat))
         db.executemany(
             "INSERT INTO buyer_tg_callbacks(code,shop,telegram_chat,turn) VALUES(?,?,?,?)",
             [(code, self.shop, chat, turn) for code, turn in actions],

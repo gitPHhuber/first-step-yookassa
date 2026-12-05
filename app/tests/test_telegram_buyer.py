@@ -199,11 +199,16 @@ class BuyerTelegramTests(unittest.TestCase):
             self.assertEqual(first["issued_plan"]["stages"][1]["date"], "2027-06-15")
             self.assertTrue(fake.sent[-1]["text"].startswith("Илья, здравствуйте."))
             self.assertEqual(fake.sent[-1]["entities"][0]["type"], "italic")
+            advance = self.button(fake, "Начать с 20 000 ₽")
+            plan_message_id = len(fake.sent)
             fake.click(self.button(fake, "Показать, что придёт завтра"))
             bot.poll_once()
             self.assertIn("Как прошла консультация у доктора Смирнов?", fake.sent[-1]["text"])
             self.assertEqual([x["text"] for row in fake.sent[-1]["reply_markup"]["inline_keyboard"] for x in row],
                              ["Буду лечиться", "Дорого", "Вопрос врачу", "Пока думаю"])
+            fake.click(advance, message_id=plan_message_id)
+            bot.poll_once()
+            self.assertTrue(self.button(fake, "Оплатить 20 000 ₽"))
             fake.click(get_plan, message_id=welcome_id)
             bot.poll_once()
             self.assertNotEqual(first["id"], self.view(stand)["id"])
@@ -240,6 +245,18 @@ class BuyerTelegramTests(unittest.TestCase):
             self.assertTrue(self.button(fake, "Оплатить 340 000 ₽"))
             self.assertNotIn("buyer@example.test", json.dumps(fake.sent, ensure_ascii=False))
             self.assertNotIn("email", self.view(stand)["issued_plan"])
+
+    def test_demo_profile_sets_both_descriptions_and_plan_menu(self):
+        with Stand(consultation=True) as stand:
+            transport = Mock(return_value=True)
+            bot = self.open_bot(stand, transport)
+            bot.configure_demo_profile()
+            calls = dict(call.args for call in transport.call_args_list)
+            menu = calls["setChatMenuButton"]["menu_button"]
+            self.assertEqual(menu, {"type": "web_app", "text": "Мой план", "web_app": {"url": ORIGIN + "/tg?shop=quiet"}})
+            description = "Помощник по оплате лечения. Учебная клиника для хакатона ЮKassa, деньги не списываются"
+            self.assertEqual(calls["setMyDescription"]["description"], description)
+            self.assertEqual(calls["setMyShortDescription"]["short_description"], description)
 
     def test_quote_checkout_paid_claim_and_callback_scope(self):
         with Stand() as stand:
