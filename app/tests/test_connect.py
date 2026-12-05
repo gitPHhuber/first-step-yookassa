@@ -98,6 +98,30 @@ def merchant_rows(stand):
 
 
 class ConnectTests(unittest.TestCase):
+    def test_connected_store_preview_and_first_payment_persist_for_owner(self):
+        with Stand(RecordedConnect()) as stand:
+            path = "/api/connect/current"
+            self.assertEqual(stand.client.get(path).status_code, 204)
+            draft = send_draft(stand).json()
+            activated = confirm(stand, draft)
+            self.assertEqual(activated.status_code, 200)
+            opened = stand.client.get(path).json()
+            self.assertEqual(opened["clinic"], RULES["name"])
+            self.assertEqual(opened["price_count"], 1)
+            self.assertEqual(opened["preview_text"].splitlines()[1], "Платить всё сразу не нужно.")
+            edit = f"/api/connect/{draft['id']}/first-payment"
+            self.assertEqual(stand.client.post(edit, json={"amount": 140_000}).status_code, 422)
+            updated = stand.client.post(edit, json={"amount": 12_500}).json()
+            self.assertEqual(updated["first_payment"], 12_500)
+            self.assertIn("Начнём с 12 500 ₽?", updated["preview_text"])
+            self.assertEqual(stand.client.get(path).json()["first_payment"], 12_500)
+            with stand.store.db() as db:
+                row = db.execute("SELECT settings FROM merchants WHERE id=?", (draft["id"],)).fetchone()
+                self.assertEqual(json.loads(row["settings"])["stages"][0]["minimum"], 12_500)
+            stand.client.cookies.clear()
+            self.assertEqual(stand.client.get(path).status_code, 204)
+            self.assertEqual(stand.client.post(edit, json={"amount": 100}).status_code, 401)
+
     def test_visit_rules_and_external_bot_are_explicit_settings(self):
         profile = {"id": 123456789, "is_bot": True, "username": "firststep_test_bot"}
         with Stand(RecordedConnect()) as stand, patch("connect.TelegramTransport") as transport:

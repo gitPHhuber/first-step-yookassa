@@ -109,9 +109,34 @@
 .connect-preview-plan .pl { list-style: none; }
 .connect-preview-plan li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
 .connect-preview-plan #preview-summary { font-weight: 600; }
+#preview-opening { white-space: pre-line; }
 #connect-preview .kb span { height: auto; min-height: 44px; padding: 6px; text-align: center; }
-#connect-preview iframe { width: 100%; min-height: 600px; border: 0; border-radius: var(--r); }
-#connect-preview:has(iframe) { padding: 0; }
+.is-connected #connect-preview { min-height: 0; }
+.is-connected .connect-explainer { display: none; }
+.connect-statuses > div, .connect-edit > summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+  min-height: 68px;
+  padding: 12px 24px;
+}
+.connect-statuses > div + div { border-top: 1px solid var(--line); }
+.connect-statuses dt, .connect-edit summary > span:first-child { font-weight: 600; }
+.connect-statuses dd { height: auto; min-height: 28px; margin: 0; padding-block: 4px; white-space: normal; overflow-wrap: anywhere; }
+.connect-edit { margin-block: 16px; }
+.connect-edit > summary { cursor: pointer; list-style: none; justify-content: flex-start; }
+.connect-edit > summary::-webkit-details-marker { display: none; }
+.connect-edit summary .link { margin-left: auto; }
+.connect-edit summary strong { font-size: 24px; }
+.connect-edit form { justify-content: flex-start; align-items: center; margin: 0; padding: 0 24px 16px; }
+.connect-edit input { width: min(100%, 12ch); }
+.connect-edit .err { padding: 0 24px 16px; }
+.connect-developer { margin-top: 24px; }
+details.connect-developer > summary { margin: 0; padding: 16px 24px; font-weight: 600; }
+.connect-developer-content { padding: 0 24px 20px; overflow-wrap: anywhere; }
+.connect-developer-content .sect { margin-block: 16px; padding-top: 16px; }
+.connect-developer-content .telegram-rows > li { grid-template-columns: minmax(0, 1fr) auto; }
 .connect-review { margin-top: 12px; }
 .connect-overview, .connect-share, .connect-copy { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .connect-overview > button { flex: none; }
@@ -122,7 +147,7 @@
 .connect-tools { margin-top: 6px; }
 .connect-copy { margin: 12px 0; }
 .connect-copy input { min-width: 0; }
-#connect-ready .sect, #connect-ready .fold, .connect-explainer { margin-block: 20px; }
+.connect-explainer { margin-block: 20px; }
 #connect-rules .sect + .sect { margin-top: 12px; }
 #connect-rules p { margin: 4px 0; }
 #ready-chat, #plan-link { overflow-wrap: anywhere; }
@@ -144,6 +169,12 @@
 }
 @media (max-width: 520px) {
   .connect-body .nav a { padding-inline: 8px; }
+  .connect-statuses > div, .connect-edit > summary { min-height: 56px; padding-inline: 16px; }
+  .connect-statuses dd { max-width: 62%; }
+  .connect-edit > summary { flex-wrap: wrap; gap: 8px; }
+  .connect-edit form { flex-direction: row; flex-wrap: wrap; padding-inline: 16px; }
+  details.connect-developer > summary, .connect-developer-content { padding-inline: 16px; }
+  .connect-developer-content .telegram-rows > li { grid-template-columns: minmax(0, 1fr); }
   .connect-row { flex-wrap: wrap; }
   .connect-row .field { flex-basis: 100%; }
   .connect-overview, .connect-share, .connect-copy { flex-direction: column; align-items: flex-start; gap: 8px; }

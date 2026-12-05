@@ -26,7 +26,7 @@
   </header>
 
   <main class="page connect-page">
-    <header class="page-head"><h1>Подключить клинику</h1></header>
+    <header class="page-head"><h1 id="connect-heading" tabindex="-1">Подключить клинику</h1></header>
 
     <div id="connect-layout" class="connect-layout">
       <div>
@@ -263,32 +263,21 @@
         </details>
 
         <section id="connect-ready" hidden>
-          <h2 class="h2" id="ready-heading" tabindex="-1">Клиника подключена</h2>
-          <section id="connect-telegram-integration" class="sect" hidden></section>
-          <h3 class="h3 sect">Если бота нет</h3>
-          <div class="connect-share">
-            <div>
-              <h3 class="h3">Ссылка на чат</h3>
-              <a class="link" id="ready-chat" href="/"></a>
-              <p class="muted">Отправьте пациенту ссылку или предложите навести камеру на QR-код.</p>
-              <p class="err" id="qr-error" hidden>QR-код не удалось подготовить. Ссылка на чат готова.</p>
-            </div>
-            <div id="ready-qr"></div>
-          </div>
-          <div class="sect">
-            <label class="h3" for="ready-iframe">Код для вставки на сайт</label>
-            <div class="connect-copy">
-              <input id="ready-iframe" class="field" readonly>
-              <button type="button" class="btn ghost" id="copy-iframe">Скопировать</button>
-            </div>
-            <p class="small muted" id="copy-status" role="status"></p>
-          </div>
-          <details class="fold">
-            <summary>Код доступа к кабинету</summary>
-            <label class="label" for="ready-owner">Сохраните код для следующего входа.</label>
-            <input id="ready-owner" class="field" readonly>
+          <dl class="box connect-statuses" aria-label="Что подключено">
+            <div><dt>ЮKassa</dt><dd class="tag ok">✓ Ключ подошёл</dd></div>
+            <div><dt>Прайс</dt><dd class="tag ok" id="ready-price"></dd></div>
+            <div><dt>Бот клиники</dt><dd class="tag" id="ready-bot"></dd></div>
+          </dl>
+          <details class="box connect-edit" id="ready-first">
+            <summary><span>Первый платёж</span><strong class="money" id="ready-first-value"></strong><span class="link">Изменить</span></summary>
+            <form id="ready-first-form" class="connect-copy">
+              <label for="ready-first-amount">Сумма, ₽</label>
+              <input class="field" id="ready-first-amount" type="number" min="1" step="1" required>
+              <button class="btn" type="submit">Сохранить</button>
+            </form>
+            <p class="err" id="ready-first-error" role="alert" hidden></p>
           </details>
-          <a class="link" id="ready-seller" href="/seller">Открыть кабинет</a>
+          <a class="btn main" id="ready-seller" href="/seller">Открыть кабинет</a>
         </section>
       </div>
       <aside class="connect-aside">
@@ -307,6 +296,7 @@
               <p id="preview-summary"></p>
               <ul class="pl" id="preview-plan"></ul>
             </div>
+            <p class="bubble" id="preview-opening" hidden></p>
             <div class="kb">
               <span class="wide" id="preview-button"></span>
               <span>Вопрос врачу</span>
@@ -316,6 +306,38 @@
         </div>
       </aside>
     </div>
+
+    <details class="box fold connect-developer" id="ready-developer" hidden>
+      <summary>Для разработчика клиники</summary>
+      <div class="connect-developer-content">
+        <section id="connect-telegram-integration" hidden></section>
+        <div class="sect">
+          <a class="link" href="https://github.com/gitPHhuber/first-step-yookassa#из-программы-клиники-одним-запросом">Приём плана из программы клиники</a>
+        </div>
+        <div class="sect">
+          <h3 class="h3">Ссылка на чат</h3>
+          <div class="connect-share">
+            <div>
+              <a class="link" id="ready-chat" href="/"></a>
+              <p class="muted">Отправьте пациенту ссылку или предложите навести камеру на QR-код.</p>
+              <p class="err" id="qr-error" hidden>QR-код не удалось подготовить. Ссылка на чат готова.</p>
+            </div>
+            <div id="ready-qr"></div>
+          </div>
+          <label class="label" for="ready-iframe">Код для вставки на сайт</label>
+          <div class="connect-copy">
+            <input id="ready-iframe" class="field" readonly>
+            <button type="button" class="btn ghost" id="copy-iframe">Скопировать</button>
+          </div>
+          <p class="small muted" id="copy-status" role="status"></p>
+        </div>
+        <div class="sect" id="ready-owner-access" hidden>
+          <label class="label" for="ready-owner">Сохраните код доступа к кабинету для следующего входа.</label>
+          <input id="ready-owner" class="field" readonly>
+        </div>
+        <a class="link" href="/connect?new=1">Подключить другую клинику</a>
+      </div>
+    </details>
 
     <details class="fold connect-explainer">
       <summary>Кому подходит</summary>

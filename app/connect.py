@@ -1,21 +1,23 @@
 import json
 import re
 import secrets
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from bot_api import issue_bot_key
 from config import FollowupOffer, Money, Shop, WorkloadMinutes, shop_rules
 from dialog import START
 from model import ModelLimit
+from patient_copy import plan_opening
 from payments import TOOLS, Gateway, MCPError
-from seller import authorize, owner_digest, set_seller_cookie
+from seller import COOKIE, authorize, owner_digest, set_seller_cookie, shop_for_key
 from service import CARD_DAY, moscow_day, quote, rub
 from telegram_seller import TelegramError, TelegramTransport
 
@@ -39,6 +41,10 @@ BotToken = Annotated[str, StringConstraints(min_length=12, max_length=256, patte
 class ManagedBot(BaseModel):
     token: BotToken
     mode: Literal["managed", "external"] = "managed"
+
+
+class FirstPayment(BaseModel):
+    amount: Money
 
 
 def bot_profile(token):
@@ -170,6 +176,42 @@ def connect_router(service, model, password, public_origin):
     @router.get("/connect", include_in_schema=False)
     def connect():
         return FileResponse(Path(__file__).with_name("static") / "connect.html", media_type="text/html")
+
+    def ready_preview(shop):
+        now = service.now()
+        plan = quote(shop, shop.default_stage)
+        soonest = moscow_day(now) + timedelta(days=shop.lead_days + 1)
+        date = min((day for day in shop.slots if day >= soonest), default=soonest)
+        plan["parts"][0]["date"] = date.isoformat()
+        issued = {"patient": "Анна", "doctor": "", "service": plan["name"], "total": plan["total"]}
+        return {
+            "first_payment": plan["now"], "max_first_payment": plan["parts"][0]["price"],
+            "preview_text": plan_opening(issued, plan, shop, now),
+        }
+
+    def connected_view(shop, bot, origin):
+        shop_id = shop.id
+        chat_path = f"/?shop={shop_id}"
+        embed_path = f"/embed?shop={shop_id}"
+        return {
+            "shop": shop_id, "clinic": shop.name, "price_count": len(shop.stages),
+            **({"telegram_url": f"https://t.me/{bot['username']}"} if bot else {}),
+            "telegram_mode": "external" if bot and not bot["origin"] else "managed",
+            "tg_url": f"{origin}/tg?shop={shop_id}",
+            "chat_path": chat_path, "embed_path": embed_path, "seller_path": "/seller",
+            "chat_url": origin + chat_path, "embed_url": origin + embed_path,
+            **ready_preview(shop),
+        }
+
+    @router.get("/api/connect/current")
+    def connected(request: Request):
+        shop_id = shop_for_key(service, request.headers.get("x-seller-key") or request.cookies.get(COOKIE, ""))
+        shop = service.shops.get(shop_id)
+        if not shop:
+            return Response(status_code=204)
+        with service.store.db() as db:
+            bot = db.execute("SELECT username,origin FROM buyer_tg_bots WHERE shop=?", (shop_id,)).fetchone()
+        return connected_view(shop, bot, public_origin(request))
 
     def bot_used(db, token, exclude=None):
         if token in getattr(service, "buyer_reserved_tokens", ()):
@@ -344,8 +386,6 @@ def connect_router(service, model, password, public_origin):
             service.tokens[id_] = row["token"]
             service.shops[id_] = shop
 
-        chat_path = f"/?shop={id_}"
-        embed_path = f"/embed?shop={id_}"
         if bot:
             start_bot = getattr(service, "start_buyer_bot", None)
             if start_bot and bot["origin"]:
@@ -353,12 +393,8 @@ def connect_router(service, model, password, public_origin):
             elif start_bot:
                 start_bot(id_, bot["token"], origin, managed=False)
         response = JSONResponse({
-            **({"telegram_url": f"https://t.me/{bot['username']}"} if bot else {}),
+            **connected_view(shop, bot, origin),
             **({"bot_key": bot_key} if bot_key else {}),
-            "telegram_mode": "external" if bot and not bot["origin"] else "managed",
-            "tg_url": f"{origin}/tg?shop={id_}", "shop": id_,
-            "chat_path": chat_path, "embed_path": embed_path, "seller_path": "/seller",
-            "chat_url": origin + chat_path, "embed_url": origin + embed_path,
         })
         set_seller_cookie(response, key, request)
         return response
@@ -367,6 +403,23 @@ def connect_router(service, model, password, public_origin):
         scope = authorize(request, password, service)
         if scope.chat or (scope.shop and scope.shop != shop) or shop == "show-room" or shop not in service.shops:
             raise HTTPException(404, "Магазин не найден")
+
+    @router.post("/api/connect/{shop}/first-payment")
+    def first_payment(shop: str, data: FirstPayment, request: Request):
+        permitted_shop(request, shop)
+        with service.store.lock:
+            with service.store.db(write=True) as db:
+                row = db.execute("SELECT settings FROM merchants WHERE id=? AND enabled=1", (shop,)).fetchone()
+                if not row:
+                    raise HTTPException(404, "Магазин не найден")
+                settings = Shop.model_validate_json(row["settings"])
+                stage = next(item for item in settings.stages if item.id == settings.default_stage)
+                if data.amount > stage.price:
+                    raise HTTPException(422, f"Первый платёж для услуги «{stage.name}» не больше {rub(stage.price)}.")
+                stage.minimum = data.amount
+                db.execute("UPDATE merchants SET settings=? WHERE id=?", (settings.model_dump_json(), shop))
+            service.shops[shop] = settings
+        return ready_preview(settings)
 
     @router.get("/api/seller/telegram/{shop}")
     def telegram_settings(shop: str, request: Request):

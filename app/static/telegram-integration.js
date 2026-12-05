@@ -29,7 +29,7 @@ function shareQr(text, label) {
   return svg;
 }
 
-function showTelegramIntegration(section, settings, shopNames = null) {
+function showTelegramIntegration(section, settings, shopNames = null, onSettings = null) {
   function element(tag, text = "", className = "") {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -108,6 +108,7 @@ function showTelegramIntegration(section, settings, shopNames = null) {
   section.hidden = false;
 
   function draw(config) {
+    onSettings?.(config);
     rows.replaceChildren();
     const base = "/api/seller/telegram/" + encodeURIComponent(config.shop);
 

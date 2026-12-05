@@ -15,6 +15,7 @@ const confirmButton = byId("confirm-rules");
 let verifiedToken = "";
 let draft = null;
 let revision = 0;
+let connectedShop;
 
 const toolLabels = {
   create_payment: "Создать платёж",
@@ -107,12 +108,15 @@ function moneyTitle(amount) {
   return number;
 }
 
-function planPreview(result) {
-  const name = result?.rules.name || "Клиника";
+function clinicName(name) {
   byId("connect-shop-name").textContent = name;
-  byId("connect-clinic").hidden = !result;
   byId("preview-name").textContent = name;
   byId("preview-avatar").textContent = name[0].toLocaleUpperCase("ru");
+}
+
+function planPreview(result) {
+  clinicName(result?.rules.name || "Клиника");
+  byId("connect-clinic").hidden = !result;
   byId("connect-empty").hidden = Boolean(result);
   byId("preview-conversation").hidden = !result;
   if (!result) return;
@@ -341,16 +345,34 @@ function renderQr(text) {
   }
 }
 
+function readyPreview(result) {
+  byId("ready-first-value").textContent = rub(result.first_payment);
+  const amount = byId("ready-first-amount");
+  amount.value = result.first_payment;
+  amount.max = result.max_first_payment;
+  byId("preview-opening").textContent = result.preview_text;
+  byId("preview-button").textContent = `Начать с ${rub(result.first_payment)}`;
+}
+
+function readyBot(result) {
+  const bot = byId("ready-bot");
+  bot.textContent = result.telegram_url ? `✓ @${new URL(result.telegram_url).pathname.slice(1)} отвечает` : "Не подключён";
+  bot.classList.toggle("ok", Boolean(result.telegram_url));
+  bot.classList.toggle("wait", !result.telegram_url);
+}
+
 function showReady(result, owner) {
+  connectedShop = result.shop;
   const chat = new URL(result.chat_url || result.chat_path, location.origin);
   const embed = new URL(result.embed_url || result.embed_path, location.origin);
   const link = byId("ready-chat");
   link.href = chat.href;
   link.textContent = chat.host + chat.pathname + chat.search;
   byId("ready-iframe").value = `<iframe src="${embed.href}" title="Чат оплаты" width="100%" height="740"></iframe>`;
-  byId("ready-owner").value = owner;
+  byId("ready-owner").value = owner || "";
+  byId("ready-owner-access").hidden = !owner;
   byId("ready-seller").href = result.seller_path;
-  showTelegramIntegration(byId("connect-telegram-integration"), {...result, managed_configurable: true});
+  showTelegramIntegration(byId("connect-telegram-integration"), {...result, managed_configurable: true}, null, readyBot);
   fields.telegram_bot_token.value = "";
   renderQr(chat.href);
   verifiedToken = "";
@@ -360,16 +382,51 @@ function showReady(result, owner) {
   form.hidden = true;
   review.hidden = true;
   showCapabilities({});
-  const preview = byId("connect-preview");
-  const frame = node("iframe");
-  frame.src = result.embed_path;
-  frame.title = "Чат пациента";
-  frame.loading = "lazy";
-  preview.setAttribute("aria-label", "Чат подключённой клиники");
-  preview.replaceChildren(frame);
+  clinicName(result.clinic);
+  byId("connect-clinic").hidden = false;
+  const count = result.price_count;
+  byId("ready-price").textContent = `✓ ${count} ${plural(count, ["услуга", "услуги", "услуг"])}`;
+  byId("connect-empty").hidden = byId("preview-greeting").hidden = byId("preview-summary").parentElement.hidden = true;
+  byId("preview-conversation").hidden = byId("preview-opening").hidden = false;
+  readyPreview(result);
+  const heading = byId("connect-heading");
+  heading.textContent = "Клиника подключена";
+  document.title = "Клиника подключена · Первый шаг";
+  document.querySelector(".connect-page").classList.add("is-connected");
   ready.hidden = false;
-  byId("ready-heading").focus();
+  byId("ready-developer").hidden = false;
+  if (owner) heading.focus();
 }
+
+if (!new URLSearchParams(location.search).has("new")) {
+  fetch("/api/connect/current", {cache: "no-store"}).then(async response => {
+    if (response.status === 204) return;
+    if (!response.ok) throw new Error();
+    const result = await response.json();
+    if (!connectedShop) showReady(result);
+  }).catch(() => alert("Не удалось проверить подключение. Обновите страницу."));
+}
+
+byId("ready-first-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const submit = event.submitter;
+  const error = byId("ready-first-error");
+  error.hidden = true;
+  submit.disabled = true;
+  try {
+    const amount = byId("ready-first-amount").valueAsNumber;
+    const {ok, result} = await post(`/api/connect/${encodeURIComponent(connectedShop)}/first-payment`, {amount});
+    if (!ok) throw new Error(typeof result.detail === "string" ? result.detail : "Проверьте сумму первого платежа.");
+    readyPreview(result);
+    byId("ready-first").open = false;
+    byId("ready-first").querySelector("summary").focus();
+  } catch (failure) {
+    error.textContent = failure.message;
+    error.hidden = false;
+  } finally {
+    submit.disabled = false;
+  }
+});
 
 confirmButton.addEventListener("click", async () => {
   if (!draft) return;
