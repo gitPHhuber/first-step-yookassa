@@ -1,7 +1,7 @@
 import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from dialog import Turn
@@ -27,6 +27,20 @@ class Extraction:
 class TreatmentTests(unittest.TestCase):
     def issue(self, stand):
         return issue_plan(stand.service, "quiet", PlanDraft.model_validate(DRAFT))
+
+    def test_followup_names_consultation_date_on_the_same_day_or_after_a_delay(self):
+        with Stand(consultation=True) as stand:
+            dialog = stand.app.state.dialog
+            for delay in (0, 2):
+                with self.subTest(delay=delay):
+                    issued = self.issue(stand)
+                    chat = dialog.open_plan("quiet", issued["code"])["id"]
+                    visit = datetime.fromtimestamp(issued["created"], MOSCOW)
+                    now = (visit + timedelta(days=delay)).timestamp()
+                    with patch.object(stand.service, "now", return_value=now):
+                        dialog.followup(chat, force=True)
+                        self.assertIn("1 марта вы были у нас на консультации, доктор Смирнов составил план.",
+                                      dialog.get(chat)["messages"][-1]["text"])
 
     def test_primary_clinic_key_can_issue_and_read_plans_only(self):
         key = "primary-clinic-plan-test-key"
@@ -170,7 +184,11 @@ class TreatmentTests(unittest.TestCase):
                 dialog.followup()
                 dialog.followup()
                 self.assertEqual(len(dialog.get(chat)["messages"]), 2)
-                self.assertIn("Как прошла консультация", dialog.get(chat)["messages"][-1]["text"])
+                self.assertEqual(
+                    "Анна, здравствуйте. Вчера вы были у нас на консультации, доктор Смирнов составил план. "
+                    "Напомню: имплантация, 340 000 ₽, начать можно с 20 000 ₽. Что решили?",
+                    dialog.get(chat)["messages"][-1]["text"],
+                )
                 declined = dialog.turn(chat, Turn(text="Не буду платить"))
                 self.assertIn("Что останавливает?", declined["messages"][-1]["text"])
                 with stand.store.db() as db:

@@ -1,4 +1,5 @@
 import argparse
+import re
 import unittest
 from datetime import date
 from pathlib import Path
@@ -13,6 +14,21 @@ from tests.showcase import http
 from tests.stand import Stand
 from tests.test_telegram_buyer import CHAT, ORIGIN, FakeTelegram
 from treatment import DEMO_EXAMPLES, PlanDraft, issue_plan
+
+
+class TemplateGrammarTests(unittest.TestCase):
+    def test_doctor_names_are_not_inserted_after_inflected_titles(self):
+        app = Path(__file__).resolve().parents[1]
+        for path in app.glob("*.py"):
+            with self.subTest(path=path.name):
+                match = re.search(
+                    r"(?:у доктора|к доктору|доктору|к врачу|врачу)\s+\{|"
+                    r"(?:для|от)\s+\{[^}]*(?:patient|doctor|first_name)",
+                    path.read_text(encoding="utf-8"),
+                    re.I,
+                )
+                self.assertIsNone(match)
+
 
 BRANCHES = (
     "Цена и сомнение", "Пока думаю", "Вопрос врачу", "Вся сумма", "Меньший первый взнос",

@@ -203,7 +203,7 @@ class BuyerTelegramTests(unittest.TestCase):
             self.assertEqual(fake.sent[-1]["entities"][0]["type"], "italic")
             fake.click(self.button(fake, "Показать, что придёт завтра"))
             bot.poll_once()
-            self.assertIn("Как прошла консультация у доктора Смирнов?", fake.sent[-1]["text"])
+            self.assertIn("Вчера вы были у нас на консультации, доктор Смирнов составил план.", fake.sent[-1]["text"])
             self.assertEqual([x["text"] for row in fake.sent[-1]["reply_markup"]["inline_keyboard"] for x in row],
                              ["Буду лечиться", "Пока нет", "Показать, что придёт, если промолчать"])
             fake.click(self.button(fake, "Буду лечиться"))

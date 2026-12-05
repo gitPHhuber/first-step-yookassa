@@ -94,10 +94,14 @@ def actions(*labels):
     return [{"text": label, "value": label} for label in labels]
 
 
-def treatment_followup(issued):
-    patient = issued["patient"].split()[0]
-    visit = f"у доктора {issued['doctor']}" if issued["doctor"] else "в клинике"
-    message = (f"{patient}, здравствуйте. Как прошла консультация {visit}? "
+def treatment_followup(issued, now):
+    patient = issued.get("patient", "").split()
+    greeting = f"{patient[0]}, здравствуйте" if patient else "Здравствуйте"
+    # The clinic issues the plan at the consultation, whose date is recorded as created.
+    visit_day = moscow_day(issued["created"])
+    visit = "Вчера" if visit_day == moscow_day(now) - timedelta(days=1) else date_label(visit_day)
+    author = f"доктор {issued['doctor']} составил" if issued.get("doctor") else "клиника составила"
+    message = (f"{greeting}. {visit} вы были у нас на консультации, {author} план. "
                f"Напомню: {issued['service']}, {rub(issued['total'])}, "
                f"начать можно с {rub(issued['advance'])}. Что решили?")
     return message, actions(WILL_START, NOT_YET)
@@ -506,7 +510,7 @@ class Dialog:
                     message = f"Вы просили напомнить о плане лечения. Начать можно с {rub(amount)}."
                     choices = actions(f"Начать с {rub(amount)}", DOCTOR)
                 elif first and (force or now >= row["follow_at"]):
-                    message, choices = treatment_followup(plan_view(row, shop, now))
+                    message, choices = treatment_followup(plan_view(row, shop, now), now)
                     db.execute("UPDATE treatment_plans SET follow_sent=?,offer_at=? WHERE code=?",
                                (now, next_day(now, shop.followup_hour), row["code"]))
                 elif row["offer_sent"] is None and row["offer_at"] is not None and (force or now >= row["offer_at"]):
@@ -881,14 +885,14 @@ class Dialog:
         info = plan_view(issued, shop, now)
         default = treatment_quote(self.service, chat_id, shop)
         advance = f"Начать с {rub(default['now'])}"
-        doctor = f"доктору {info['doctor']}" if info["doctor"] else "врачу"
+        doctor = f"Доктор {info['doctor']}" if info["doctor"] else "Врач"
         if text == folded(DOCTOR):
             state.update(doctor_question=True, treatment_actions=[])
             state.pop("draft", None)
-            return f"Напишите вопрос как есть, я передам {doctor}. Ответ придёт сюда."
+            return f"Напишите вопрос как есть, я передам его врачу. {doctor} ответит в этом чате."
         if state.pop("doctor_question", False):
             self.handoff(chat_id, "urgent" if local == "urgent" else "medical", redact(turn.text, 1200))
-            return f"Передал {doctor}. Ответ придёт в этот чат."
+            return f"Передал вопрос врачу. {doctor} ответит в этом чате."
         if text == folded(ADMIN):
             self.handoff(chat_id, "human", state.pop("budget_request", None))
             state["treatment_actions"] = []
@@ -908,7 +912,7 @@ class Dialog:
             state["treatment_actions"] = []
             if local == "urgent":
                 return "При угрозе здоровью обратитесь за срочной помощью. Передал ваш вопрос в клинику."
-            return f"Передал {doctor}. Ответ придёт в этот чат." if local == "medical" else (
+            return f"Передал вопрос врачу. {doctor} ответит в этом чате." if local == "medical" else (
                 "Передал ваш вопрос администратору. Ответ придёт сюда."
             )
         if local in {"secret", "rules", "rule_stop"}:
@@ -1031,9 +1035,9 @@ class Dialog:
                                   *plan_lines(plan, shop, now), f"Начнём с {advance}?"))
             if reason == "scared":
                 state["treatment_actions"] = actions(DOCTOR)
-                doctor = f"доктору {info['doctor']}" if info["doctor"] else "врачу"
+                doctor = f"Доктор {info['doctor']}" if info["doctor"] else "Врач"
                 topic = "об операции" if any(stage["name"].lower() == "операция" for stage in info["stages"]) else "о лечении"
-                return f"Это нормально. Могу передать {doctor} ваши вопросы {topic}, он ответит здесь"
+                return f"Это нормально. Могу передать врачу ваши вопросы {topic}. {doctor} ответит здесь."
             if reason == "no_time":
                 state.update(reminder_choice=True, treatment_actions=actions("Через неделю", "Через месяц"))
                 return "Хорошо. Когда вам написать?"
