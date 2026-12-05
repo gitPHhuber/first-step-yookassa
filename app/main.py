@@ -22,13 +22,14 @@ from dialog import Dialog, chat_router, date_label
 from http_policy import DEMO_READ_ONLY, demo_view, public_origin, validate_origin
 from model import Model
 from order_dialog import OrderDialog
+from patient_copy import stage_words
 from recovery import RecoveryWorker
 from refunds import Refunds
 from seller import Scope, seller_router, seller_view
 from seller_assistant import SellerAssistant
 from service import HERE, Service, Store, moscow_day, quote, rub, schedule
 from showroom import Showroom, show_router
-from telegram_buyer import TelegramBuyer, stage_words
+from telegram_buyer import TelegramBuyer
 from telegram_seller import TelegramError, TelegramSeller, TelegramTransport, seller_destinations
 
 
@@ -311,7 +312,7 @@ def app_factory(*, interval: float = 4) -> FastAPI:
                 offer = quote(shop, shop.default_stage, treatment=draft.model_dump(mode="json"))
                 for part in schedule(shop, offer, draft.stages[0].date, service.now()):
                     stage = draft.stages[part["stage_index"]]
-                    label = f"Перед {stage_words(stage.name)[1]}, до {date_label(moscow_day(part['due']))}"
+                    label = f"{stage_words(stage.name)[1].capitalize()}, до {date_label(moscow_day(part['due']))}"
                     rows.append(f'<div><span>{escape(label)}</span><b class="money">{rub(part["amount"])}</b></div>')
             page = Template((HERE / "static" / "home.html").read_text(encoding="utf-8"))
             return HTMLResponse(page.substitute(

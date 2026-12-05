@@ -190,7 +190,7 @@ function setBusy(next) {
   for (const element of document.querySelectorAll("[data-command]")) {
     element.disabled = busy || element.dataset.unavailable !== undefined;
   }
-  $("send").disabled = busy || !message.value.trim() || Boolean(view?.closed);
+  $("send").disabled = busy || !message.value.trim() || Boolean(view?.closed && !view.patient_stopped);
   $("retry-chat").disabled = busy;
   $("open-plan").disabled = !view?.plan || busy;
   $("open-shops").disabled = busy;
@@ -203,8 +203,8 @@ function setBusy(next) {
     status.append(dots);
   } else {
     status.textContent = !view ? "Открываем чат"
-      : view.plan_status === "cancel_requested" ? "Возврат проверяет клиника"
-      : view.confirmed_service ? "Этап подтверждён"
+      : view.plan_status === "cancel_requested" ? "Возврат проверяет администратор"
+      : view.confirmed_service ? "Дата подтверждена"
       : view.booking ? "Ваше время закреплено"
       : !presentation && planTitle() === "План лечения" ? "бот клиники" : "Помощник по оплате";
   }
@@ -245,7 +245,7 @@ async function savedOrNew(shop) {
 function setMerchant(shop) {
   merchant = shop;
   $("shop-name").textContent = shop.name;
-  document.title = shop.name + " · Первый шаг";
+  document.title = shop.name + ", Первый шаг";
   const selectShop = !embedded && !new URLSearchParams(location.search).has("shop") && shops.length > 1;
   $("open-shops").hidden = !selectShop;
   $("close-chat").hidden = selectShop || presentation || (embedded && !miniApp);
@@ -429,8 +429,8 @@ function apply(data, scroll = false) {
     $("open-plan-label").textContent = planTitle();
     $("open-plan").hidden = !view.plan;
     if (!view.plan && sheet.open && $("shop-options").hidden) sheet.close();
-    $("composer").hidden = Boolean(view.closed);
-    $("chat-closed").hidden = !view.closed;
+    $("composer").hidden = Boolean(view.closed && !view.patient_stopped);
+    $("chat-closed").hidden = !view.closed || Boolean(view.patient_stopped);
     setBusy(busy);
     chat.scrollTop = chat.scrollHeight;
   } else if (scroll) {
@@ -594,7 +594,7 @@ function renderHistory() {
     messageRows.push({...item, node: row});
   }
 
-  const showPlan = Boolean(view.plan && (view.issued_plan || (view.has_selection ?? (messages.length > 1))));
+  const showPlan = Boolean(view.plan && !view.issued_plan && (view.has_selection ?? (messages.length > 1)));
   const calc = historyBlock("history-plan");
   calc.hidden = !showPlan;
   if (showPlan) {
@@ -613,7 +613,7 @@ function renderHistory() {
 
   const receipts = view.receipts || [];
   const checks = historyBlock("history-receipts");
-  checks.hidden = !receipts.length;
+  checks.hidden = !receipts.length || Boolean(view.issued_plan);
   replaceWhenChanged(checks, receipts, () => receipts.map(receipt => {
     const state = receipt.status === "succeeded" ? "ok" : receipt.status === "canceled" ? "bad" : "";
     const row = node("div", "rowi " + state);
@@ -627,7 +627,7 @@ function renderHistory() {
 
   const mandates = view.mandates || [];
   const permissions = historyBlock("history-mandates");
-  permissions.hidden = !mandates.length || showConsentCard();
+  permissions.hidden = !mandates.length || showConsentCard() || Boolean(view.issued_plan);
   const nextPart = (view.schedule || []).find(part => !["succeeded", "stopped"].includes(part.status))?.id;
   replaceWhenChanged(permissions, [mandates, nextPart], () => {
     if (!mandates.length) return [];
@@ -645,7 +645,7 @@ function renderHistory() {
 
   const payment = historyBlock("history-payment");
   const link = paymentLink();
-  payment.hidden = !link;
+  payment.hidden = !link || Boolean(view.issued_plan);
   replaceWhenChanged(payment, [link?.url.href, view.payment_part, view.schedule?.find(part => part.status === "pending"), view.plan?.name, view.plan?.now],
     () => {
       if (!link) return [];
@@ -721,6 +721,75 @@ function stageChips() {
   }));
 }
 
+function patientControls() {
+  const pending = pendingMandates().filter(item => item.status === "pending");
+  if (view.card_consent && pending.length) {
+    return [
+      node("p", "msg", view.card_consent),
+      chip("Да, списывайте по плану", () => run({op: "action", text: "да", mandate_ids: pending.map(item => item.id)})),
+      chip("Буду платить по ссылке", () => sendAction("Буду платить по ссылке")),
+    ];
+  }
+  if (view.card_reminder) {
+    const item = view.card_reminder;
+    const ok = chip("Хорошо", () => item.requires_reply
+      ? run({op: "reconfirm", mandate_ids: [item.id], text: item.reconfirm_text})
+      : sendAction("Хорошо"));
+    return canMove() ? [ok, chip("Перенести", () => sendAction("Перенесите списание"))] : [ok];
+  }
+  if (view.patient_checkout) {
+    const form = node("form");
+    const field = node("input", "field");
+    field.name = "phone";
+    field.type = "tel";
+    field.autocomplete = "tel";
+    field.placeholder = "+7 900 000 00 00";
+    field.required = true;
+    field.setAttribute("aria-label", "Номер телефона для чека");
+    const submit = node("button", "chip", "Отправить мой номер");
+    submit.dataset.command = "";
+    const emailOption = chip("Хочу чек на почту", () => {
+      field.name = "email";
+      field.type = "email";
+      field.autocomplete = "email";
+      field.placeholder = "name@example.ru";
+      field.setAttribute("aria-label", "Почта для чека");
+      field.value = "";
+      field.setCustomValidity("");
+      submit.textContent = "Отправить почту";
+      emailOption.hidden = true;
+      field.focus();
+    });
+    form.append(field, submit, emailOption);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const value = field.name === "phone" ? field.value.replace(/[ ()-]/g, "") : field.value.trim();
+      if (field.name === "phone" && !/^\+[1-9][0-9]{6,14}$/.test(value)) {
+        field.setCustomValidity("Введите номер с кодом страны, например +7.");
+        field.reportValidity();
+        return;
+      }
+      run({op: "confirm", [field.name]: value, offer_id: view.offer_id, mode: view.patient_checkout});
+    });
+    field.addEventListener("input", () => field.setCustomValidity(""));
+    return [form];
+  }
+  const link = paymentLink();
+  if (link) {
+    const pay = node("a", "chip", view.payment_button);
+    pay.href = link.url.href;
+    pay.target = "_blank";
+    pay.rel = "noopener";
+    if (telegram) pay.addEventListener("click", event => {
+      event.preventDefault();
+      telegram.openLink(link.url.href);
+    });
+    return [pay];
+  }
+  return (view.actions || []).map(({text, value, op}) => chip(text, () =>
+    op === "pay" ? run({op, text: value}) : sendAction(value)));
+}
+
 function renderQuick() {
   const items = pendingMandates();
   const free = (view.available || []).filter(slot => slot.free);
@@ -732,8 +801,10 @@ function renderQuick() {
   replaceWhenChanged(control, [view.id, view.closed, items, view.offer_id, view.consent,
     view.invoice_requested, view.suggest_stages, view.suggest_dates, view.slot, free, view.order_id,
     view.messages?.length === 1, view.payment_status, Boolean(view.payment_url), view.handoffs,
-    view.actions, view.issued_plan, merchant?.consultation_required, movable, card], () => {
+    view.actions, view.issued_plan, merchant?.consultation_required, movable, view.card_consent,
+    view.card_reminder, view.patient_checkout, view.payment_button, view.payment_url, card], () => {
     if (view.closed) return telegramLinked ? [] : [chip("Начать заново", () => restart())];
+    if (view.issued_plan && !view.invoice_requested) return patientControls();
     const buttons = [];
     if (card) {
       buttons.push(
@@ -748,8 +819,7 @@ function renderQuick() {
         buttons.push(chip(text, () => run({op: "reconfirm", mandate_ids: [reminder.id], text})));
         if (movable) buttons.push(chip("Перенести списание", () => sendAction("Перенесите списание")));
       }
-      buttons.push(chip(presentation ? "Проверить полномочие" : "Проверить условия списания",
-        () => openSheet("mandates-title"), {command: false}));
+      buttons.push(chip("Посмотреть списания", () => openSheet("mandates-title"), {command: false}));
     } else if (view.offer_id) {
       for (const [value, label] of Object.entries(modeLabel)) {
         if (view.consent?.[value] && (value !== "invoice" || view.invoice_requested)) {
@@ -788,10 +858,10 @@ function renderQuick() {
 
 function bookingText() {
   const date = dateLabel(view.booking || view.slot);
-  const booking = view.plan_status === "cancel_requested" ? "Запрос на отмену принят. Возврат проверяет клиника"
+  const booking = view.plan_status === "cancel_requested" ? "Запрос на отмену принят. Возврат проверяет администратор"
     : view.plan_status === "canceled" ? "План отменён"
-    : view.confirmed_service ? "Этап подтверждён на " + date
-    : view.booking ? "Время забронировано на " + date : "Время закрепится после первого платежа";
+    : view.confirmed_service ? "Дата подтверждена на " + date
+    : view.booking ? "Время закреплено на " + date : "Время закрепится после первого платежа";
   return booking + (view.refunded > 0 ? ". Возвращено " + money(view.refunded) : "");
 }
 
@@ -836,8 +906,9 @@ function renderSelection() {
 }
 
 function renderConfirmation() {
-  $("confirmation").hidden = $("plan-footer").hidden = !view.offer_id;
-  if (!view.offer_id) {
+  const available = view.offer_id && (!view.issued_plan || view.invoice_requested);
+  $("confirmation").hidden = $("plan-footer").hidden = !available;
+  if (!available) {
     confirmationKey = "";
     consent.checked = false;
     return;
@@ -866,11 +937,12 @@ function mandateDocument(item) {
   const section = node("article", "mandate-doc");
   const label = node("span", item.status === "active" || item.status === "used" ? "state ok"
     : item.status === "paused" ? "state bad" : "state", mandateLabel[item.status]);
-  section.append(node("h4", "h3", (presentation ? "Полномочие №" : "Разрешение № ") + item.id), label);
+  section.append(node("h4", "h3", view.issued_plan && !presentation ? "Списание по плану" :
+    (presentation ? "Полномочие №" : "Разрешение № ") + item.id), label);
   if (item.name && item.due) {
     const fields = node("dl", "small");
     for (const [title, value] of [
-      ["За что", item.name], ["Сумма", money(item.amount)], ["Когда", termLabel({due_at: item.due})],
+      ["За что", item.name?.replace(/^Остаток за этап «(.+)»$/, "$1")], ["Сумма", money(item.amount)], ["Когда", termLabel({due_at: item.due})],
       ["Карта", "Сохранённая карта"],
     ]) fields.append(node("dt", "muted", title), node("dd", "", value));
     section.append(fields);
@@ -930,7 +1002,8 @@ function renderControls() {
     if (!telegramLinked && !view.closed && merchant.id !== "show-room") buttons.push(chip("Новый чат", () => restart()));
     return buttons;
   });
-  const log = view.log || [];
+  $("decision-details").hidden = Boolean(view.issued_plan && !presentation);
+  const log = $("decision-details").hidden ? [] : view.log || [];
   replaceWhenChanged($("decisions"), log, () => {
     if (!log.length) return [node("p", "muted small", "Здесь появятся решения по плану")];
     const list = node("ol");
@@ -972,7 +1045,7 @@ async function sendText(text, visibleItems = pendingMandates(), op = "send") {
     const current = permissionKey();
     if (viewedMandates !== current || permissionKey(visibleItems) !== current) {
       openSheet("mandates-title");
-      showText("mandate-note", "Проверьте сумму, дату и карту и подтвердите разрешение.");
+      showText("mandate-note", "Проверьте сумму, дату и карту перед согласием.");
       message.value = "";
       setBusy(busy);
       return false;
