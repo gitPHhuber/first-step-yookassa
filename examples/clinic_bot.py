@@ -1,4 +1,4 @@
-"""Демо-бот «Тихий берег». Запуск: app/.venv/bin/python examples/clinic_bot.py."""
+"""Демо-бот клиники доктора Смирнова. Запуск: app/.venv/bin/python examples/clinic_bot.py."""
 
 import argparse
 import os
@@ -8,10 +8,11 @@ from pathlib import Path
 import httpx
 
 MENU = {
-    "Записаться": "Запись в «Тихий берег».\nПозвоните в регистратуру: +7 000 000-00-00.\nПн–сб, 09:00–19:00.",
+    "Записаться": "Запись в клинику доктора Смирнова.\nПозвоните в регистратуру: +7 000 000-00-00.\nПн–сб, 09:00–19:00.",
     "Врачи": "Ведём приём по записи.\nТерапевт, хирург и врач реабилитации.\nРасписание уточнит регистратура.",
-    "Адрес": "Клиника «Тихий берег».\nУчебный адрес: Береговая улица, 10.\nВход с улицы, ориентир — вывеска клиники.",
+    "Адрес": "Клиника доктора Смирнова.\nУчебный адрес: Береговая улица, 10.\nВход с улицы, ориентир — вывеска клиники.",
 }
+START = re.compile(r"^/start(?:@[A-Za-z0-9_]{5,32})?\s+([A-Za-z0-9_-]{1,64})$")
 
 
 def keyboard(rows):
@@ -42,7 +43,7 @@ def handle(update, telegram, service, mini_app):
         data = {"callback": query["data"]}
     else:
         text = message.get("text", "").strip()
-        if text in {"/start", "/menu"}:
+        if text == "/menu":
             send("Здравствуйте! Чем помочь?", {"resize_keyboard": True, "keyboard": [
                 [{"text": title} for title in MENU],
                 [{"text": "Оплата по частям", "web_app": {"url": mini_app}}],
@@ -53,7 +54,8 @@ def handle(update, telegram, service, mini_app):
             return
         if not text:
             return
-        data = {"text": text}
+        start = START.fullmatch(text)
+        data = {"start": start.group(1)} if start else {"text": text}
 
     try:
         response = service.post("/api/bot/turn", json={"chat_id": str(chat_id), **data})

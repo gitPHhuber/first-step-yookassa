@@ -5,23 +5,22 @@ import time
 from datetime import date
 from typing import Literal
 from urllib.parse import urlsplit
-from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from dialog import START as CHAT_OPENING, Turn
+from dialog import Turn
 from payments import LIVE_NAMES, Gateway
 from http_policy import require_admin
-from service import DAY, HERE, Service, at_ten, iso, moscow_day, quote
+from service import DAY, HERE, Service, at_ten, iso, moscow_day
 
 SHOW = "show-room"
 SHOW_TOKEN = "first-step-show-room"
 SHOW_TENANT = hashlib.sha256(SHOW_TOKEN.encode()).hexdigest()
 HACKATHON_MCP = "https://mcp.yookassa.ru/hackathon"
 START = date(2027, 3, 5)
-OPENING = "340 тысяч? Дорого, подумаю. До зарплаты денег нет"
+OPENING = "340 тысяч? Дорого, подумаю"
 
 
 def is_local_mcp(url: str) -> bool:
@@ -41,7 +40,7 @@ class SceneService(Service):
         self.store = service.store
         self.demo = not live
         self.hackathon_show = live
-        self.model = None
+        self.model = service.model
         self.shops = {SHOW: shop}
         self.tokens = {SHOW: service.tokens["quiet"] if live else SHOW_TOKEN}
         self.mcp_url = mcp_url
@@ -124,6 +123,14 @@ class Showroom:
             ).fetchone()
         return row
 
+    def follow_chat(self):
+        with self.store.db() as db:
+            row = db.execute(
+                "SELECT chat_id FROM buyer_tg_chats WHERE shop='quiet' AND typeof(telegram_chat)='integer' "
+                "ORDER BY rowid DESC LIMIT 1",
+            ).fetchone()
+        return row["chat_id"] if row else None
+
     def verify(self, chat):
         if self.live:
             self.worker.tick()
@@ -166,24 +173,24 @@ class Showroom:
                     "AND status IN ('new','scheduled','awaiting_approval')", (previous,),
                 )
             db.execute("UPDATE show_clock SET stamp=?,origin=? WHERE id=1", (at_ten(START), time.time()))
-            history = [{"role": "assistant", "text": CHAT_OPENING}, {"role": "user", "text": OPENING}]
-            state = json.dumps({"history": history, "turns": 1}, ensure_ascii=False)
-            db.execute("INSERT INTO chats(id,shop,state) VALUES(?,?,?)", (uuid4().hex, SHOW, state))
+        self.dialog.seed_plan(SHOW)
         if self.demo is not None:
             self.demo.drop_tenants.discard(SHOW_TENANT)
             self.demo.decline_tenants.discard(SHOW_TENANT)
 
-    def next_part(self, chat_id):
+    def next_part(self, chat_id, shop=SHOW):
         with self.store.db() as db:
             return db.execute(
                 "SELECT i.* FROM installments i JOIN orders o ON o.id=i.id "
                 "JOIN plans p ON p.id=i.plan_id JOIN bookings b ON b.order_id=p.id "
                 "WHERE o.chat_id=? AND o.shop=? AND p.status='active' AND o.verified_at IS NULL "
-                "AND o.status<>'stopped' ORDER BY i.seq LIMIT 1", (chat_id, SHOW),
+                "AND o.status<>'stopped' ORDER BY i.seq LIMIT 1", (chat_id, shop),
             ).fetchone()
 
-    def act(self, action, chat):
+    def act(self, action, chat, follow=False):
         with self.store.lock:
+            if follow:
+                return self.act_follow(action, chat)
             current = self.chat_id
             if action == "reset":
                 if chat != current:
@@ -192,7 +199,12 @@ class Showroom:
                 return self.snapshot()
             if not current or chat != current:
                 raise HTTPException(409, "Сцена изменилась. Обновите показ.")
-            if action == "quote":
+            if action == "followup":
+                initial = not any(item["role"] == "user" for item in self.dialog.get(chat)["messages"])
+                self.dialog.followup(chat, force=True)
+                if initial:
+                    self.dialog.turn(chat, Turn(text=OPENING))
+            elif action == "quote":
                 state = self.dialog.get(chat)
                 if state["offer_id"] is None and state["order_id"] is None:
                     shop = self.scene_service.shops[SHOW]
@@ -227,19 +239,62 @@ class Showroom:
                 self.verify(chat)
             return self.snapshot()
 
-    def snapshot(self):
-        chat = self.chat_id
+    def act_follow(self, action, chat):
+        if not chat or chat != self.follow_chat():
+            raise HTTPException(409, "Разговор в Telegram изменился. Обновите показ.")
+        if action not in {"followup", "stage", "tomorrow", "due", "verify"}:
+            raise HTTPException(409, "Разговором управляет покупатель в Telegram.")
+        service, worker, dialog = self.service, self.service.worker, self.service.dialog
+        part = self.next_part(chat, "quiet")
+        with service.chat_time(chat):
+            now = service.now()
+            if action == "followup":
+                dialog.followup(chat, force=True)
+            elif action == "stage" and part:
+                worker.confirm_stage(part["id"])
+            elif action in {"tomorrow", "due"}:
+                if not part:
+                    raise HTTPException(409, "Нет будущей доплаты")
+                if action == "due" and not (part["stage_confirmed"] and part["reminded"]):
+                    raise HTTPException(409, "Подтвердите этап и отправьте напоминание через «Дальше»")
+                target = part["due"] if action == "due" else part["due"] - 86400
+                service.set_chat_time(chat, max(now, target))
+        if action in {"tomorrow", "due", "verify"}:
+            if self.live and action == "due":
+                with service.chat_time(chat):
+                    service.refunds.reconcile_chat_shop(chat)
+            worker.tick(chat)
+        notifier = getattr(service, "notify_buyers", None)
+        if notifier:
+            notifier()
+        return self.snapshot(follow=True)
+
+    def snapshot(self, follow=False):
+        if follow:
+            chat = self.follow_chat()
+            with self.service.chat_time(chat):
+                return self._snapshot(chat, "quiet", self.service, self.service.dialog)
+        return self._snapshot(self.chat_id, SHOW, self.scene_service, self.dialog)
+
+    def _snapshot(self, chat, shop_id, service, dialog):
+        follow = shop_id == "quiet"
         result = {
-            "date": moscow_day(self.scene_service.now()).isoformat(), "start": START.isoformat(), "chat_id": chat,
+            "date": moscow_day(service.now()).isoformat(), "start": START.isoformat(), "chat_id": chat,
             "parts": {}, "payments": [], "events": [], "next_part": None,
             "live": self.live,
-            "drop": bool(self.demo and SHOW_TENANT in self.demo.drop_tenants),
-            "decline": bool(self.demo and SHOW_TENANT in self.demo.decline_tenants),
+            "drop": bool(not follow and self.demo and SHOW_TENANT in self.demo.drop_tenants),
+            "decline": bool(not follow and self.demo and SHOW_TENANT in self.demo.decline_tenants),
+            "telegram_username": self.service.buyer_username("quiet"),
+            "follow": "tg" if follow else None,
         }
         if not chat:
             return result
-        shop = self.scene_service.shops[SHOW]
-        result["plan_total"] = quote(shop, shop.default_stage)["total"]
+        details = dialog.get(chat)
+        result["plan_total"] = details["plan"]["total"] if details.get("plan") else None
+        if follow:
+            result["view"] = details
+        elif details.get("issued_plan") and not any(item["role"] == "user" for item in details["messages"]):
+            result["opening"] = details["issued_plan"]
         with self.store.db() as db:
             rows = db.execute(
                 "SELECT o.id,o.created,o.verified_at,i.seq,i.reminded,i.stage_confirmed,i.due,"
@@ -247,7 +302,7 @@ class Showroom:
                 "EXISTS(SELECT 1 FROM attempts WHERE order_id=o.id AND status='canceled') declined,"
                 "(SELECT SUM(amount) FROM refunds WHERE order_id=o.id AND status='succeeded') returned "
                 "FROM orders o LEFT JOIN installments i ON i.id=o.id WHERE o.chat_id=? AND o.shop=? "
-                "ORDER BY COALESCE(i.seq,0),o.rowid", (chat, SHOW),
+                "ORDER BY COALESCE(i.seq,0),o.rowid", (chat, shop_id),
             )
             for row in rows:
                 result["parts"][row["id"]] = {
@@ -263,7 +318,7 @@ class Showroom:
                 "o.amount,a.status,a.mode FROM attempts a JOIN orders o ON o.id=a.order_id "
                 "WHERE o.chat_id=? AND o.shop=? AND a.remote_id IS NOT NULL AND "
                 "(a.status='canceled' AND a.mode<>'invoice' OR a.status='succeeded' AND o.verified_at IS NOT NULL) "
-                "ORDER BY a.rowid", (chat, SHOW),
+                "ORDER BY a.rowid", (chat, shop_id),
             )
             for row in rows:
                 result["payments"].append({
@@ -290,7 +345,12 @@ class Showroom:
                     "created": iso(row["created"]), "label": args.get("label", "Проверка"), "why": why,
                     "rule": args.get("rule", ""), "mandate_id": mandate, "reason": " ".join(reason.split()),
                 })
-        next_part = self.next_part(chat)
+        model = getattr(service, "model", None)
+        if model and hasattr(model, "event_usage"):
+            result["events"].extend(model.event_usage(chat))
+            result["events"].sort(key=lambda event: event["created"], reverse=True)
+            result["events"] = result["events"][:30]
+        next_part = self.next_part(chat, shop_id)
         if next_part is not None:
             result["next_part"] = {
                 "id": next_part["id"], "stage_confirmed": bool(next_part["stage_confirmed"]),
@@ -301,7 +361,7 @@ class Showroom:
 
 class ShowAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["reset", "quote", "stage", "drop", "decline", "tomorrow", "due", "verify"]
+    action: Literal["reset", "quote", "followup", "stage", "drop", "decline", "tomorrow", "due", "verify"]
     chat: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
@@ -315,18 +375,18 @@ def show_router(showroom, password):
         return FileResponse(HERE / "static" / "show.html")
 
     @routes.get("/api/show")
-    def view(request: Request):
+    def view(request: Request, follow: Literal["tg"] | None = None):
         if not showroom.enabled:
             raise HTTPException(404, "Показ доступен с учебным магазином")
         require_admin(request, password)
         with showroom.store.lock:
-            return showroom.snapshot()
+            return showroom.snapshot(follow == "tg")
 
     @routes.post("/api/show")
-    def act(request: Request, body: ShowAction):
+    def act(request: Request, body: ShowAction, follow: Literal["tg"] | None = None):
         if not showroom.enabled:
             raise HTTPException(404, "Показ доступен с учебным магазином")
         require_admin(request, password)
-        return showroom.act(body.action, body.chat)
+        return showroom.act(body.action, body.chat, follow == "tg")
 
     return routes

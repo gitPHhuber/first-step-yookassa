@@ -1,6 +1,12 @@
 CREATE TABLE IF NOT EXISTS chats (
     id TEXT PRIMARY KEY, shop TEXT NOT NULL, state TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS treatment_plans (
+    code TEXT PRIMARY KEY, shop TEXT NOT NULL, draft TEXT NOT NULL, usage_ref TEXT,
+    created REAL NOT NULL, expires REAL NOT NULL, chat_id TEXT UNIQUE REFERENCES chats(id), telegram_chat TEXT,
+    follow_at REAL NOT NULL, follow_sent REAL, offer_at REAL, offer_sent REAL, offer_until REAL,
+    offer_rule TEXT, accepted REAL, stopped INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), shop TEXT NOT NULL,
     offer TEXT NOT NULL, slot TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL,
@@ -72,7 +78,7 @@ CREATE TABLE IF NOT EXISTS merchants (
 CREATE TABLE IF NOT EXISTS model_usage (
     id INTEGER PRIMARY KEY, shop TEXT NOT NULL, status TEXT NOT NULL, input INTEGER NOT NULL DEFAULT 0,
     output INTEGER NOT NULL DEFAULT 0, cached INTEGER NOT NULL DEFAULT 0, created REAL,
-    reserved_microrub INTEGER NOT NULL DEFAULT 0, cost_usd TEXT, cost_rub TEXT
+    reserved_microrub INTEGER NOT NULL DEFAULT 0, cost_usd TEXT, cost_rub TEXT, chat_id TEXT, operation TEXT
 );
 CREATE TABLE IF NOT EXISTS clock (
     id INTEGER PRIMARY KEY CHECK(id=1), stamp REAL NOT NULL, origin REAL
@@ -107,6 +113,13 @@ CREATE TABLE IF NOT EXISTS buyer_tg_offsets (
 CREATE TABLE IF NOT EXISTS buyer_tg_outbox (
     shop TEXT NOT NULL, update_id INTEGER NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
     PRIMARY KEY (shop, update_id, seq)
+);
+CREATE TABLE IF NOT EXISTS buyer_tg_events (
+    chat_id TEXT NOT NULL REFERENCES chats(id), event TEXT NOT NULL,
+    PRIMARY KEY (chat_id, event)
+);
+CREATE TABLE IF NOT EXISTS buyer_tg_clock (
+    chat_id TEXT PRIMARY KEY REFERENCES chats(id), stamp REAL NOT NULL, origin REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS bot_keys (

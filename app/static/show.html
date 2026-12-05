@@ -5,7 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Режим показа · Первый шаг</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/buyer.css">
   <link rel="stylesheet" href="/static/show.css">
+  <script defer src="/static/qrcodegen.js"></script>
+  <script defer src="/static/telegram-integration.js"></script>
   <script defer src="/static/show.js"></script>
 </head>
 <body class="show">
@@ -21,17 +24,25 @@
   <main id="stage" class="photo-stage" hidden>
     <section id="screen" aria-label="Телефон покупателя">
       <iframe id="buyer" title="Чат покупателя"></iframe>
-      <iframe id="checkout-frame" title="Учебная оплата" hidden></iframe>
-      <button id="checkout-close" class="x" type="button" aria-label="Закрыть учебную оплату" hidden>
-        <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#close"/></svg>
-      </button>
+      <section id="telegram-mirror" class="app is-presentation" aria-label="Разговор в Telegram" hidden>
+        <header class="shop"><h2 class="h2" id="mirror-title">Telegram</h2></header>
+        <div class="chat"><ol class="chat-history" id="mirror-messages" aria-label="Сообщения"></ol></div>
+      </section>
+      <section id="confirmed-plan" class="app is-presentation" hidden>
+        <header class="shop"><h2 class="h2">План лечения</h2></header>
+        <div class="chat">
+          <p class="msg" id="plan-source"></p>
+          <dl id="plan-fields"></dl>
+          <button type="button" class="btn ghost" disabled>План подтверждён</button>
+        </div>
+      </section>
     </section>
     <img class="stage-photo" src="/static/img/hand-phone.jpg" alt="">
     <div class="stage-veil" aria-hidden="true"></div>
     <header class="show-header">
       <div class="show-title">
         <b>Первый шаг</b>
-        <span>клиника «Тихий берег»</span>
+        <span>клиника доктора Смирнова</span>
         <time id="today" aria-label="Дата стенда"></time>
         <span class="show-environment">Учебный стенд</span>
       </div>
@@ -43,6 +54,8 @@
         <details id="more" class="show-more">
           <summary class="btn ghost s" aria-keyshortcuts="M">Ещё</summary>
           <div class="more-actions">
+            <button type="button" class="btn ghost s" id="follow-telegram" aria-pressed="false">Разговор в Telegram</button>
+            <a id="telegram-qr" hidden></a>
             <button type="button" class="btn ghost s" data-action="stage">Этап подтверждён продавцом</button>
             <button type="button" class="btn ghost s" data-action="drop" aria-pressed="false">Обрыв связи</button>
             <button type="button" class="btn ghost s" data-action="decline" aria-pressed="false">Карта откажет</button>
@@ -54,14 +67,14 @@
     <section class="tell" aria-label="Состояние оплаты">
       <p id="action-error" class="show-error" role="alert" hidden></p>
       <h1 id="headline" class="headline"></h1>
-      <p class="show-sum"><span id="received"></span><span class="cur">&nbsp;₽</span></p>
+      <p class="show-sum" id="show-sum"><span id="received"></span><span class="cur">&nbsp;₽</span></p>
       <p id="plan-status" class="show-caption"></p>
       <button id="action-feed" type="button" class="action-line" title="Лента решений (L)" aria-haspopup="dialog" aria-live="polite">
         <span id="latest-action"></span>
         <span id="latest-tools"></span>
       </button>
     </section>
-    <div id="plan-details" class="money-path" aria-label="План оплаты" hidden>
+    <div id="plan-details" class="money-path" aria-label="План лечения" hidden>
       <svg class="route" viewBox="0 0 1600 900" aria-hidden="true">
         <path class="route-base" id="route-base"></path>
         <path class="route-paid" id="route-paid"></path>

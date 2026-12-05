@@ -1,5 +1,6 @@
 {
-  "id": "quiet", "name": "Тихий берег", "kind": "Стоматология", "default_stage": "first",
+  "id": "quiet", "name": "Стоматология доктора Смирнова", "kind": "Стоматология", "default_stage": "first",
+  "consultation_required": true, "followup_offer": {"kind": "discount", "percent": 5, "days": 3},
   "slots": ["2027-03-10", "2027-03-12"], "regulated_plan": true,
   "link_minutes": 30, "refund_days": 5, "lead_days": 3, "retry_days": 1, "move_days": 1,
   "vat_code": 1, "tax_system_code": 1,

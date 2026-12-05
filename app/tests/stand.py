@@ -16,8 +16,9 @@ AUTH = ("seller", "local-test-password")
 
 
 class Stand:
-    def __init__(self, model=None):
+    def __init__(self, model=None, *, consultation=False):
         self.model = model
+        self.consultation = consultation
 
     def __enter__(self):
         self.directory = TemporaryDirectory()
@@ -32,6 +33,7 @@ class Stand:
             "YOOKASSA_MCP_TOKEN": "", "YOOKASSA_MCP_TOKENS": "{}", "SELLER_TG_BOT_TOKEN": "",
             "BUYER_TG_BOT_TOKEN": "",
             "PUBLIC_BASE_URL": "", "YOOKASSA_RECEIPT_PAYMENT_MODE": "",
+            "LLM_API_KEY": "", "LLM_BASE_URL": "", "LLM_MODEL": "",
         }
         try:
             with patch.dict(os.environ, env):
@@ -46,6 +48,9 @@ class Stand:
             self.thread.start()
             for _ in range(100):
                 if self.server.started:
+                    self.service.shops["quiet"] = self.service.shops["quiet"].model_copy(
+                        update={"consultation_required": self.consultation},
+                    )
                     self.client = httpx.Client(base_url=self.base, timeout=15, trust_env=False)
                     return self
                 if not self.thread.is_alive():

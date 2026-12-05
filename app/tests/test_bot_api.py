@@ -75,6 +75,20 @@ class BotTests(unittest.TestCase):
             other = self.issue(stand, "warm", auth=AUTH)
             self.assertEqual(self.turn(stand, other, text="Цена?").status_code, 200)
 
+    def test_start_plan_is_bound_to_external_chat(self):
+        from treatment import PlanDraft, issue_plan
+
+        with Stand(consultation=True) as stand:
+            plan = issue_plan(stand.service, "quiet", PlanDraft(
+                patient="Анна Соколова", doctor="Смирнов", service="имплантация", total=340000,
+                stages=[{"name": "Операция", "date": "2027-03-10"}, {"name": "Коронки", "date": "2027-06-10"}],
+            ))
+            key = self.issue(stand, auth=AUTH)
+            first = self.turn(stand, key, chat_id="customer-54", start=plan["code"])
+            self.assertEqual(first.status_code, 200)
+            self.assertIn("Анна, здравствуйте", first.json()["messages"][0]["text"])
+            self.assertEqual(self.turn(stand, key, chat_id="customer-55", start=plan["code"]).status_code, 409)
+
     def test_signed_mini_app_is_bound_to_shop_and_telegram_user(self):
         with patch.dict("os.environ", {"TELEGRAM_WEB_APP_TOKENS": json.dumps({"quiet": SIGNING_TOKEN})}), Stand() as stand:
             key = self.issue(stand, auth=AUTH)

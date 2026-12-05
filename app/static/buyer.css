@@ -39,6 +39,7 @@ button.rowi{cursor:pointer}
 .rowi.ok svg{color:var(--teal-ink)}
 .rowi.bad svg{color:var(--stop)}
 .buyer-row .num{display:block;font-size:30px;margin:4px 0;white-space:normal}
+.payment-note{margin:8px 0 0}
 
 dialog.sheet{margin:0;border:0;top:auto;color:var(--ink);overflow-wrap:anywhere}
 dialog.sheet::backdrop{background:rgb(2 12 16 / 38%)}

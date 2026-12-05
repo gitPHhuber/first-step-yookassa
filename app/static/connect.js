@@ -152,6 +152,11 @@ function renderRules(value) {
   const move = value.move_days ? `Перенос до ${value.move_days} дн.` : "Перенос недоступен.";
   const tax = fields.tax_system_code.querySelector(`option[value="${value.tax_system_code}"]`).textContent;
   const vat = fields.vat_code.querySelector(`option[value="${value.vat_code}"]`).textContent;
+  const offer = value.followup_offer;
+  const offerLabel = {
+    none: "Ничего", lock: `Сохранить цену на ${days(offer.days)}`, gift: offer.text,
+    discount: `Скидка ${offer.percent} % на ${days(offer.days)}`
+  }[offer.kind];
   rulesNode.replaceChildren(
     section("Услуги", [list]),
     section("Даты и доплаты", lines([
@@ -169,6 +174,11 @@ function renderRules(value) {
       value.require_link_approval ? "Менеджер подтверждает каждую ссылку." : "Помощник выдаёт ссылки по правилам магазина.",
       value.require_auto_approval ? "Менеджер подтверждает каждое списание." : "Помощник списывает по полномочию перед подтверждённым этапом.",
       `Для доплаты от ${rub(value.large_payment_rub)} покупатель отвечает «да» на напоминание.`,
+    ])),
+    section("После консультации", lines([
+      value.consultation_required ? "Сумму называет специалист после консультации." : "Цены по прайсу.",
+      `Напоминание о плане · на следующий день в ${value.followup_hour}:00 МСК`,
+      `Предложение при отказе · ${offerLabel}`,
     ])),
   );
   planPreview(value);
@@ -218,6 +228,13 @@ form.addEventListener("input", () => {
   revision += 1;
   clearFields();
 });
+function offerFields() {
+  const kind = fields.offer_kind.value;
+  byId("connect-offer-gift").hidden = kind !== "gift";
+  byId("connect-offer-discount").hidden = kind !== "discount";
+  byId("connect-offer-duration").hidden = kind !== "discount" && kind !== "lock";
+}
+fields.offer_kind.addEventListener("change", offerFields);
 form.addEventListener("submit", async event => {
   event.preventDefault();
   clearFields();
@@ -225,6 +242,11 @@ form.addEventListener("submit", async event => {
   step(3);
   const startRevision = revision;
   const token = fields.token.value || verifiedToken;
+  const kind = fields.offer_kind.value;
+  const followupOffer = {kind};
+  if (kind === "gift") followupOffer.text = fields.offer_text.value;
+  if (kind === "discount") followupOffer.percent = Number(fields.offer_percent.value);
+  if (kind === "discount" || kind === "lock") followupOffer.days = Number(fields.offer_days.value);
   const body = {
     token,
     text: fields.terms.value,
@@ -236,6 +258,10 @@ form.addEventListener("submit", async event => {
     large_payment_rub: Number(fields.large_payment_rub.value),
     telegram_chat_id: fields.telegram_chat_id.value || null,
     telegram_bot_token: fields.telegram_bot_token.value || null,
+    telegram_bot_mode: fields.telegram_bot_mode.value,
+    consultation_required: fields.consultation_required.checked,
+    followup_hour: fields.followup_hour.value === "" ? null : Number(fields.followup_hour.value),
+    followup_offer: followupOffer,
   };
   prepareButton.disabled = true;
   prepareButton.textContent = "Проверяем токен и составляем правила…";
@@ -265,31 +291,7 @@ function renderQr(text) {
   box.replaceChildren();
   error.hidden = true;
   try {
-    const {QrCode, QrSegment} = qrcodegen;
-    const qr = QrCode.encodeSegments(QrSegment.makeSegments(text), QrCode.Ecc.MEDIUM, 1, 40, -1, false);
-    const border = 4;
-    const size = qr.size + 2 * border;
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
-    svg.setAttribute("shape-rendering", "crispEdges");
-    svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", "QR-код ссылки на чат");
-    const background = document.createElementNS(ns, "rect");
-    background.setAttribute("width", "100%");
-    background.setAttribute("height", "100%");
-    background.setAttribute("fill", "#fff");
-    const modules = document.createElementNS(ns, "path");
-    let path = "";
-    for (let y = 0; y < qr.size; y += 1) {
-      for (let x = 0; x < qr.size; x += 1) {
-        if (qr.getModule(x, y)) path += `M${x + border},${y + border}h1v1h-1z`;
-      }
-    }
-    modules.setAttribute("fill", "#101214");
-    modules.setAttribute("d", path);
-    svg.append(background, modules);
-    box.append(svg);
+    box.append(shareQr(text, "QR-код ссылки на чат"));
   } catch {
     error.hidden = false;
   }
@@ -304,16 +306,13 @@ function showReady(result, owner) {
   byId("ready-iframe").value = `<iframe src="${embed.href}" title="Чат оплаты" width="100%" height="740"></iframe>`;
   byId("ready-owner").value = owner;
   byId("ready-seller").href = result.seller_path;
-  const botLink = byId("ready-telegram");
-  if (result.telegram_url) botLink.href = result.telegram_url;
-  else botLink.removeAttribute("href");
-  botLink.hidden = !result.telegram_url;
   showTelegramIntegration(byId("connect-telegram-integration"), {...result, managed_configurable: true});
   fields.telegram_bot_token.value = "";
   renderQr(chat.href);
   verifiedToken = "";
   draft = null;
   form.reset();
+  offerFields();
   review.hidden = true;
   const preview = byId("connect-preview");
   const frame = node("iframe");

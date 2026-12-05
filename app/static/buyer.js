@@ -29,6 +29,7 @@ const framed = self !== top;
 const presentation = !miniApp && embedded && new URLSearchParams(location.search).get("presentation") === "1";
 const consentYes = /^(да|согласен|согласна|подтверждаю|да\s*,\s*(согласен|согласна|плачу|подтверждаю))[.!]*$/iu;
 const networkError = "Связь прервалась. Проверьте интернет и повторите.";
+const paymentNote = "Оплата откроется в новой вкладке. После оплаты вернитесь сюда";
 const sheet = $("plan");
 const chat = $("chat");
 const message = $("message");
@@ -48,7 +49,8 @@ let viewedMandates = "";
 let firstChatWasExplicit = false;
 let retryWithNewChat = false;
 let telegramLinked = false;
-let paymentOpened = false;
+let paymentCheckUrl = "";
+let paymentCheckUntil = 0;
 
 document.body.classList.toggle("is-embed", embedded);
 document.body.classList.toggle("is-presentation", presentation);
@@ -166,6 +168,7 @@ function storage(shop, id) {
 
 function urlFor(id, shop) {
   const url = new URL(location.href);
+  url.searchParams.delete("start");
   url.searchParams.set("chat", id);
   if (shop) url.searchParams.set("shop", shop);
   return url;
@@ -182,7 +185,7 @@ function setBusy(next) {
   }
   $("send").disabled = busy || !message.value.trim() || Boolean(view?.closed);
   $("retry-chat").disabled = busy;
-  $("open-plan").disabled = !view || busy;
+  $("open-plan").disabled = !view?.plan || busy;
   $("open-shops").disabled = busy;
   const status = $("shop-status");
   if (busy && view) {
@@ -240,10 +243,15 @@ function setMerchant(shop) {
   $("shop-mark").hidden = selectShop || presentation;
 }
 
+function planTitle() {
+  return merchant?.consultation_required || view?.issued_plan?.doctor ? "План лечения" : "План оплаты";
+}
+
 function install(data, shop, {newConversation = false, rememberHistory = false, explicitShop = null} = {}) {
   if (telegramLinked) {
     const url = new URL(location.href);
     url.searchParams.delete("chat");
+    url.searchParams.delete("start");
     history.replaceState(null, "", url);
   } else if (rememberHistory && view && merchant) {
     history.replaceState(null, "", urlFor(view.id, merchant.id));
@@ -259,7 +267,7 @@ function install(data, shop, {newConversation = false, rememberHistory = false, 
     viewedMandates = "";
     for (const row of messageRows.splice(0)) row.node.remove();
   }
-  if (!telegramLinked && shop.id !== "show-room") storage(shop.id, data.id);
+  if (!telegramLinked && !data.issued_plan && shop.id !== "show-room") storage(shop.id, data.id);
   setMerchant(shop);
   apply(data, true);
 }
@@ -271,7 +279,9 @@ async function boot({newChat = false} = {}) {
   $("retry-chat").hidden = true;
   const params = new URLSearchParams(location.search);
   const desired = params.get("shop") || (miniApp ? "quiet" : null);
-  const explicit = newChat ? null : params.get("chat");
+  const start = params.get("start");
+  const explicit = newChat || start ? null : params.get("chat");
+  telegramLinked = false;
   firstChatWasExplicit = Boolean(explicit);
   retryWithNewChat = false;
   try {
@@ -280,7 +290,7 @@ async function boot({newChat = false} = {}) {
     shops = catalog.shops;
     $("show-nav").hidden = !catalog.show;
     let data = null;
-    if (miniApp) {
+    if (miniApp && !start) {
       const session = await request("/api/tg/chat", {shop: desired, init_data: telegram?.initData || ""});
       telegramLinked = session.linked;
       data = session.chat || null;
@@ -299,7 +309,9 @@ async function boot({newChat = false} = {}) {
     const selected = data?.shop || desired || shops.find(shop => shop.id === "quiet")?.id || shops[0]?.id;
     const shop = shops.find(item => item.id === selected);
     if (!shop) throw new Error("Продавец не найден");
-    if (!data) {
+    if (start) {
+      data = await request("/api/chats", {shop: shop.id, start});
+    } else if (!data) {
       data = await (newChat ? request("/api/chats", {shop: shop.id}) : savedOrNew(shop.id));
     }
     if (revision !== generation) return;
@@ -316,13 +328,26 @@ async function boot({newChat = false} = {}) {
   }
 }
 
+function paymentCheckActive(seconds) {
+  const url = paymentLink()?.url.href || "";
+  const now = Date.now();
+  if (url !== paymentCheckUrl) {
+    paymentCheckUrl = url;
+    paymentCheckUntil = now + 600_000;
+  }
+  if (Number.isFinite(seconds)) paymentCheckUntil = Math.min(paymentCheckUntil, now + seconds * 1000);
+  return Boolean(url) && now < paymentCheckUntil;
+}
+
 async function refresh() {
-  if (!view || busy || reading || document.hidden) return;
+  if (!view || busy || reading) return;
+  const check = paymentCheckActive();
+  if (document.hidden && !check) return;
   reading = true;
   const id = view.id;
   const active = revision;
   try {
-    const data = await request(chatPath(id));
+    const data = await (check ? request(chatPath(id) + "/check", {}) : request(chatPath(id)));
     if (view?.id === id && data.id === id && active === revision && !busy) apply(data);
   } catch {
     // The latest confirmed chat remains visible while a background request fails.
@@ -383,11 +408,17 @@ async function restart(shop = merchant, switchShop = false) {
 }
 
 function apply(data, scroll = false) {
-  if (view === null || view.id !== data.id || JSON.stringify(view) !== JSON.stringify(data)) {
-    view = data;
+  const {payment_check_seconds, ...state} = data;
+  const changed = view === null || view.id !== state.id || JSON.stringify(view) !== JSON.stringify(state);
+  view = state;
+  paymentCheckActive(payment_check_seconds);
+  if (changed) {
     renderHistory();
     renderQuick();
     renderSheet();
+    $("open-plan-label").textContent = planTitle();
+    $("open-plan").hidden = !view.plan;
+    if (!view.plan && sheet.open && $("shop-options").hidden) sheet.close();
     $("composer").hidden = Boolean(view.closed);
     $("chat-closed").hidden = !view.closed;
     setBusy(busy);
@@ -430,7 +461,7 @@ function planLine() {
   const plan = view.plan;
   const parts = view.schedule?.length ? view.schedule
     : (plan.parts || []).map((part, stage_index) => ({
-      name: part.name, amount: part.remaining, when: part.when, stage_index,
+      name: part.name, amount: part.remaining, when: part.when, service_day: part.date, stage_index,
     })).filter(part => part.amount);
   const first = {
     name: parts.length ? "Первый платёж" : plan.name, amount: plan.now, status: view.payment_status,
@@ -477,7 +508,8 @@ function paymentLink() {
     const local = url.origin === location.origin && /^\/demo\/checkout\/[a-f0-9]{32}$/.test(url.pathname);
     if (!local && (url.protocol !== "https:" || !/^https:\/\//i.test(view.payment_url))) return null;
     if (local && framed) url.searchParams.set("surface", "embed");
-    return {url, local};
+    if (local && presentation) url.searchParams.set("presentation", "1");
+    return {url};
   } catch {
     return null;
   }
@@ -488,20 +520,13 @@ function paymentRow(link) {
   const part = view.payment_part || fallback || {name: view.plan?.name || "Оплата", amount: view.plan?.now};
   const item = node("a", "rowi");
   item.href = link.url.href;
-  if (!link.local || framed) {
-    item.target = "_blank";
-    item.rel = "noopener noreferrer";
-  }
+  item.target = "_blank";
+  item.rel = "noopener";
+  item.setAttribute("aria-describedby", "payment-note");
   if (telegram) {
     item.addEventListener("click", event => {
       event.preventDefault();
-      paymentOpened = true;
       telegram.openLink(link.url.href);
-    });
-  } else if (link.local && presentation && framed) {
-    item.addEventListener("click", event => {
-      event.preventDefault();
-      notifyParent("buyer:checkout", {url: link.url.pathname + link.url.search});
     });
   }
   const text = rowWithIcon(item, "card", part.name, "", true);
@@ -533,13 +558,13 @@ function renderHistory() {
     messageRows.push({...item, node: row});
   }
 
-  const showPlan = Boolean(view.plan && (view.has_selection ?? (messages.length > 1)));
+  const showPlan = Boolean(view.plan && (view.issued_plan || (view.has_selection ?? (messages.length > 1))));
   const calc = historyBlock("history-plan");
   calc.hidden = !showPlan;
   if (showPlan) {
     replaceWhenChanged(calc, [view.plan, view.schedule, view.payment_status, view.received, currentAmount()], () => {
       const section = node("section", "calc");
-      section.setAttribute("aria-label", "Расчёт плана");
+      section.setAttribute("aria-label", planTitle());
       const received = Boolean(view.received);
       section.append(node("span", "cap", received ? "Получено" : "Сейчас"),
         largeAmount(received ? view.received : currentAmount()),
@@ -581,7 +606,12 @@ function renderHistory() {
   const link = paymentLink();
   payment.hidden = !link;
   replaceWhenChanged(payment, [link?.url.href, view.payment_part, view.schedule?.find(part => part.status === "pending"), view.plan?.name, view.plan?.now],
-    () => link ? [paymentRow(link)] : []);
+    () => {
+      if (!link) return [];
+      const note = node("p", "muted small payment-note", paymentNote);
+      note.id = "payment-note";
+      return [paymentRow(link), note];
+    });
 
   const restoreOrder = firstPaid() && (link || mandates.some(item => item.reminded));
   const tail = messageRows.at(-1)?.node || null;
@@ -605,8 +635,8 @@ function permissionKey(items = pendingMandates()) {
 }
 
 function openSheet(target = null) {
-  if (!view) return;
-  $("plan-title").textContent = target === "shops" ? "Другой продавец" : "План оплаты";
+  if (!view || (target !== "shops" && !view.plan)) return;
+  $("plan-title").textContent = target === "shops" ? "Другой продавец" : planTitle();
   $("shop-options").hidden = target !== "shops";
   $("plan-content").hidden = target === "shops";
   clearErrors();
@@ -659,7 +689,7 @@ function renderQuick() {
   replaceWhenChanged(control, [view.id, view.closed, items, view.offer_id, view.consent,
     view.invoice_requested, view.suggest_stages, view.suggest_dates, view.slot, free, view.order_id,
     view.messages?.length === 1, view.payment_status, Boolean(view.payment_url), view.handoffs,
-    movable], () => {
+    view.actions, view.issued_plan, merchant?.consultation_required, movable], () => {
     if (view.closed) return telegramLinked ? [] : [chip("Начать заново", () => restart())];
     const buttons = [];
     if (items.length) {
@@ -677,22 +707,22 @@ function renderQuick() {
         }
       }
       if (presentation && view.consent?.auto) {
-        buttons.unshift(chip("Согласен с условиями, получить ссылку", async () => {
-          const confirmed = await run({
-            op: "confirm", email: "show@example.com", mode: "auto", offer_id: view.offer_id,
-          });
-          const link = confirmed ? paymentLink() : null;
-          if (link?.local) notifyParent("buyer:checkout", {url: link.url.pathname + link.url.search});
-        }));
+        buttons.unshift(chip("Согласен с условиями, получить ссылку", () => run({
+          op: "confirm", email: "show@example.com", mode: "auto", offer_id: view.offer_id,
+        })));
       }
-    } else if (view.suggest_stages && !view.order_id) {
-      buttons.push(...stageChips());
-    } else if (view.suggest_dates && !view.slot && !view.order_id && !view.handoffs?.length) {
-      buttons.push(...dateChips(free.slice(0, 2)));
-      if (free.length > 2) buttons.push(chip("Все даты", () => openSheet("selection-title"), {command: false}));
-    } else if (view.messages?.length === 1) {
-      buttons.push(chip("Посчитать оплату", () => sendText("Посчитайте оплату")));
-      buttons.push(chip("Нужен счёт", () => requestInvoice()));
+    } else if (view.actions?.length) {
+      buttons.push(...view.actions.map(({text, value}) => chip(text, () => sendText(value))));
+    } else if (!view.issued_plan && (!merchant.consultation_required || view.plan)) {
+      if (view.suggest_stages && !view.order_id) {
+        buttons.push(...stageChips());
+      } else if (view.suggest_dates && !view.slot && !view.order_id && !view.handoffs?.length) {
+        buttons.push(...dateChips(free.slice(0, 2)));
+        if (free.length > 2) buttons.push(chip("Все даты", () => openSheet("selection-title"), {command: false}));
+      } else if (view.messages?.length === 1) {
+        buttons.push(chip("Посчитать оплату", () => sendText("Посчитайте оплату")));
+        buttons.push(chip("Нужен счёт", () => requestInvoice()));
+      }
     }
     if (view.payment_url || view.payment_status === "pending") {
       buttons.push(chip("Проверить оплату", () => run({op: "check"})));
@@ -727,7 +757,7 @@ function renderTotal() {
 
 function renderSelection() {
   const selection = $("selection");
-  selection.hidden = view.closed || view.plan_status === "cancel_requested" ||
+  selection.hidden = Boolean(view.issued_plan) || view.closed || view.plan_status === "cancel_requested" ||
     (view.plan_status === "active" && view.payment_status !== "canceled") || Boolean(view.handoffs?.length);
   replaceWhenChanged($("service-options"), [merchant.id, view.plan?.stage, view.has_selection], () => {
     if (merchant.stages.length < 2) return [];
@@ -952,26 +982,16 @@ window.addEventListener("popstate", () => {
 window.addEventListener("message", event => {
   if (presentation && event.source === parent && event.origin === location.origin && event.data?.type === "buyer:refresh") refresh();
 });
-function resumeChat() {
-  if (document.hidden) return;
-  if (paymentOpened && view && !busy) {
-    paymentOpened = false;
-    run({op: "check"});
-  } else {
-    refresh();
-  }
-}
-
 if (telegram) {
   const paper = getComputedStyle(document.documentElement).getPropertyValue("--paper").trim();
   if (telegram.isVersionAtLeast?.("6.9") !== false) telegram.setHeaderColor(paper);
   telegram.setBackgroundColor(paper);
   telegram.ready();
   telegram.expand();
-  telegram.onEvent("activated", resumeChat);
-  window.addEventListener("focus", resumeChat);
+  telegram.onEvent("activated", refresh);
 }
 
-document.addEventListener("visibilitychange", resumeChat);
+window.addEventListener("focus", refresh);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 setInterval(refresh, 4000);
 boot();

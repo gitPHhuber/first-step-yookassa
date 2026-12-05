@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from bot_api import issue_bot_key
-from config import Shop, shop_rules
+from config import FollowupOffer, Shop, shop_rules
 from model import ModelLimit
 from payments import TOOLS, Gateway, MCPError
 from seller import authorize, owner_digest, require_basic, set_seller_cookie
@@ -36,6 +36,7 @@ BotToken = Annotated[str, StringConstraints(min_length=12, max_length=256, patte
 
 class ManagedBot(BaseModel):
     token: BotToken
+    mode: Literal["managed", "external"] = "managed"
 
 
 def bot_profile(token):
@@ -59,7 +60,11 @@ class Draft(BaseModel):
     require_link_approval: bool = False
     require_auto_approval: bool = False
     large_payment_rub: Annotated[int, Field(strict=True, ge=1, le=1_000_000_000)] = 100_000
+    consultation_required: bool = False
+    followup_hour: Annotated[int, Field(strict=True, ge=0, le=23)] = 11
+    followup_offer: FollowupOffer = Field(default_factory=FollowupOffer)
     telegram_bot_token: BotToken | None = None
+    telegram_bot_mode: Literal["managed", "external"] = "managed"
     telegram_chat_id: Annotated[str, StringConstraints(pattern=r"^-?[1-9][0-9]{0,15}$")] | None = None
 
 
@@ -84,6 +89,10 @@ def error_fields(errors: list[dict]) -> dict[str, str]:
             fields[name] = "Укажите целую сумму от 1 до 1 000 000 000 ₽."
         elif name == BOT_FIELD:
             fields[name] = "Вставьте токен бота целиком."
+        elif name == "followup_offer":
+            fields["offer_kind"] = "Проверьте размер и срок скидки или текст подарка."
+        elif name == "followup_hour":
+            fields[name] = "Укажите час от 0 до 23."
         elif name == "telegram_chat_id":
             fields[name] = "Укажите номер чата Telegram цифрами."
     return fields
@@ -193,7 +202,7 @@ def connect_router(service, model, password, public_origin):
 
         bot_username = None
         if form.telegram_bot_token:
-            if not base_origin.startswith("https://"):
+            if form.telegram_bot_mode == "managed" and not base_origin.startswith("https://"):
                 return JSONResponse({"fields": {BOT_FIELD: BOT_HTTPS}}, status_code=422)
             with service.store.lock, service.store.db() as db:
                 if bot_used(db, form.telegram_bot_token):
@@ -204,7 +213,7 @@ def connect_router(service, model, password, public_origin):
                 return JSONResponse({"fields": {BOT_FIELD: BOT_BAD}}, status_code=422)
 
         id_ = "shop_" + uuid4().hex
-        known = form.model_dump(exclude={"token", "text", BOT_FIELD}, exclude_none=True)
+        known = form.model_dump(exclude={"token", "text", BOT_FIELD, "telegram_bot_mode"}, exclude_none=True)
         specified = known.keys() & form.model_fields_set
         warnings = [] if FISCAL <= specified else [RECEIPT_WARNING]
 
@@ -263,7 +272,8 @@ def connect_router(service, model, password, public_origin):
             if bot_username:
                 db.execute(
                     "INSERT INTO buyer_tg_bots(shop,token,username,origin) VALUES(?,?,?,?)",
-                    (id_, form.telegram_bot_token, bot_username, base_origin),
+                    (id_, form.telegram_bot_token, bot_username,
+                     base_origin if form.telegram_bot_mode == "managed" else None),
                 )
         return JSONResponse({
             "rules": shop.model_dump(mode="json"), "id": id_, "owner": owner, "tools": tools, "warnings": warnings,
@@ -317,11 +327,14 @@ def connect_router(service, model, password, public_origin):
         embed_path = f"/embed?shop={id_}"
         if bot:
             start_bot = getattr(service, "start_buyer_bot", None)
-            if start_bot:
+            if start_bot and bot["origin"]:
                 start_bot(id_, bot["token"], bot["origin"])
+            elif start_bot:
+                start_bot(id_, bot["token"], origin, managed=False)
         response = JSONResponse({
             **({"telegram_url": f"https://t.me/{bot['username']}"} if bot else {}),
             **({"bot_key": bot_key} if bot_key else {}),
+            "telegram_mode": "external" if bot and not bot["origin"] else "managed",
             "tg_url": f"{origin}/tg?shop={id_}", "shop": id_,
             "chat_path": chat_path, "embed_path": embed_path, "seller_path": "/seller",
             "chat_url": origin + chat_path, "embed_url": origin + embed_path,
@@ -339,10 +352,14 @@ def connect_router(service, model, password, public_origin):
         permitted_shop(request, shop)
         with service.store.db() as db:
             merchant = db.execute("SELECT id FROM merchants WHERE id=? AND enabled=1", (shop,)).fetchone()
-            bot = db.execute("SELECT username FROM buyer_tg_bots WHERE shop=?", (shop,)).fetchone()
+            bot = db.execute("SELECT username,origin FROM buyer_tg_bots WHERE shop=?", (shop,)).fetchone()
+        username = bot["username"] if bot else getattr(service, "buyer_username", lambda _: None)(shop)
+        origin = public_origin(request)
         return {
-            "shop": shop, "tg_url": f"{public_origin(request)}/tg?shop={shop}", "managed_configurable": bool(merchant),
-            "telegram_url": f"https://t.me/{bot['username']}" if bot else None,
+            "shop": shop, "tg_url": f"{origin}/tg?shop={shop}", "managed_configurable": bool(merchant),
+            "telegram_url": f"https://t.me/{username}" if username else None,
+            "telegram_mode": "external" if bot and not bot["origin"] else "managed",
+            "chat_url": f"{origin}/?shop={shop}", "embed_url": f"{origin}/embed?shop={shop}",
         }
 
     @router.post("/api/seller/telegram/{shop}/key")
@@ -355,7 +372,7 @@ def connect_router(service, model, password, public_origin):
     def managed_bot(shop: str, data: ManagedBot, request: Request):
         permitted_shop(request, shop)
         base = public_origin(request)
-        if not base.startswith("https://"):
+        if data.mode == "managed" and not base.startswith("https://"):
             raise HTTPException(422, BOT_HTTPS)
         try:
             username = bot_profile(data.token)
@@ -367,9 +384,11 @@ def connect_router(service, model, password, public_origin):
             if bot_used(db, data.token) or db.execute("SELECT 1 FROM buyer_tg_bots WHERE shop=?", (shop,)).fetchone():
                 raise HTTPException(409, BOT_BUSY)
             db.execute("INSERT INTO buyer_tg_bots(shop,token,username,origin) VALUES(?,?,?,?)",
-                       (shop, data.token, username, base))
-        if service.start_buyer_bot:
+                       (shop, data.token, username, base if data.mode == "managed" else None))
+        if service.start_buyer_bot and data.mode == "managed":
             service.start_buyer_bot(shop, data.token, base)
-        return {"telegram_url": f"https://t.me/{username}"}
+        elif service.start_buyer_bot:
+            service.start_buyer_bot(shop, data.token, base, managed=False)
+        return {"telegram_url": f"https://t.me/{username}", "telegram_mode": data.mode}
 
     return router

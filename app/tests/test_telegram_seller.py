@@ -2,8 +2,10 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from config import load_shops
 from service import MOSCOW, Store
 from telegram_seller import (
     INVALID_CONFIRMATION,
@@ -12,6 +14,7 @@ from telegram_seller import (
     TelegramTransport,
     seller_notifications,
 )
+from treatment import PlanDraft
 
 
 class SellerTelegramTests(unittest.TestCase):
@@ -22,6 +25,49 @@ class SellerTelegramTests(unittest.TestCase):
         self.store.initialize()
         self.now = datetime(2027, 3, 10, 10, tzinfo=MOSCOW).timestamp()
         self.refund = "f" * 32
+
+    def test_staff_plan_confirms_once_from_original_private_chat(self):
+        service = SimpleNamespace(
+            store=self.store, now=lambda: self.now, model=Mock(configured=True),
+            shops=load_shops(Path(__file__).resolve().parents[1] / "shops"),
+            buyer_username=lambda shop: "firststep_test_bot",
+        )
+        raw = PlanDraft.model_validate({
+            "patient": "Анна", "doctor": "Смирнов", "service": "имплантация", "total": 340000,
+            "stages": [{"name": "Операция", "date": "2027-03-10"}, {"name": "Коронки", "date": "2027-06-10"}],
+        })
+        chat = {"id": 45, "type": "private"}
+        updates = [{"update_id": 1, "message": {"chat": chat, "from": {"id": 45}, "message_id": 7,
+                                              "text": "/plan Анне имплантация 340 тысяч"}}]
+        messages = []
+
+        def transport(method, payload):
+            if method == "getUpdates":
+                return updates
+            if method == "sendMessage":
+                messages.append(payload)
+                return {"message_id": 10 + len(messages)}
+            return True
+
+        bot = TelegramSeller(self.store, lambda: {"quiet": 45}, lambda _: [], Mock(),
+                             transport, service.now, plan_service=service, plan_origin="https://pay.example")
+        bot.initialize()
+        with patch("telegram_seller.parse_plan", return_value=raw):
+            bot.poll_once()
+        with self.store.db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM treatment_plans").fetchone()[0], 0)
+        code = messages[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        for update_id, message_id in ((2, 12), (3, 11), (4, 11)):
+            updates.append({"update_id": update_id, "callback_query": {
+                "id": str(update_id), "data": code, "from": {"id": 45},
+                "message": {"chat": chat, "message_id": message_id},
+            }})
+        bot.poll_once()
+        with self.store.db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM treatment_plans").fetchone()[0], 1)
+        self.assertEqual(len(messages), 2)
+        self.assertIn("https://t.me/firststep_test_bot?start=", messages[1]["text"])
+        self.assertIn("https://pay.example/?shop=quiet&start=", messages[1]["text"])
 
     def test_seller_refund_callback_is_linked_to_original_chat_and_message(self):
         updates = []

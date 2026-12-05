@@ -177,9 +177,83 @@ class BuyerTelegramTests(unittest.TestCase):
             self.assertEqual(fake.polls[-1]["offset"], 1)
             self.assertEqual(len(self.view(stand)["messages"]), 3)
             self.assertEqual(len(fake.sent), 1)
+            with stand.store.db(write=True) as db:
+                db.execute("DROP TABLE buyer_tg_events")
+            stand.store.initialize()
+            bot.notify()
+            self.assertEqual(len(fake.sent), 1)
             warm_transport = FakeTelegram()
             warm = self.open_bot(stand, warm_transport, "warm")
             warm_transport.message("Какие есть пакеты?")
             warm.poll_once()
             self.assertNotEqual(self.view(stand)["id"], self.view(stand, shop="warm")["id"])
             self.assertEqual(warm_transport.polls[0]["offset"], 0)
+
+    def test_api_bot_gets_payment_and_follow_updates_once(self):
+        with Stand() as stand:
+            fake = FakeTelegram()
+            bot = TelegramBuyer(stand.app.state.dialog, "quiet", ORIGIN, fake, managed=False)
+            key = http(stand.client.post("/api/seller/telegram/quiet/key", auth=AUTH))["bot_key"]
+            headers = {"Authorization": f"Bearer {key}", "Host": "shop.example.test", "X-Forwarded-Proto": "https"}
+
+            def turn(**action):
+                result = http(stand.client.post("/api/bot/turn", json={"chat_id": str(CHAT), **action}, headers=headers))
+                return result["messages"]
+
+            def callback(messages, label):
+                return next(b.get("callback", b.get("callback_data")) for msg in messages
+                            for row in msg.get("buttons", msg.get("reply_markup", {}).get("inline_keyboard", []))
+                            for b in row if b["text"] == label)
+
+            def follow(action=None, chat=None):
+                path = "/api/show?follow=tg"
+                if action:
+                    return http(stand.client.post(path, auth=AUTH, json={"action": action, "chat": chat}))
+                return http(stand.client.get(path, auth=AUTH))
+
+            self.assertEqual(stand.client.get("/api/show?follow=tg").status_code, 401)
+            self.assertIsNone(follow()["chat_id"])
+            turn(text="/start")
+            chat = follow()["chat_id"]
+            text = "Сколько стоит операция?"
+            choices = turn(text=text)
+            self.assertEqual(follow()["view"]["messages"][-2]["text"], text)
+            turn(callback=callback(choices, "10 марта"))
+            methods = turn(text="buyer@example.test")
+            turn(callback=callback(methods, "Согласен · с сохранением карты"))
+            view = self.view(stand)
+            checkout(stand, view["payment_url"], "4642", True)
+
+            def automatic_check():
+                with stand.service.chat_time(chat):
+                    now = stand.service.now()
+                stand.service.set_chat_time(chat, now + 5)
+                stand.app.state.sales.tick(chat)
+                before = len(fake.sent)
+                bot.notify()
+                self.assertEqual(len(fake.sent), before + 1)
+                bot.notify()
+                self.assertEqual(len(fake.sent), before + 1)
+
+            automatic_check()
+            self.assertIn("Оплата 20 000 ₽ прошла", fake.sent[-1]["text"])
+            self.assertIn("Чеки: ", fake.sent[-1]["text"])
+            turn(callback=callback(fake.sent[-1:], "Подтвердить разрешения"))
+            follow("stage", chat)
+            follow("tomorrow", chat)
+            bot.notify()
+            self.assertIn("Завтра должно пройти списание", fake.sent[-1]["text"])
+            turn(callback=callback(fake.sent[-1:], "Да, списать 100 000 ₽ 7 марта"))
+            follow("due", chat)
+            bot.notify()
+            self.assertIn("Банк отклонил списание", fake.sent[-1]["text"])
+            self.assertTrue(self.button(fake, "Запасная ссылка"))
+            checkout(stand, self.view(stand)["payment_url"], "4444", False)
+            automatic_check()
+            self.assertIn("Доплата 100 000 ₽ прошла", fake.sent[-1]["text"])
+            self.assertIn("Чеки: ", fake.sent[-1]["text"])
+            self.assertEqual(follow()["view"]["received"], 120000)
+            self.assertFalse(fake.polls)
+            self.assertIsNone(http(stand.client.get("/api/show", auth=AUTH))["chat_id"])
+            turn(text="/start")
+            self.assertNotEqual(follow()["chat_id"], chat)

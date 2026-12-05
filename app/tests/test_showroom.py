@@ -3,6 +3,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from config import load_shops
+from dialog import Dialog
 from service import HERE, moscow_day
 from showroom import HACKATHON_MCP, SHOW, Showroom
 from tests.stand import AUTH, Stand
@@ -20,7 +21,7 @@ class ShowroomTests(unittest.TestCase):
                 disabled.initialize()
                 self.assertFalse(disabled.enabled)
             with patch.dict("os.environ", {"YOOKASSA_TEST_SHOW": "1"}):
-                live = Showroom(service, None, HACKATHON_MCP, lambda scene: scene, lambda scene: scene)
+                live = Showroom(service, None, HACKATHON_MCP, lambda scene: scene, lambda scene: Dialog(scene, 30))
                 live.initialize()
             self.assertTrue(live.snapshot()["live"])
             self.assertFalse(live.scene_service.demo)
@@ -65,11 +66,15 @@ class ShowroomTests(unittest.TestCase):
             chat = scene["chat_id"]
             self.assertEqual(scene["date"], "2027-03-05")
             self.assertEqual(scene["plan_total"], 340_000)
-            self.assertEqual(scene["events"], [])
+            self.assertEqual(scene["opening"]["patient"], "Анна Соколова")
+            self.assertEqual(scene["events"][0]["label"], "Разобрала план из строки администратора")
             self.assertEqual(stand.client.post("/api/chats", json={"shop": "show-room"}).status_code, 404)
             self.assertEqual(stand.client.get(f"/api/chats/{chat}").status_code, 401)
             self.assertEqual(stand.client.get(f"/api/seller?chat={chat}").status_code, 404)
-            self.assertIn("340 тысяч", self.view(stand, chat)["messages"][-1]["text"])
+            self.assertIn("340 000 ₽", self.view(stand, chat)["messages"][0]["text"])
+            self.action(stand, "followup", chat)
+            self.assertTrue(any("340 тысяч" in item["text"] for item in self.view(stand, chat)["messages"]
+                                if item["role"] == "user"))
             self.action(stand, "quote", chat)
             proposed = self.view(stand, chat)
             self.assertEqual(proposed["plan"]["total"], 340_000)

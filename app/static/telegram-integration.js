@@ -1,5 +1,34 @@
 "use strict";
 
+function shareQr(text, label) {
+  const {QrCode, QrSegment} = qrcodegen;
+  const qr = QrCode.encodeSegments(QrSegment.makeSegments(text), QrCode.Ecc.MEDIUM, 1, 40, -1, false);
+  const border = 4;
+  const size = qr.size + 2 * border;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "share-qr");
+  svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+  svg.setAttribute("shape-rendering", "crispEdges");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", label);
+  const background = document.createElementNS(ns, "rect");
+  background.setAttribute("width", "100%");
+  background.setAttribute("height", "100%");
+  background.setAttribute("fill", "#fff");
+  const modules = document.createElementNS(ns, "path");
+  let path = "";
+  for (let y = 0; y < qr.size; y += 1) {
+    for (let x = 0; x < qr.size; x += 1) {
+      if (qr.getModule(x, y)) path += `M${x + border},${y + border}h1v1h-1z`;
+    }
+  }
+  modules.setAttribute("fill", "#101214");
+  modules.setAttribute("d", path);
+  svg.append(background, modules);
+  return svg;
+}
+
 function showTelegramIntegration(section, settings, shopNames = null) {
   function element(tag, text = "", className = "") {
     const node = document.createElement(tag);
@@ -56,8 +85,11 @@ function showTelegramIntegration(section, settings, shopNames = null) {
     return result;
   }
 
-  const title = element("h2", "Встроить в Telegram-бот", "h2");
+  const title = element("h2", "Где помощник отвечает", "h2");
+  const telegramTitle = element("h3", "Telegram-бот", "h3");
   const rows = element("ul", "", "rows plain telegram-rows");
+  const fallback = element("details", "", "fold");
+  fallback.hidden = !shopNames;
   const status = element("p", "", "small muted");
   status.setAttribute("role", "status");
   const selector = shopNames ? element("label", "Магазин ", "label") : null;
@@ -72,19 +104,12 @@ function showTelegramIntegration(section, settings, shopNames = null) {
     selector.append(select);
     select.addEventListener("change", load);
   }
-  section.replaceChildren(title, ...[selector].filter(Boolean), rows, status);
+  section.replaceChildren(title, ...[selector].filter(Boolean), telegramTitle, rows, status, fallback);
   section.hidden = false;
 
   function draw(config) {
     rows.replaceChildren();
     const base = "/api/seller/telegram/" + encodeURIComponent(config.shop);
-
-    const url = element("input", "", "field");
-    url.value = config.tg_url;
-    url.readOnly = true;
-    url.setAttribute("aria-label", "Ссылка мини-приложения");
-    row("Кнопка в меню", "В BotFather задайте ссылку кнопки «Оплата по частям».",
-      button("Копировать ссылку", () => copy(url.value, url)), url);
 
     const details = element("details", "", "fold telegram-details");
     details.append(element("summary", "Пример запроса и ключ"));
@@ -111,12 +136,12 @@ function showTelegramIntegration(section, settings, shopNames = null) {
         showKey(result.bot_key);
         status.textContent = "Новый ключ готов. Прежний ключ больше не действует.";
       }), keyPanel);
-    row("Вызов из вашего кода", "Передавайте сообщения в API с ключом магазина.", null, details);
-
     if (config.telegram_url) {
-      const link = element("a", "Открыть бота", "link small");
+      const link = element("a", "Открыть в Telegram", "link small");
       link.href = config.telegram_url;
-      row("Бот под нашим управлением", "Токен подключён.", link);
+      const qr = shareQr(config.telegram_url, "QR-код Telegram-бота");
+      const mode = config.telegram_mode === "external" ? "Вызов из вашего кода" : "Бот под нашим управлением";
+      row(mode, "Токен подключён.", link, qr);
     } else {
       const token = element("input", "", "field");
       token.type = "password";
@@ -125,13 +150,22 @@ function showTelegramIntegration(section, settings, shopNames = null) {
       token.setAttribute("aria-label", "Токен бота Telegram");
       token.maxLength = 256;
       if (config.managed_configurable) {
-        row("Бот под нашим управлением", "Вставьте токен отдельного бота.",
+        const mode = element("select", "", "field");
+        mode.setAttribute("aria-label", "Способ подключения бота");
+        for (const [value, label] of [["managed", "Передать управление ботом"], ["external", "Только исходящие сообщения"]]) {
+          const option = element("option", label);
+          option.value = value;
+          mode.append(option);
+        }
+        const settings = element("div");
+        settings.append(mode, token);
+        row("Подключить Telegram-бот", "Для существующего бота можно включить только исходящие сообщения.",
           button("Подключить", async () => {
             if (!token.value.trim()) throw new Error("Введите токен бота Telegram.");
-            const result = await request(base + "/managed", {token: token.value.trim()});
+            const result = await request(base + "/managed", {token: token.value.trim(), mode: mode.value});
             draw({...config, bot_key: keyField.value, ...result});
             status.textContent = "Бот подключён.";
-          }), token);
+          }), settings);
       } else {
         const env = element("input", "", "field");
         env.value = "BUYER_TG_BOT_TOKEN=";
@@ -141,12 +175,34 @@ function showTelegramIntegration(section, settings, shopNames = null) {
           button("Копировать", () => copy(env.value, env)), env);
       }
     }
+    const url = element("input", "", "field");
+    url.value = config.tg_url;
+    url.readOnly = true;
+    url.setAttribute("aria-label", "Ссылка мини-приложения");
+    row("Кнопка в меню", "В BotFather задайте ссылку кнопки «Оплата по частям».",
+      button("Копировать ссылку", () => copy(url.value, url)), url);
+    row("Вызов из вашего кода", "Передавайте сообщения в API с ключом магазина.", null, details);
+
+    if (shopNames && config.chat_url && config.embed_url) {
+      const site = element("a", "Открыть чат на сайте", "link");
+      site.href = config.chat_url;
+      const embed = element("input", "", "field");
+      embed.readOnly = true;
+      embed.setAttribute("aria-label", "Код для вставки на сайт");
+      embed.value = `<iframe src="${config.embed_url}" title="Чат оплаты" width="100%" height="740"></iframe>`;
+      const section = element("div");
+      section.append(site, shareQr(site.href, "QR-код чата на сайте"), embed,
+        button("Копировать код", () => copy(embed.value, embed)));
+      fallback.replaceChildren(element("summary", "Если бота нет"), section);
+      fallback.hidden = false;
+    }
   }
 
   async function load() {
     const shop = select.value;
     status.textContent = "";
     rows.replaceChildren();
+    fallback.hidden = true;
     try {
       const config = await request("/api/seller/telegram/" + encodeURIComponent(shop));
       if (select.value === shop) draw(config);

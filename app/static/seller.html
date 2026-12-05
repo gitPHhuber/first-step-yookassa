@@ -6,6 +6,7 @@
   <title>Кабинет продавца · Первый шаг</title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/seller.css">
+  <script src="/static/qrcodegen.js" defer></script>
   <script src="/static/telegram-integration.js" defer></script>
   <script src="/static/seller.js" defer></script>
 </head>
@@ -49,6 +50,23 @@
   <div id="seller-dashboard" hidden>
     <dl id="seller-money" class="figs"></dl>
     <p id="seller-economics" class="note"></p>
+    <details class="fold" id="seller-treatment" hidden>
+      <summary>Выдать план пациенту</summary>
+      <form class="seller-edit" id="seller-treatment-form" data-keep>
+        <label for="seller-treatment-shop">Магазин</label>
+        <select class="seller-input" id="seller-treatment-shop"></select>
+        <label for="seller-treatment-text">План после консультации</label>
+        <input class="seller-input" id="seller-treatment-text" maxlength="1600" required
+               placeholder="Анне Соколовой имплантация 340 тысяч, операция 10 марта, коронки 10 июня, врач Смирнов">
+        <div class="seller-actions">
+          <button type="submit" class="btn s">Разобрать план</button>
+          <button type="button" class="link" id="seller-treatment-manual">Заполнить вручную</button>
+        </div>
+      </form>
+      <form class="seller-edit" id="seller-treatment-draft" data-keep hidden></form>
+      <p class="seller-status" id="seller-treatment-status" role="status" hidden></p>
+      <ul class="plain" id="seller-treatment-list"></ul>
+    </details>
     <section class="block" aria-labelledby="seller-queue-title">
       <div class="block-head"><h2 class="h2" id="seller-queue-title">Ждёт вашей кнопки</h2><span class="count" id="seller-queue-count"></span></div>
       <ul class="rows plain" id="seller-queue"></ul>
@@ -59,6 +77,7 @@
     </section>
     <section class="block" id="seller-telegram" hidden></section>
     <section class="block seller-secondary" aria-label="Детали работы магазина">
+      <details class="fold"><summary>Расход на модель</summary><div id="seller-model-conversations"></div></details>
       <details class="fold"><summary>Журнал вызовов MCP</summary><div id="seller-log"></div></details>
       <details class="fold"><summary>Доплаты и даты этапов</summary><div id="seller-parts"></div></details>
       <details class="fold"><summary>История возвратов и проверок</summary><div id="seller-history"></div></details>

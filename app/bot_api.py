@@ -55,11 +55,12 @@ class BotTurn(BaseModel):
     chat_id: str = Field(min_length=1, max_length=128)
     text: str | None = Field(default=None, min_length=1, max_length=1200)
     callback: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    start: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
     @model_validator(mode="after")
     def one_action(self):
-        if (self.text is None) == (self.callback is None):
-            raise ValueError("Передайте сообщение или код кнопки")
+        if sum(field is not None for field in (self.text, self.callback, self.start)) != 1:
+            raise ValueError("Передайте текст, код кнопки или код плана")
         return self
 
 
@@ -99,13 +100,17 @@ def bot_router(dialog, web_app_tokens):
                 raise HTTPException(400, "Проверьте адрес сервиса") from None
             bot = TelegramDialog(dialog, shop, origin)
             # Telegram user IDs share the conversation with the Mini App.
-            chat = int(data.chat_id) if re.fullmatch(r"[1-9][0-9]{0,15}", data.chat_id) else "api:" + data.chat_id
-            reply = bot.respond(chat, data.text) if data.text is not None else bot.click(chat, data.callback)
+            chat = ("api:" + data.chat_id if not re.fullmatch(r"[1-9][0-9]{0,15}", data.chat_id)
+                    or int(data.chat_id) >= 2**52 else int(data.chat_id))
+            if data.start is not None:
+                reply = bot.start(chat, data.start)
+            else:
+                reply = bot.respond(chat, data.text) if data.text is not None else bot.click(chat, data.callback)
             if reply is None:
                 raise HTTPException(409, UNAVAILABLE)
-            _, messages, actions = reply
+            _, _, messages, _, _ = reply
             with store.db(write=True) as db:
-                bot.save_buttons(db, chat, actions)
+                bot.save_reply(db, reply)
         return {"messages": messages}
 
     @routes.post("/tg/chat")

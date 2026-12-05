@@ -151,6 +151,38 @@ class SellerTests(unittest.TestCase):
             https.post("/api/seller/session/clear")
             self.assertEqual(https.get("/api/seller").status_code, 401)
 
+    def test_model_conversations_show_measured_usage_and_outcomes_in_seller_scope(self):
+        rows = [
+            ("quiet-chat", "quiet", "ok", 100, 10, "0.015"),
+            ("quiet-chat", "quiet", "ok", 80, 5, "0.01"),
+            ("warm-chat", "warm", "ok", 70, 5, "0.035"),
+            ("scene-chat", "show-room", "ok", 1000, 100, "2"),
+        ]
+        with self.store.db(write=True) as db:
+            db.execute("INSERT INTO chats(id,shop,state) VALUES('left-chat','quiet',?)", ('{"closed":true}',))
+            db.execute("INSERT INTO chats(id,shop,state) VALUES('zero-chat','quiet',?)",
+                       (json.dumps({"created": 1, "history": [{"role": "user", "text": "Я подумаю"}]}),))
+            db.execute("INSERT INTO chats(id,shop,state) VALUES('empty-chat','quiet',?)",
+                       (json.dumps({"history": [{"role": "assistant", "text": "Здравствуйте"}]}),))
+            db.execute("INSERT INTO objections(chat_id,reason) VALUES('zero-chat','Нужно подумать')")
+            rows.append(("left-chat", "quiet", "no_usage", 0, 0, None))
+            db.executemany(
+                "INSERT INTO model_usage(chat_id,shop,status,input,output,cost_rub,created) VALUES(?,?,?,?,?,?,?)",
+                [(*row, self.model.clock() + i) for i, row in enumerate(rows)],
+            )
+        report = self.client.get("/api/seller", auth=ADMIN).json()["model_conversations"]
+        self.assertEqual((report["conversations"], report["average_tokens"], report["average_kopeks"]), (4, 67.5, 2))
+        latest = report["latest"]
+        self.assertEqual([row["outcome"] for row in latest], ["left", "handoff", "paid", "active"])
+        self.assertEqual((latest[2]["calls"], latest[2]["input"], latest[2]["output"], latest[2]["kopeks"]),
+                         (2, 180, 15, 2.5))
+        self.assertEqual((latest[-1]["calls"], latest[-1]["kopeks"]), (0, 0))
+        self.assertIsNone(latest[0]["kopeks"])
+        quiet = self.client.get("/api/seller", headers={"X-Seller-Key": QUIET_KEY}).json()["model_conversations"]
+        self.assertEqual({row["chat_id"] for row in quiet["latest"]}, {"quiet-chat", "left-chat", "zero-chat"})
+        scene = self.client.get("/api/seller?chat=scene-chat", auth=ADMIN).json()["model_conversations"]
+        self.assertEqual([row["chat_id"] for row in scene["latest"]], ["scene-chat"])
+
     def test_manager_can_gate_both_link_and_autocharge(self):
         data = self.client.get("/api/seller", auth=ADMIN).json()
         self.assertEqual({(item["id"], item["kind"]) for item in data["approvals"]},

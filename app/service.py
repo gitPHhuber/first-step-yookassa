@@ -6,6 +6,7 @@ import sqlite3
 import time
 from collections import defaultdict
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from threading import RLock
@@ -19,6 +20,7 @@ DAY = timedelta(days=1)
 CARD_DAY = 350_000
 CARD_MONTH = 700_000
 HERE = Path(__file__).resolve().parent
+CHAT_CLOCK = ContextVar("chat_clock", default=None)
 
 
 def rub(amount: int) -> str:
@@ -37,10 +39,34 @@ def at_ten(day: date) -> float:
     return datetime(day.year, day.month, day.day, 10, tzinfo=MOSCOW).timestamp()
 
 
-def quote(shop: Shop, stage: str, amount: int | None = None) -> dict:
+def quote(shop: Shop, stage: str, amount: int | None = None, *, treatment: dict | None = None) -> dict:
     selected = next((item for item in shop.stages if item.id == stage), None)
     if selected is None:
         return {"allowed": False, "reason": "Этот этап нельзя оплатить отдельно."}
+    if treatment is not None:
+        stages = treatment["stages"]
+        total = treatment["total"]
+        weights = [selected.price, *(part.price for part in selected.later)]
+        if len(stages) != len(weights):
+            return {"allowed": False, "reason": "Проверьте этапы плана."}
+        base = sum(weights)
+        prices = [total * weight // base for weight in weights]
+        prices[-1] += total - sum(prices)
+        minimum = max(1, (total * selected.minimum + base // 2) // base)
+        paid = minimum if amount is None else amount
+        if min(prices) < 1 or minimum > prices[0] or type(paid) is not int or not minimum <= paid <= total:
+            return {"allowed": False, "reason": "Сумма не подходит для оплаты по правилам клиники."}
+        parts = []
+        left = paid
+        for item, price in zip(stages, prices, strict=True):
+            used = min(left, price)
+            parts.append({"name": item["name"], "date": item["date"], "price": price, "remaining": price - used})
+            left -= used
+        return {
+            "allowed": True, "stage": selected.id, "name": parts[0]["name"], "now": paid, "total": total,
+            "remaining": total - paid, "minimum": minimum, "parts": parts, "currency": "RUB",
+            "treatment": {"total": total, "stages": [{k: item[k] for k in ("name", "date")} for item in stages]},
+        }
     paid = selected.minimum if amount is None else amount
     if type(paid) is not int or not selected.minimum <= paid <= selected.price:
         return {
@@ -71,7 +97,7 @@ def schedule(shop: Shop, offer: dict, slot: date, now: float) -> list[dict]:
     stages = []
     for index, part in enumerate(offer["parts"]):
         if part["remaining"]:
-            day = add_months(slot, part.get("months", 0))
+            day = date.fromisoformat(part["date"]) if "date" in part else add_months(slot, part.get("months", 0))
             name = part["name"] if index else f"Остаток за этап «{part['name']}»"
             stages.append({
                 "stage_index": index, "name": name, "service_day": day.isoformat(),
@@ -140,14 +166,43 @@ class Store:
         os.close(fd)
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript((HERE / "schema.sql").read_text())
+            adoption = "" if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='buyer_tg_events'"
+            ).fetchone() else EXISTING_TELEGRAM_EVENTS
+            db.executescript("BEGIN IMMEDIATE;\n" + (HERE / "schema.sql").read_text() + adoption + "\nCOMMIT;")
         with self.db(write=True) as db:
             for table, additions in MIGRATIONS.items():
                 existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
                 for name, definition in additions.items():
                     if name not in existing:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+            db.execute("CREATE INDEX IF NOT EXISTS model_usage_chat ON model_usage(chat_id, id)")
 
+
+EXISTING_TELEGRAM_EVENTS = """
+INSERT OR IGNORE INTO buyer_tg_events
+SELECT t.chat_id,'history:'||m.key
+FROM buyer_tg_chats t JOIN chats c ON c.id=t.chat_id, json_each(c.state,'$.history') m
+WHERE json_extract(m.value,'$.role')='assistant';
+
+INSERT OR IGNORE INTO buyer_tg_events
+SELECT t.chat_id,'payment:'||a.url FROM buyer_tg_chats t
+JOIN orders o ON o.chat_id=t.chat_id JOIN attempts a ON a.order_id=o.id WHERE a.url IS NOT NULL;
+
+INSERT OR IGNORE INTO buyer_tg_events
+SELECT t.chat_id,'receipt:'||r.id FROM buyer_tg_chats t
+JOIN orders o ON o.chat_id=t.chat_id JOIN receipts r ON r.order_id=o.id
+WHERE r.status='succeeded' AND r.number IS NOT NULL;
+
+INSERT OR IGNORE INTO buyer_tg_events
+SELECT t.chat_id,'mandate:'||m.id FROM buyer_tg_chats t
+JOIN orders o ON o.chat_id=t.chat_id JOIN mandates m ON m.part_id=o.id WHERE m.status='pending';
+
+INSERT OR IGNORE INTO buyer_tg_events
+SELECT t.chat_id,'reconfirm:'||m.id FROM buyer_tg_chats t
+JOIN orders o ON o.chat_id=t.chat_id JOIN mandates m ON m.part_id=o.id
+JOIN installments i ON i.id=o.id WHERE i.reminded=1 AND m.status='active';
+"""
 
 MIGRATIONS = {
     "plans": {"first_mode": "TEXT NOT NULL DEFAULT 'first'", "card_last4": "TEXT", "auto_disabled": "INTEGER NOT NULL DEFAULT 0"},
@@ -160,7 +215,7 @@ MIGRATIONS = {
     "orders": {"approval_needed": "TEXT"},
     "clock": {"origin": "REAL"},
     "model_usage": {"created": "REAL", "reserved_microrub": "INTEGER NOT NULL DEFAULT 0",
-                    "cost_usd": "TEXT", "cost_rub": "TEXT"},
+                    "cost_usd": "TEXT", "cost_rub": "TEXT", "chat_id": "TEXT", "operation": "TEXT"},
     "demo_operations": {"tenant": "TEXT NOT NULL DEFAULT ''", "card_last4": "TEXT"},
     "mcp_log": {"repeats": "INTEGER NOT NULL DEFAULT 1", "last_at": "REAL"},
 }
@@ -187,14 +242,37 @@ class Service:
         showroom = getattr(self, "showroom", None)
         return showroom.chat_id if showroom else None
 
+    def test_show_for(self, shop_id):
+        showroom = getattr(self, "showroom", None)
+        return (shop_id == "show-room" and getattr(self, "hackathon_show", False)
+                or shop_id == "quiet" and getattr(showroom, "live", False))
+
     def now(self) -> float:
         current = time.monotonic() - self.elapsed_since
+        clock = CHAT_CLOCK.get()
+        if clock and clock[0] is self:
+            return clock[1] + max(0, current - clock[2])
         if self.demo:
             with self.store.db() as db:
                 row = db.execute("SELECT stamp,origin FROM clock WHERE id=1").fetchone()
             if row:
                 return row["stamp"] + max(0, current - (row["origin"] or current))
         return current
+
+    @contextmanager
+    def chat_time(self, chat_id):
+        with self.store.db() as db:
+            clock = db.execute("SELECT stamp,origin FROM buyer_tg_clock WHERE chat_id=?", (chat_id,)).fetchone()
+        token = CHAT_CLOCK.set((self, clock["stamp"], clock["origin"]) if clock else None)
+        try:
+            yield
+        finally:
+            CHAT_CLOCK.reset(token)
+
+    def set_chat_time(self, chat_id, stamp):
+        with self.store.db(write=True) as db:
+            db.execute("INSERT INTO buyer_tg_clock VALUES(?,?,?) ON CONFLICT(chat_id) DO UPDATE "
+                       "SET stamp=excluded.stamp,origin=excluded.origin", (chat_id, stamp, time.time()))
 
     def initialize(self):
         self.store.initialize()
@@ -234,3 +312,12 @@ class Service:
         with self.store.db() as db:
             booked = {row["slot"] for row in db.execute("SELECT slot FROM bookings WHERE shop=?", (shop.id,))}
         return sorted(day for day in shop.slots if day >= today and day.isoformat() not in booked)
+
+    def slot_available(self, shop: Shop, slot: date, offer: dict) -> bool:
+        treatment = offer.get("treatment")
+        if not treatment:
+            return slot in self.available_slots(shop)
+        if slot < moscow_day(self.now()) or slot.isoformat() != treatment["stages"][0]["date"]:
+            return False
+        with self.store.db() as db:
+            return db.execute("SELECT 1 FROM bookings WHERE shop=? AND slot=?", (shop.id, slot.isoformat())).fetchone() is None

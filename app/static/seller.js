@@ -293,6 +293,210 @@ function renderPlans(data) {
   });
 }
 
+function startTreatmentEditor(shops) {
+  const section = get("treatment");
+  const form = get("treatment-form");
+  const select = get("treatment-shop");
+  const draft = get("treatment-draft");
+  const planPath = () => "/treatment/" + encodeURIComponent(select.value);
+  let settings;
+  let newlyIssued;
+
+  function planRow(plan) {
+    const row = el("li");
+    const fold = el("details", "", "fold");
+    const headline = [plan.patient, plan.service, rub(plan.total)].filter(Boolean).join(" · ");
+    const share = el("div", "", "seller-plan-share");
+    const offerLabel = {made: "Предложение сделано", accepted: "Предложение принято"}[plan.offer_status];
+    fold.append(el("summary", headline));
+    if (offerLabel) fold.append(el("p", offerLabel, "small muted"));
+    fold.append(el("p", [plan.doctor, `Первый платёж ${rub(plan.advance)}`].filter(Boolean).join(" · "), "muted"));
+    const stages = el("ul", "", "rows plain");
+    for (const stage of plan.stages) {
+      const item = el("li");
+      item.append(details(stage.name, day(stage.date)), amount(stage.amount));
+      stages.append(item);
+    }
+    fold.append(stages, share);
+    fold.open = plan.code === newlyIssued;
+    row.append(fold);
+
+    function showLinks() {
+      if (!plan.web_url) {
+        share.append(el("p", "Ссылка истекла", "muted"));
+        return;
+      }
+      for (const [label, url] of [["Личная ссылка в Telegram", plan.telegram_url], ["Ссылка на сайт", plan.web_url]]) {
+        if (!url) continue;
+        const [wrapper, input] = field(label, "url", url);
+        input.readOnly = true;
+        const copy = el("button", "Копировать", "btn ghost s");
+        copy.type = "button";
+        copy.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(input.value);
+            message("treatment-status", "Ссылка скопирована.");
+          } catch {
+            input.focus();
+            input.select();
+          }
+        });
+        share.append(wrapper, copy);
+      }
+      share.append(shareQr(plan.telegram_url || plan.web_url, "QR-код личной ссылки на план"));
+      if (!plan.telegram_url) return;
+      const send = el("form", "", "seller-edit");
+      send.dataset.keep = "";
+      const sendButton = el("button", "Отправить пациенту в Telegram", "btn ghost s");
+      let recipient;
+      if (!plan.can_send) {
+        const known = el("details", "", "fold");
+        const [label, input] = field("Номер известного личного чата пациента", "text", "");
+        input.inputMode = "numeric";
+        input.pattern = "[1-9][0-9]{0,15}";
+        input.maxLength = 16;
+        recipient = input;
+        known.append(el("summary", "Если чат пациента известен"), label, sendButton);
+        send.append(known);
+      } else {
+        send.append(sendButton);
+      }
+      send.addEventListener("submit", async event => {
+        event.preventDefault();
+        sendButton.disabled = true;
+        try {
+          await request(`/treatment/${encodeURIComponent(plan.shop)}/${plan.code}/send`,
+            recipient ? {telegram_chat: recipient.value} : {});
+          message("treatment-status", "Ссылка поставлена в очередь Telegram.");
+        } catch (error) {
+          message("treatment-status", error.message);
+        } finally {
+          sendButton.disabled = false;
+        }
+      });
+      share.append(send);
+    }
+
+    if (fold.open) showLinks();
+    else fold.addEventListener("toggle", () => {
+      if (fold.open && !share.hasChildNodes()) showLinks();
+    });
+    return row;
+  }
+
+  async function load() {
+    const shop = select.value;
+    const loaded = await request(planPath());
+    if (shop !== select.value) return;
+    settings = loaded;
+    update("treatment-list", loaded.plans, () => loaded.plans.map(planRow));
+  }
+
+  function onError(error) {
+    message("treatment-status", error.message);
+  }
+
+  function edit(value = {}) {
+    if (!settings) return;
+    const shop = select.value;
+    const [patientLabel, patient] = field("Имя пациента", "text", value.patient || "");
+    const [doctorLabel, doctor] = field("Врач", "text", value.doctor || "");
+    doctor.required = settings.doctor_required;
+    const [serviceLabel, service] = field("Услуга", "text", value.service || "");
+    const [totalLabel, total] = field("Полная сумма, ₽", "number", value.total ?? "");
+    for (const input of [patient, doctor, service]) input.maxLength = 100;
+    total.min = 1;
+    total.max = 1000000000;
+    const stages = [];
+    const stageFields = Array.from({length: settings.stages}, (_, index) => {
+      const number = index + 1;
+      const stage = value.stages?.[index] || {};
+      const [nameLabel, name] = field(`Этап ${number}`, "text", stage.name || "");
+      const [dateLabel, date] = field(`Дата этапа ${number}`, "date", stage.date || "");
+      name.maxLength = 100;
+      const group = el("div", "", "seller-plan-fields");
+      group.append(nameLabel, dateLabel);
+      stages.push({name, date});
+      return group;
+    });
+    const submit = el("button", "Подтвердить план", "btn s");
+    draft.replaceChildren(patientLabel, doctorLabel, serviceLabel, totalLabel, ...stageFields, submit);
+    draft.hidden = false;
+    draft.onsubmit = async event => {
+      event.preventDefault();
+      if (shop !== select.value) return;
+      submit.disabled = true;
+      try {
+        const plan = await request(planPath(), {
+          patient: patient.value, doctor: doctor.value, service: service.value, total: total.valueAsNumber,
+          stages: stages.map(({name, date}) => ({name: name.value, date: date.value})),
+          source: value.source || "", usage_ref: value.usage_ref ?? null,
+        });
+        if (shop !== select.value) return;
+        newlyIssued = plan.code;
+        draft.hidden = true;
+        form.reset();
+        select.value = shop;
+        message("treatment-status", "План выдан. Личная ссылка действует 14 дней.");
+        await load();
+      } catch (error) {
+        onError(error);
+      } finally {
+        submit.disabled = false;
+      }
+    };
+    patient.focus();
+  }
+
+  for (const [id, name] of Object.entries(shops)) {
+    const option = el("option", name);
+    option.value = id;
+    select.append(option);
+  }
+  if ([...select.options].some(option => option.value === "quiet")) select.value = "quiet";
+  select.addEventListener("change", () => {
+    draft.hidden = true;
+    settings = null;
+    newlyIssued = null;
+    message("treatment-status");
+    load().catch(onError);
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const submit = event.submitter;
+    const shop = select.value;
+    submit.disabled = true;
+    draft.hidden = true;
+    try {
+      if (!settings) await load();
+      const value = await request(planPath() + "/parse", {text: get("treatment-text").value});
+      if (shop === select.value) {
+        message("treatment-status", "Проверьте поля и заполните пропуски.");
+        edit(value);
+      }
+    } catch (error) {
+      onError(error);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  get("treatment-manual").addEventListener("click", async () => {
+    try {
+      if (!settings) await load();
+      edit();
+    } catch (error) {
+      onError(error);
+    }
+  });
+  section.addEventListener("toggle", () => {
+    if (section.open) load().catch(onError);
+  });
+  section.hidden = false;
+  return () => {
+    if (section.open) load().catch(onError);
+  };
+}
+
 function renderLog(data) {
   update("log", [data.mcp_log, data.usage], () => {
     const u = data.usage;
@@ -322,6 +526,44 @@ function renderLog(data) {
   });
 }
 
+function renderModelConversations(report) {
+  update("model-conversations", report, () => {
+    const stats = el("dl", "", "figs");
+    const kopeks = value => value == null ? "Нет данных" : price.format(value) + " коп.";
+    for (const [label, value] of [
+      ["Разговоров", price.format(report.conversations)],
+      ["Токенов в среднем", price.format(report.average_tokens)],
+      ["Цена разговора в среднем", kopeks(report.average_kopeks)]
+    ]) {
+      const item = el("div", "", "fig");
+      item.append(el("dt", label, "muted small"), el("dd", value, "num m"));
+      stats.append(item);
+    }
+    if (!report.latest.length) return [stats, el("p", "Пока нет разговоров", "muted")];
+    const wrap = el("div", "", "seller-table");
+    const table = el("table", "", "t");
+    const head = table.createTHead().insertRow();
+    for (const label of ["Когда", "Итог", "Вызовы", "Токены на вход", "Токены на выход", "Цена"]) {
+      const heading = el("th", label);
+      heading.scope = "col";
+      head.append(heading);
+    }
+    const labels = {paid: "Оплатил", handoff: "Передан человеку", left: "Ушёл", active: "В работе"};
+    const body = table.createTBody();
+    for (const item of report.latest) {
+      const row = body.insertRow();
+      const when = item.created ? instant.format(new Date(item.created)) + " МСК" : "Нет данных";
+      for (const value of [when, labels[item.outcome], item.calls, item.input, item.output, kopeks(item.kopeks)]) {
+        row.append(el("td", typeof value === "number" ? price.format(value) : value));
+      }
+    }
+    wrap.append(table);
+    return report.unpriced ? [
+      stats, wrap, el("p", "Без данных о цене · " + report.unpriced, "muted small")
+    ] : [stats, wrap];
+  });
+}
+
 function partEditor(part) {
   const fold = el("details", "", "seller-stage");
   fold.append(el("summary", "Изменить сумму или дату", "link"));
@@ -347,6 +589,7 @@ function partEditor(part) {
 }
 
 function renderSecondary(data) {
+  renderModelConversations(data.model_conversations);
   renderLog(data);
   update("parts", [data.installments, data.shops], () => [list(data.installments.map(part => {
     const node = el("span");
@@ -410,12 +653,17 @@ function renderSecondary(data) {
   });
 }
 
+let refreshTreatments;
 function render(data) {
   renderMoney(data);
   renderQueue(data);
   renderPlans(data);
   if (!embedded) {
     renderSecondary(data);
+    if (!chat && Object.keys(data.shops).length) {
+      refreshTreatments ||= startTreatmentEditor(data.shops);
+      refreshTreatments();
+    }
     const telegramSection = get("telegram");
     if (!chat && telegramSection.hidden && Object.keys(data.shops).length) {
       showTelegramIntegration(telegramSection, null, data.shops);

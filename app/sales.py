@@ -11,6 +11,7 @@ from uuid import uuid4
 from config import Shop
 from payments import MCPError, Operation, Page, money
 from service import iso, moscow_day, quote, rub, schedule
+from treatment import treatment_quote
 
 REASONS = {
     "refund": "Запрос возврата",
@@ -253,10 +254,11 @@ class Sales:
             order = self.root(chat_id)
             if order is not None and (order["status"] != "canceled" or order["verified_at"] is not None):
                 return order["id"]
-            calculated = quote(shop, offer.get("stage"), offer.get("now"))
+            calculated = (treatment_quote(self.service, chat_id, shop, offer.get("now")) if offer.get("treatment")
+                          else quote(shop, offer.get("stage"), offer.get("now")))
             if calculated != offer or not calculated["allowed"]:
                 raise ValueError("Условия изменились. Уточните этап и дату, чтобы получить новый расчёт.")
-            if slot not in self.service.available_slots(shop):
+            if not self.service.slot_available(shop, slot, calculated):
                 raise ValueError("Этой даты в расписании нет или она уже занята")
             parts = schedule(shop, calculated, slot, now)
             if mode == "auto" and not parts:
@@ -302,10 +304,11 @@ class Sales:
         offer = json.loads(root["offer"])
         saved = json.loads(plan["terms"])
         current = shop.model_dump()
+        treatment = offer.get("treatment")
         defaults = {"receipt_payment_mode": "partial_prepayment", "payment_subject": "service", "large_payment_rub": 100_000}
         return (
-            date.fromisoformat(root["slot"]) in shop.slots
-            and quote(shop, offer["stage"], root["amount"]) == offer
+            (root["slot"] == treatment["stages"][0]["date"] if treatment else date.fromisoformat(root["slot"]) in shop.slots)
+            and quote(shop, offer["stage"], root["amount"], treatment=treatment) == offer
             and all(saved.get(key, defaults.get(key)) == current[key] for key in TERMS_FIELDS)
         )
 
@@ -430,7 +433,7 @@ class Sales:
         }
         if attempt["mode"] == "invoice":
             expires = attempt["expires"]
-            if getattr(self.service, "hackathon_show", False):
+            if self.service.test_show_for(order["shop"]):
                 expires = time.time() + expires - self.service.now()
             args["expires_at"] = iso(expires)
             args["cart"] = [{"description": args["receipt"]["items"][0]["description"], "price": args["amount"], "quantity": 1}]
@@ -482,7 +485,7 @@ class Sales:
             return bool(item.description and (item.description.startswith(f"ПШ:{order['shop']}:")
                                               or item.description == description))
         # The scene's virtual date does not bound the provider's creation date.
-        filters = {} if getattr(self.service, "hackathon_show", False) else {
+        filters = {} if self.service.test_show_for(order["shop"]) else {
             "created_at_gte": iso(attempt["created"] - 300),
         }
         matches = {}
@@ -698,7 +701,9 @@ class Sales:
     @staticmethod
     def _book(db, order, shop, now):
         slot = date.fromisoformat(order["slot"])
-        if slot not in shop.slots or slot < moscow_day(now):
+        treatment = json.loads(order["offer"]).get("treatment")
+        planned = order["slot"] == treatment["stages"][0]["date"] if treatment else slot in shop.slots
+        if not planned or slot < moscow_day(now):
             return False
         booked = db.execute(
             "INSERT INTO bookings(order_id,shop,slot,created) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",

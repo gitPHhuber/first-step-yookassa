@@ -17,6 +17,7 @@
           Первый шаг
         </a>
         <nav aria-label="Для магазина">
+          <!-- telegram-link -->
           <details class="seller-nav">
             <summary class="link small">Магазину</summary>
             <ul>
@@ -40,9 +41,9 @@
             <p class="muted small" id="shop-status" role="status">Открываем чат</p>
           </div>
         </div>
-        <button class="btn ghost s" id="open-plan" type="button" disabled>
+        <button class="btn ghost s" id="open-plan" type="button" disabled hidden>
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons.svg#plan"/></svg>
-          План
+          <span id="open-plan-label">План оплаты</span>
         </button>
       </div>
     </header>

@@ -208,7 +208,7 @@ class AutoWorker(Worker):
             if (plan and plan["status"] == "active" and plan["first_mode"] == "first_save"
                     and (plan["automatic"] or attempt["mode"] == "fallback") and not plan["auto_disabled"]
                     and operation.status == "succeeded" and operation.method_id):
-                if getattr(self.service, "hackathon_show", False):
+                if self.service.test_show_for(order["shop"]):
                     # The hackathon MCP exposes a saved method ID on the verified payment.
                     card_key = LIVE_CARD
                 else:
@@ -360,7 +360,7 @@ class AutoWorker(Worker):
             return standard
         choices = [standard, "Вы писали про зарплату.\n" + standard]
         try:
-            choice = model.buyer_notice(shop.id, history, choices)
+            choice = model.buyer_notice(shop.id, history, choices, chat_id=order["chat_id"])
         except (ValueError, AttributeError):
             return standard
         return choice if choice in choices else standard

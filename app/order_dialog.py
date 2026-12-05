@@ -5,6 +5,7 @@ from uuid import uuid4
 from dialog import date_label
 from payments import MCPError
 from service import iso, moscow_day, quote, rub, schedule
+from treatment import treatment_quote
 
 
 class OrderDialog:
@@ -46,10 +47,12 @@ class OrderDialog:
         if not turn.email or not turn.mode:
             return "Выберите способ оплаты и укажите почту для чека под планом."
         offer, slot = draft["plan"], date.fromisoformat(draft["slot"])
-        if quote(shop, offer["stage"], offer["now"]) != offer or slot not in shop.slots:
+        expected = (treatment_quote(self.service, chat["id"], shop, offer["now"]) if offer.get("treatment")
+                    else quote(shop, offer["stage"], offer["now"]))
+        if expected != offer or not offer.get("treatment") and slot not in shop.slots:
             state.pop("draft", None)
             return "Условия изменились. Уточните этап и дату, чтобы получить новый расчёт."
-        if slot not in self.service.available_slots(shop):
+        if not self.service.slot_available(shop, slot, offer):
             state.pop("draft", None)
             self.sales.handoff(chat["id"], root["id"] if root else None, "busy")
             return "Передал сотруднику. Причина: дата занята."
@@ -109,7 +112,9 @@ class OrderDialog:
         if expired and result["status"] == "canceled" and checked_id == root["id"]:
             offer = json.loads(root["offer"])
             slot = root["slot"]
-            if quote(shop, offer["stage"], offer["now"]) == offer and date.fromisoformat(slot) in self.service.available_slots(shop):
+            expected = (treatment_quote(self.service, chat["id"], shop, offer["now"]) if offer.get("treatment")
+                        else quote(shop, offer["stage"], offer["now"]))
+            if expected == offer and self.service.slot_available(shop, date.fromisoformat(slot), offer):
                 state["draft"] = {"id": uuid4().hex, "plan": offer, "slot": slot, "ready": True,
                                   "replacement": root["id"], "suggest_dates": False}
                 return f"Старый платёж отменён.\n{rub(offer['now'])}, {date_label(slot)}.\nПодходит?"
@@ -210,6 +215,9 @@ class OrderDialog:
                 url = self.sales.payment_url(part["id"])
                 if url:
                     name = json.loads(root["offer"])["name"] if part["id"] == root["id"] else part["name"]
-                    view.update(payment_url=url, payment_part={"name": name, "amount": part["amount"]})
+                    current_attempt = self.sales.attempt(part["id"])
+                    view.update(payment_url=url, payment_part={"name": name, "amount": part["amount"]},
+                                payment_check_seconds=max(0, current_attempt["created"] + 600 - self.service.now())
+                                if current_attempt else 0)
                     break
         return view

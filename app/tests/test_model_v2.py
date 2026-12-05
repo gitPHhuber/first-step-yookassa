@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -117,6 +118,29 @@ class ModelTests(unittest.TestCase):
             row = db.execute("SELECT status,reserved_microrub,cost_rub FROM model_usage").fetchone()
         self.assertGreater(stored[0], 0)
         self.assertEqual(tuple(row), ("no_usage", stored[0], None))
+
+    def test_existing_usage_survives_migration_and_new_calls_are_linked(self):
+        legacy = self.store.path.with_name("legacy.sqlite3")
+        with sqlite3.connect(legacy) as db:
+            db.execute("CREATE TABLE model_usage(id INTEGER PRIMARY KEY, shop TEXT NOT NULL, status TEXT NOT NULL, "
+                       "input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, "
+                       "cached INTEGER NOT NULL DEFAULT 0)")
+            db.execute("INSERT INTO model_usage(shop,status,input,output) VALUES('quiet','ok',12,3)")
+        migrated = Store(legacy)
+        migrated.initialize()
+        migrated.initialize()
+        with migrated.db(write=True) as db:
+            db.execute("INSERT INTO chats(id,shop,state) VALUES('linked-chat','quiet','{}')")
+        model = Model(
+            migrated, self.settings, clock=lambda: self.now,
+            transport=httpx.MockTransport(lambda request: reply(request, {"intent": "offer"})),
+        )
+        model.choose_step(self.shops["quiet"], {}, "Сколько стоит?", chat_id="linked-chat")
+        with migrated.db() as db:
+            rows = db.execute("SELECT chat_id,input,operation FROM model_usage ORDER BY id").fetchall()
+        self.assertEqual([tuple(row) for row in rows], [(None, 12, None), ("linked-chat", 100, "choose_step")])
+        event, = model.event_usage("linked-chat")
+        self.assertEqual((event["tokens"], event["cost_kopeks"]), (150, 5.9))
 
     def test_question_and_notice_use_only_their_approved_output(self):
         requests = []

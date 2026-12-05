@@ -6,14 +6,17 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from http_policy import public_origin, require_admin
+from model import ModelLimit
 from sales import REASONS, REVIEWABLE, TOOL_INFO
 from telegram_seller import seller_notifications
+from treatment import PLAN_CODE, PlanDraft, issue_plan, list_plans, parse_plan
 
 COOKIE = "first_step_seller"
 SHOW = "show-room"
@@ -241,7 +244,8 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
         "money": {"received": received, "returned": returned, "waiting": waiting},
         "economics": {"days": 30, "model_rub": usage["rub"], "waiting": waiting,
                       "paid_plans": len(paid_plans), "received": sum(row["amount"] for row in recent)},
-        "usage": usage, "orders": orders, "plans": plans, "bookings": bookings,
+        "usage": usage, "model_conversations": model.conversations(scope.shop, scope.chat),
+        "orders": orders, "plans": plans, "bookings": bookings,
         "installments": installments, "approvals": queue, "fulfillable": fulfillable, "refunds": refunds,
         **seller_notifications(service.store, now, scope.shop, refunds=refunds, approvals=queue,
                                reason_text=lambda reason: REASONS.get(reason, "Нужна проверка сотрудника")),
@@ -271,6 +275,14 @@ class AmendInput(BaseModel):
     amount: Annotated[int, Field(strict=True, ge=1, le=1_000_000_000)]
     due: Annotated[float, Field(strict=True, ge=0, le=4_102_441_200)]
     service_day: date
+
+
+class TreatmentText(BaseModel):
+    text: Annotated[str, Field(min_length=1, max_length=1600)]
+
+
+class TreatmentSend(BaseModel):
+    telegram_chat: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,15}$")] | None = None
 
 
 def seller_router(service, sales, worker, model, password: str) -> APIRouter:
@@ -313,6 +325,80 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         if scope.chat != service.showroom.chat_id:
             raise HTTPException(404, "Показ не найден")
         return service.showroom.worker
+
+    def treatment_shop(request, shop_id):
+        scope = authorize(request, password, service)
+        if scope.chat or not scope.permits(shop_id, "") or shop_id not in service.shops:
+            raise HTTPException(404, "Магазин не найден")
+        return service.shops[shop_id]
+
+    def treatment_links(plan, request):
+        shop = plan["shop"]
+        username = getattr(service, "buyer_username", lambda _: None)(shop)
+        args = urlencode({"shop": shop, "start": plan["code"]})
+        expires = plan["expires"]
+        active = expires >= service.now()
+        return {
+            **{name: value for name, value in plan.items() if name not in ("telegram_chat", "chat_id")},
+            "web_url": f"{public_origin(request)}/?{args}" if active else None,
+            "telegram_url": f"https://t.me/{username}?{urlencode({'start': plan['code']})}" if active and username else None,
+            "can_send": bool(active and username and plan["telegram_chat"]),
+        }
+
+    @routes.get("/api/seller/treatment/{shop_id}")
+    def treatments(shop_id: str, request: Request):
+        shop = treatment_shop(request, shop_id)
+        default_stage = next(stage for stage in shop.stages if stage.id == shop.default_stage)
+        return {
+            "plans": [treatment_links(plan, request) for plan in list_plans(service, shop_id)],
+            "stages": 1 + len(default_stage.later), "doctor_required": shop.consultation_required,
+        }
+
+    @routes.post("/api/seller/treatment/{shop_id}/parse")
+    def treatment_draft(shop_id: str, data: TreatmentText, request: Request):
+        shop = treatment_shop(request, shop_id)
+        active_model = getattr(service, "model", model)
+        if not active_model or not active_model.configured:
+            raise HTTPException(422, "Для разбора строки подключите модель.")
+        try:
+            return parse_plan(active_model, shop, data.text)
+        except ModelLimit as error:
+            raise HTTPException(429, str(error)) from None
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+
+    @routes.post("/api/seller/treatment/{shop_id}", status_code=201)
+    def treatment_issue(shop_id: str, data: PlanDraft, request: Request):
+        treatment_shop(request, shop_id)
+        try:
+            return treatment_links(issue_plan(service, shop_id, data), request)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+
+    @routes.post("/api/seller/treatment/{shop_id}/{code}/send")
+    def treatment_send(shop_id: str, code: Annotated[str, Field(pattern=PLAN_CODE)],
+                       data: TreatmentSend, request: Request):
+        treatment_shop(request, shop_id)
+        plan = next((p for p in list_plans(service, shop_id) if p["code"] == code), None)
+        if not plan:
+            raise HTTPException(404, "План не найден")
+        link = treatment_links(plan, request)["telegram_url"]
+        sender = getattr(service, "send_issued_plan", None)
+        if not link or not sender:
+            raise HTTPException(409, "Ссылка Telegram недоступна")
+        recipient = plan["telegram_chat"] or data.telegram_chat
+        if not recipient or data.telegram_chat and data.telegram_chat != str(recipient):
+            raise HTTPException(409, "Укажите известный личный чат пациента")
+        with store.db() as db:
+            known = db.execute("SELECT 1 FROM buyer_tg_chats WHERE shop=? AND telegram_chat=?",
+                               (shop_id, recipient)).fetchone()
+        if not known:
+            raise HTTPException(409, "Пациент должен сначала написать боту клиники")
+        try:
+            sender(shop_id, int(recipient), "Клиника подготовила для вас план. Откройте личную ссылку.", link)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+        return {"ok": True}
 
     @routes.post("/api/seller/handoffs/{id_}/review")
     def review(id_: int, request: Request):

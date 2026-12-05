@@ -4,9 +4,9 @@ const $ = id => document.getElementById(id);
 const buyer = $("buyer");
 const panel = $("panel");
 const panelFrame = $("panel-frame");
-const paymentFrame = $("checkout-frame");
 const nextButton = $("next");
 const more = $("more");
+const follow = new URLSearchParams(location.search).get("follow") === "tg";
 const PH = {vw: 390, vh: 859, m: "matrix3d(0.882051,0,0,0,0,0.882421,0,0,0,0,1,0,141,58,0,1)", out: [500, 418]};
 const SVG = "http://www.w3.org/2000/svg";
 const screen = $("screen");
@@ -32,6 +32,7 @@ const paymentModes = {
 };
 const stepLabel = {
   quote: "Рассчитать план", stage: "Этап подтверждён продавцом",
+  followup: "Продолжить разговор после визита",
   tomorrow: "Перейти на следующий день", due: "Перейти ко дню списания",
 };
 const buyerWait = {
@@ -40,19 +41,16 @@ const buyerWait = {
   reconfirm: "Ждём покупателя: подтверждение списания в телефоне",
 };
 const NETWORK_ERROR = "Связь с сервисом прервалась. Попробуйте ещё раз";
-const CHECKOUT_PATH = /^\/demo\/checkout\/[a-f0-9]{32}$/;
 let scene;
 let view;
 let reading;
 let busy = false;
 let panelType;
-let checkoutURL;
-let checkoutFocus;
 let moneyRoute = "";
 let previousPaid = null;
 let pointAnimation = 0;
 let returnFocus;
-let popping = false;
+let lastMirror = "";
 
 function el(tag, className = "", text = "") {
   const item = document.createElement(tag);
@@ -89,7 +87,7 @@ function setError(text = "") {
 async function request(action) {
   let response;
   try {
-    response = await fetch("/api/show", {
+    response = await fetch("/api/show" + (follow ? "?follow=tg" : ""), {
       cache: "no-store",
       signal: AbortSignal.timeout(15000),
       ...(action ? {
@@ -115,13 +113,19 @@ function frameMessage(frame, type) {
 }
 
 function nextStep() {
+  if (scene?.opening) return "followup";
   if (!view || view.closed) return null;
-  if (view.offer_id || view.payment_url || checkoutURL) return "payment";
-  if (!view.order_id) return "quote";
+  if (view.offer_id || view.payment_url) return "payment";
+  if (!view.order_id) {
+    const issued = view.issued_plan;
+    if (follow && issued && !issued.stopped && !view.handoffs?.length &&
+        (!issued.follow_sent || issued.offer_at && !issued.offer_status)) return "followup";
+    return follow ? null : "quote";
+  }
   if (!view.received && view.payment_status !== "stopped") return "payment";
   const part = scene.next_part;
   // The jury walkthrough ends before the June installment.
-  if (!part || !view.schedule?.some(item => item.id === part.id && item.stage_index === 0)) return null;
+  if (!part || !follow && !view.schedule?.some(item => item.id === part.id && item.stage_index === 0)) return null;
   if (scene.parts?.[part.id]?.declined && !scene.parts[part.id].verified_at) return "payment";
   const mandate = view.mandates?.find(item => item.part === part.id && ["pending", "active"].includes(item.status));
   if (mandate?.status === "pending") return "consent";
@@ -138,7 +142,8 @@ function renderControls() {
   nextButton.title = stepLabel[step] || buyerWait[step] || "";
   for (const button of controls) {
     const action = button.dataset.action;
-    if (action === "drop" || action === "decline") button.hidden = Boolean(scene?.live);
+    if (action === "drop" || action === "decline") button.hidden = follow || Boolean(scene?.live);
+    if (action === "reset") button.hidden = follow;
     button.disabled = !active ||
       (action === "stage" && (!scene.next_part || scene.next_part.stage_confirmed));
     if (action === "drop" || action === "decline") button.setAttribute("aria-pressed", String(Boolean(scene?.[action])));
@@ -149,22 +154,60 @@ function renderControls() {
   $("action-feed").disabled = !active;
 }
 
+function renderMirror(data) {
+  const username = data.telegram_username;
+  $("mirror-title").textContent = username ? "Telegram · @" + username : "Telegram";
+  const qr = $("telegram-qr");
+  if (username && !qr.firstChild) {
+    qr.href = "https://t.me/" + username;
+    qr.append(shareQr(qr.href, "QR-код Telegram-бота"));
+  }
+  qr.hidden = !username;
+  const messages = [...(data.view?.messages || [])];
+  const receipts = (data.view?.receipts || []).filter(item => item.status === "succeeded" && item.number);
+  if (receipts.length) messages.push({role: "assistant", text: "Чеки: " + receipts.map(item => item.number).join(", ")});
+  const key = JSON.stringify([data.chat_id, messages]);
+  if (key === lastMirror) return;
+  lastMirror = key;
+  const list = $("mirror-messages");
+  list.replaceChildren(...messages.map(message => el("li", "msg" + (message.role === "user" ? " me" : ""), message.text)));
+  list.parentElement.scrollTop = list.parentElement.scrollHeight;
+}
+
+function renderOpening(plan) {
+  const section = $("confirmed-plan");
+  section.hidden = !plan;
+  if (!plan) return;
+  const stages = plan.stages.map(stage => stage.name + " " + formatDay(stage.date));
+  $("plan-source").textContent = plan.source || [plan.patient, plan.service + " " + showAmount(plan.total),
+    ...stages, "врач " + plan.doctor].join(", ");
+  const rows = [["Пациент", plan.patient], ["Врач", plan.doctor], ["Услуга", plan.service],
+    ["Сумма", showAmount(plan.total)], ["Этапы", stages.join(", ")]];
+  $("plan-fields").replaceChildren(...rows.flatMap(([label, value]) => [el("dt", "", label), el("dd", "", value)]));
+}
+
 function render(data) {
   const switched = scene?.chat_id !== data.chat_id;
   scene = data;
   document.querySelector(".show-environment").textContent = data.live ? "Тестовый магазин ЮKassa" : "Учебный стенд";
   $("today").dateTime = data.date;
   $("today").textContent = formatDay(data.date, calendar);
+  $("telegram-mirror").hidden = !follow;
+  buyer.hidden = follow || Boolean(data.opening);
+  renderOpening(data.opening);
   if (switched) {
     if (panel.open) closePanel();
-    if (checkoutURL) closeCheckout();
     view = undefined;
     cancelAnimationFrame(pointAnimation);
     previousPaid = null;
     $("events").replaceChildren();
-    if (data.chat_id) {
+    if (data.chat_id && !follow) {
       buyer.src = "/embed?" + new URLSearchParams({chat: data.chat_id, shop: "show-room", presentation: "1"});
     }
+  }
+  if (follow) {
+    view = data.view;
+    renderMirror(data);
   }
   renderPlan();
   renderEvents();
@@ -194,7 +237,7 @@ async function command(action) {
 }
 
 function update() {
-  if (document.hidden || busy || reading || !scene?.chat_id) return;
+  if (document.hidden || busy || reading || !follow && !scene?.chat_id) return;
   reading = request().then(render).catch(() => {}).finally(() => { reading = null; });
 }
 
@@ -312,13 +355,15 @@ function renderPlan() {
   const received = view?.received;
   const total = view?.plan?.total ?? scene.plan_total;
   $("stage").classList.toggle("is-declined", Boolean(failed));
-  $("headline").textContent = view?.plan_status === "cancel_requested" ? "Продавец проверяет возврат"
+  $("headline").textContent = scene.opening ? "Врач выдал план лечения"
+    : view?.plan_status === "cancel_requested" ? "Продавец проверяет возврат"
     : view?.plan_status === "canceled" ? (returned ? "Возврат проведён" : "План отменён")
     : failed ? "Банк отказал в списании" : recovered ? "Доплата пришла с другой карты"
     : received ? "Аванс оплачен" : buyerQuote();
-  $("received").textContent = numbers.format(received || total);
+  $("show-sum").hidden = total == null;
+  $("received").textContent = total == null ? "" : numbers.format(received || total);
   $("plan-details").hidden = !ready;
-  $("plan-status").textContent = received ? "получено из " + showAmount(total) : "вся сумма сразу";
+  $("plan-status").textContent = total == null ? "" : received ? "получено из " + showAmount(total) : "вся сумма сразу";
   if (ready) {
     const data = scene.parts || {};
     const root = data[view.order_id];
@@ -373,6 +418,11 @@ function renderEvents() {
       body.append(reason);
       const result = el("td", "", event.tool ? (event.result || "") : "Решение");
       if (event.tool) result.prepend(el("code", "", event.tool));
+      if (event.tokens != null) {
+        const cost = [numbers.format(event.tokens) + " ток."];
+        if (event.cost_kopeks != null) cost.push(numbers.format(event.cost_kopeks) + " коп.");
+        result.append(el("span", "event-cost", cost.join(" · ")));
+      }
       item.append(body, result);
     }
     if (target.children[index] !== item) target.insertBefore(item, target.children[index] || null);
@@ -420,66 +470,18 @@ function closePanel() {
   returnFocus?.focus();
 }
 
-function closeCheckout(fromBack = false) {
-  if (!checkoutURL) return;
-  checkoutURL = null;
-  paymentFrame.contentWindow.location.replace("about:blank");
-  paymentFrame.hidden = true;
-  $("checkout-close").hidden = true;
-  screen.classList.remove("is-paying");
-  checkoutFocus?.focus();
-  if (!fromBack && history.state?.showCheckout) {
-    popping = true;
-    history.back();
-  }
-}
-
-function safeCheckout(value) {
-  try {
-    const url = new URL(value, location.origin);
-    if (url.origin === location.origin && CHECKOUT_PATH.test(url.pathname)) return url.pathname;
-  } catch {
-    // Invalid path.
-  }
-  return null;
-}
-
-function openCheckout(value) {
-  const checked = safeCheckout(value);
-  if (!checked || checked !== safeCheckout(view?.payment_url) || checkoutURL || popping) return;
-  checkoutFocus = document.activeElement;
-  checkoutURL = checked + "?surface=embed&presentation=1";
-  history.pushState({showCheckout: true}, "");
-  screen.classList.add("is-paying");
-  paymentFrame.hidden = false;
-  $("checkout-close").hidden = false;
-  paymentFrame.contentWindow.location.replace(checkoutURL);
-  paymentFrame.focus();
-}
-
 window.addEventListener("message", async event => {
-  if (event.origin !== location.origin) return;
+  if (follow || event.origin !== location.origin) return;
   if (event.source === buyer.contentWindow && event.data?.chat === scene?.chat_id) {
     if (event.data.type === "buyer:update" && event.data.state?.id === scene.chat_id) {
       view = event.data.state;
       renderPlan();
       renderEvents();
       renderControls();
-    } else if (event.data.type === "buyer:checkout") openCheckout(event.data.url);
-    else if (event.data.type === "buyer:restart") await command("reset");
-  } else if (checkoutURL && event.source === paymentFrame.contentWindow && event.data?.url === checkoutURL) {
-    if (event.data.type === "checkout:return") closeCheckout();
-    else if (event.data.type === "checkout:paid") {
-      const paidURL = checkoutURL;
-      if (await command("verify") && checkoutURL === paidURL) closeCheckout();
-    }
+    } else if (event.data.type === "buyer:restart") await command("reset");
   }
 });
 
-window.addEventListener("popstate", () => {
-  popping = false;
-  if (checkoutURL && !history.state?.showCheckout) closeCheckout(true);
-});
 panel.addEventListener("cancel", event => {
   event.preventDefault();
   closePanel();
@@ -492,10 +494,13 @@ panel.addEventListener("click", event => {
   }
 });
 $("panel-close").addEventListener("click", closePanel);
-$("checkout-close").addEventListener("click", () => closeCheckout());
 
 function openSeller() {
   if ($("open-seller").disabled) return;
+  if (follow) {
+    window.open("/seller?shop=quiet", "_blank", "noopener");
+    return;
+  }
   const query = new URLSearchParams({embed: "1", shop: "show-room", chat: scene.chat_id});
   openPanel("seller", "Кабинет продавца", "/seller?" + query);
 }
@@ -516,15 +521,15 @@ function showKeys(event) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.repeat
       || event.target.closest?.("input,textarea,select,[contenteditable],dialog[open]")) return;
   const key = event.key.toLowerCase();
-  if (key === "escape" && checkoutURL) closeCheckout();
-  if (!scene?.chat_id || panel.open || checkoutURL) return;
+  if (panel.open) return;
   if (key === "m" || key === "ь" || (key === "escape" && more.open)) {
     event.preventDefault();
     more.open = !more.open;
     more.querySelector("summary").focus();
     return;
   }
-  if (key === "r" || key === "к") {
+  if (!scene?.chat_id) return;
+  if (!follow && (key === "r" || key === "к")) {
     more.open = false;
     command("reset");
     return;
@@ -540,11 +545,17 @@ function showKeys(event) {
 
 window.addEventListener("keydown", showKeys);
 buyer.addEventListener("load", () => buyer.contentWindow.addEventListener("keydown", showKeys));
-paymentFrame.addEventListener("load", () => paymentFrame.contentWindow.addEventListener("keydown", showKeys));
 document.addEventListener("pointerdown", event => {
   if (!more.contains(event.target)) more.open = false;
 });
 nextButton.addEventListener("click", advance);
+$("follow-telegram").setAttribute("aria-pressed", String(follow));
+$("follow-telegram").addEventListener("click", () => {
+  const url = new URL(location.href);
+  if (follow) url.searchParams.delete("follow");
+  else url.searchParams.set("follow", "tg");
+  location.assign(url);
+});
 for (const button of controls) button.addEventListener("click", () => {
   more.open = false;
   more.querySelector("summary").focus();
@@ -555,7 +566,7 @@ async function initialize() {
   let starting = false;
   try {
     scene = await request();
-    if (!scene.chat_id) {
+    if (!scene.chat_id && !follow) {
       starting = true;
       render(await request("reset"));
     } else {

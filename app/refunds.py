@@ -556,6 +556,27 @@ class Refunds:
             self.receipt_reads[refund_id] = stamp
             self.sales.check_receipts(order_id, refund_id)
 
+    def reconcile_chat_shop(self, chat_id):
+        with self.store.lock:
+            with self.store.db() as db:
+                orders = db.execute(
+                    "SELECT o.* FROM orders o WHERE o.shop=(SELECT shop FROM chats WHERE id=?) "
+                    "AND o.payment_id IS NOT NULL AND o.verified_at IS NOT NULL "
+                    "AND o.currency='RUB' ORDER BY o.rowid", (chat_id,),
+                ).fetchall()
+            if not orders:
+                return
+            shop = orders[-1]["shop"]
+            poll = self.polls.setdefault(shop, Poll())
+            now = self._now(shop)
+            if poll.started < now and poll.cursor is None:
+                poll.last_at = float("-inf")
+            for _ in range(5):
+                self._background(shop, orders)
+                if poll.cursor is None:
+                    break
+                poll.last_at = float("-inf")
+
     def tick(self, chat_id=None):
         with self.store.lock:
             with self.store.db() as db:

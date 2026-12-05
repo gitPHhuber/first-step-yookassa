@@ -23,7 +23,7 @@
     <header class="hero connect-hero">
       <div>
         <h1 class="h1">Подключить магазин</h1>
-        <p class="muted">Добавьте прайс. Мы подготовим правила оплаты и ссылку для покупателей.</p>
+        <p class="muted">Подключите бот клиники и проверьте правила оплаты для покупателей.</p>
       </div>
     </header>
 
@@ -37,6 +37,23 @@
       <div id="connect-layout" class="split">
         <div>
           <form id="connect-form" novalidate>
+            <section class="connect-group" aria-labelledby="connect-channels">
+              <h2 class="h3" id="connect-channels">Где помощник отвечает</h2>
+              <h3 class="h3">Telegram-бот</h3>
+              <label class="label" for="connect-bot-mode">Способ подключения</label>
+              <select id="connect-bot-mode" name="telegram_bot_mode" class="field">
+                <option value="managed">Передать помощнику управление ботом</option>
+                <option value="external">Оставить ваш бот и добавить помощника через API</option>
+              </select>
+              <label class="label" for="connect-bot-token">Токен бота для покупателей</label>
+              <input id="connect-bot-token" class="field" name="telegram_bot_token" type="password"
+                     maxlength="256" autocomplete="new-password" aria-describedby="connect-telegram_bot_token-error">
+              <p class="err" id="connect-telegram_bot_token-error" hidden></p>
+              <details class="fold">
+                <summary>Если бота нет</summary>
+                <p class="muted">После подключения у вас будут ссылка на сайт, QR и код для вставки на свой сайт.</p>
+              </details>
+            </section>
             <div class="connect-group">
               <h2 class="h3">Токен магазина</h2>
               <label class="label" for="connect-token">MCP-токен магазина</label>
@@ -53,6 +70,9 @@
                         aria-describedby="terms-help connect-terms-error"></textarea>
               <p class="muted small" id="terms-help">Для отмены укажите виды расходов и лимиты. Например, заказанные материалы до 2 000 ₽.</p>
               <p class="err" id="connect-terms-error" hidden></p>
+              <label class="label"><input type="checkbox" name="consultation_required">
+                Сумму называет специалист после консультации
+              </label>
             </div>
             <div class="connect-group">
               <h2 class="h3">Данные для чека</h2>
@@ -108,15 +128,33 @@
                 <p class="err" id="connect-telegram_chat_id-error" hidden></p>
               </div>
             </details>
-            <details class="fold connect-group">
-              <summary>Отдельный бот Telegram</summary>
-              <div class="connect-options">
-                <label class="label" for="connect-bot-token">Токен бота Telegram для покупателей</label>
-                <input id="connect-bot-token" class="field" name="telegram_bot_token" type="password"
-                       maxlength="256" autocomplete="new-password" aria-describedby="connect-telegram_bot_token-error">
-                <p class="err" id="connect-telegram_bot_token-error" hidden></p>
+            <div class="connect-group">
+              <h2 class="h3">Что предложить, если пациент отказался?</h2>
+              <label class="label" for="connect-offer">Предложение клиники</label>
+              <select id="connect-offer" class="field" name="offer_kind" aria-describedby="connect-offer_kind-error">
+                <option value="none">Ничего</option>
+                <option value="lock">Закрепить цену</option>
+                <option value="gift">Подарок</option>
+                <option value="discount">Скидка</option>
+              </select>
+              <p class="err" id="connect-offer_kind-error" hidden></p>
+              <div id="connect-offer-gift" hidden>
+                <label class="label" for="connect-gift-text">Что подарим</label>
+                <input id="connect-gift-text" class="field" name="offer_text" maxlength="400">
               </div>
-            </details>
+              <div id="connect-offer-discount" hidden>
+                <label class="label" for="connect-discount">Размер скидки, %</label>
+                <input id="connect-discount" class="field" name="offer_percent" type="number" step="1" min="1" max="99" value="5">
+              </div>
+              <div id="connect-offer-duration" hidden>
+                <label class="label" for="connect-offer-days">Срок, дней</label>
+                <input id="connect-offer-days" class="field" name="offer_days" type="number" step="1" min="1" max="365" value="3">
+              </div>
+              <label class="label" for="connect-followup-hour">В котором часу напомнить о плане на следующий день, МСК</label>
+              <input id="connect-followup-hour" class="field" name="followup_hour" type="number"
+                     step="1" min="0" max="23" value="11" aria-describedby="connect-followup_hour-error">
+              <p class="err" id="connect-followup_hour-error" hidden></p>
+            </div>
             <button type="submit" class="btn" id="prepare-rules">Подготовить правила</button>
           </form>
 
@@ -143,11 +181,12 @@
 
           <section id="connect-ready" hidden>
             <h2 class="h2" id="ready-heading" tabindex="-1">Магазин подключён</h2>
+            <section id="connect-telegram-integration" class="sect" hidden></section>
+            <h3 class="h3 sect">Если бота нет</h3>
             <div class="connect-share">
               <div>
                 <h3 class="h3">Ссылка на чат</h3>
                 <a class="link" id="ready-chat" href="/"></a>
-                <p><a class="link" id="ready-telegram" hidden>Открыть бот Telegram</a></p>
                 <p class="muted">Отправьте покупателю ссылку или предложите навести камеру на QR-код.</p>
                 <p class="err" id="qr-error" hidden>QR-код не удалось подготовить. Ссылка на чат готова.</p>
               </div>
@@ -166,7 +205,6 @@
               <label class="label" for="ready-owner">Сохраните код для следующего входа.</label>
               <input id="ready-owner" class="field" readonly>
             </details>
-            <section id="connect-telegram-integration" class="sect" hidden></section>
             <a class="link" id="ready-seller" href="/seller">Открыть кабинет</a>
           </section>
 

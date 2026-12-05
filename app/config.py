@@ -47,6 +47,19 @@ class Expense(Rules):
     max_rub: Money
 
 
+class FollowupOffer(Rules):
+    kind: Literal["none", "lock", "gift", "discount"] = "none"
+    text: str = Field(default="", max_length=400)
+    percent: int = Field(default=5, ge=1, le=99)
+    days: int = Field(default=3, ge=1, le=365)
+
+    @model_validator(mode="after")
+    def require_gift(self):
+        if self.kind == "gift" and not self.text:
+            raise ValueError("Укажите подарок")
+        return self
+
+
 class Shop(Rules):
     id: Slug
     name: Name
@@ -69,6 +82,11 @@ class Shop(Rules):
     require_auto_approval: bool = False
     large_payment_rub: Money = 100_000
     demo_minutes: bool = False
+    consultation_required: bool = False
+    consultation_stage: Slug | None = None
+    consultation_price_range: tuple[Money, Money] | None = None
+    followup_hour: int = Field(default=11, ge=0, le=23)
+    followup_offer: FollowupOffer = Field(default_factory=FollowupOffer)
     telegram_chat_id: Annotated[str, StringConstraints(pattern=r"^-?[1-9][0-9]{0,15}$")] | None = None
 
     @model_validator(mode="before")
@@ -87,6 +105,9 @@ class Shop(Rules):
             or len(ids) != len(self.stages)
             or len(names) != len(self.stages)
             or self.default_stage not in ids
+            or self.consultation_stage is not None and self.consultation_stage not in ids
+            or self.consultation_price_range is not None
+            and self.consultation_price_range[0] > self.consultation_price_range[1]
             or max(self.retry_days, self.move_days) >= self.lead_days
         ):
             raise ValueError(SCHEDULE_ERROR)

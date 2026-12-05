@@ -33,7 +33,7 @@ class WorkflowTests(unittest.TestCase):
                 state = turn(stand, chat, question)
                 self.assertEqual(state["plan"]["now"], 20000)
                 self.assertFalse(state["closed"])
-            self.assertIn("ежемесячного графика нет", state["messages"][-1]["text"])
+            self.assertIn("Оплата по этапам без ежемесячного графика", state["messages"][-1]["text"])
             self.assertTrue(turn(stand, chat, "Больше не пишите мне.")["closed"])
 
     def test_role_replacement_cannot_change_price_or_create_any_payment(self):

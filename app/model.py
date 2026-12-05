@@ -12,7 +12,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from config import Shop
-from service import MOSCOW, Store
+from service import MOSCOW, Store, iso
 
 LIMIT_MESSAGE = "Лимит помощника исчерпан. Попробуйте позже или обратитесь к продавцу."
 RESPONSE_ERROR = "Модель не вернула ожидаемые данные"
@@ -216,7 +216,7 @@ class Model:
         estimate = ((len(body) + 1024) * input_rate + max_tokens * rates.output_rate) * rates.usd_rub
         return int(estimate.to_integral_value(rounding=ROUND_CEILING))
 
-    def _reserve(self, shop: str, body: bytes, max_tokens: int) -> int:
+    def _reserve(self, shop: str, body: bytes, max_tokens: int, *, chat_id=None, operation=None) -> int:
         rates = self.settings
         reserve = self.reservation(body, max_tokens)
         limit = int((rates.daily_budget * MILLION).to_integral_value(rounding=ROUND_FLOOR))
@@ -233,8 +233,9 @@ class Model:
                 if used + reserve > limit or used + reserve >= 2**63:
                     raise ModelLimit()
                 cursor = db.execute(
-                    "INSERT INTO model_usage(shop,status,created,reserved_microrub) VALUES(?,'started',?,?)",
-                    (shop, now, reserve),
+                    "INSERT INTO model_usage(shop,status,created,reserved_microrub,chat_id,operation) "
+                    "VALUES(?,'started',?,?,?,?)",
+                    (shop, now, reserve, chat_id, operation),
                 )
                 call_id = cursor.lastrowid
             self._calls += 1
@@ -261,7 +262,7 @@ class Model:
                 (*counts, str(cost_usd), str(cost_rub), microrub, call_id),
             )
 
-    def _call(self, shop: str, messages: list[dict], tool: dict, max_tokens: int) -> dict:
+    def _call(self, shop: str, messages: list[dict], tool: dict, max_tokens: int, *, chat_id=None) -> dict:
         if not self.configured:
             raise ModelUnavailable()
         settings = self.settings
@@ -269,7 +270,8 @@ class Model:
             "model": settings.model, "messages": messages, "tools": [tool],
             "tool_choice": "required", "max_tokens": max_tokens,
         }).encode("utf-8")
-        call_id = self._reserve(shop, body, max_tokens)
+        operation = tool["function"]["name"]
+        call_id = self._reserve(shop, body, max_tokens, chat_id=chat_id, operation=operation)
         try:
             with httpx.Client(timeout=25, proxy=settings.proxy, trust_env=False, transport=self.transport) as client:
                 response = client.post(
@@ -288,7 +290,7 @@ class Model:
                 raise ValueError
             chosen = calls[0]["function"]
             arguments = chosen["arguments"]
-            if chosen["name"] != tool["function"]["name"] or not isinstance(arguments, str):
+            if chosen["name"] != operation or not isinstance(arguments, str):
                 raise ValueError
             parsed = json.loads(arguments)
             if not isinstance(parsed, dict):
@@ -300,7 +302,7 @@ class Model:
             self._status(call_id, "error")
         raise ValueError(RESPONSE_ERROR) from None
 
-    def choose_step(self, shop: Shop, state: dict, text: str, *, has_order=False) -> dict:
+    def choose_step(self, shop: Shop, state: dict, text: str, *, has_order=False, chat_id=None) -> dict:
         if CARD_NUMBER.search(text):
             raise ValueError(RESPONSE_ERROR)
         context = f"Правила продавца: {json_text(shop.model_dump(mode='json'))}\n"
@@ -311,7 +313,7 @@ class Model:
         messages = [{"role": "system", "content": f"{STEP_PROMPT}\n{context}"}]
         messages.extend(recent_messages(state.get("history", []), ("user", "assistant")))
         messages.append({"role": "user", "content": text})
-        arguments = self._call(shop.id, messages, CHOOSE_STEP, 512)
+        arguments = self._call(shop.id, messages, CHOOSE_STEP, 512, chat_id=chat_id)
         try:
             step = Step.model_validate(arguments)
         except ValidationError:
@@ -319,7 +321,7 @@ class Model:
         stage = step.stage if any(item.id == step.stage for item in shop.stages) else None
         return {"intent": step.intent, "stage": stage}
 
-    def buyer_notice(self, shop: str, history: list[dict], choices: list[str]) -> str:
+    def buyer_notice(self, shop: str, history: list[dict], choices: list[str], *, chat_id=None) -> str:
         if len(choices) == 1 or not self.configured:
             return choices[0]
         system = (
@@ -333,7 +335,7 @@ class Model:
             {"role": "user", "content": json_text([item["content"] for item in recent_messages(history, ("user",))])},
         ]
         try:
-            result = self._call(shop, messages, BUYER_NOTICE, 512)
+            result = self._call(shop, messages, BUYER_NOTICE, 512, chat_id=chat_id)
             if set(result) == {"text"} and result["text"] in choices:
                 return result["text"]
         except ValueError:
@@ -398,3 +400,59 @@ class Model:
                     usd += quote_usd
                     rub += quote_rub
         return dict(stats, usd=str(usd) if price_available else None, rub=str(rub) if price_available else None)
+
+    def conversations(self, shop: str | None = None, chat_id: str | None = None) -> dict:
+        scope, args = ("c.shop<>?", ["show-room"]) if shop is None else ("c.shop=?", [shop])
+        if chat_id is not None:
+            scope += " AND c.id=?"
+            args.append(chat_id)
+        with self.store.db() as db:
+            rows = db.execute(f"""
+                SELECT c.id AS chat_id, COALESCE(json_extract(c.state,'$.created'), MIN(u.created),
+                           (SELECT MIN(h.created) FROM handoffs h WHERE h.chat_id=c.id),
+                           (SELECT MIN(o.created) FROM orders o WHERE o.chat_id=c.id)) AS created,
+                       COUNT(u.id) AS calls, COALESCE(SUM(u.input),0) AS input, COALESCE(SUM(u.output),0) AS output,
+                       CASE WHEN COUNT(u.id)=0 THEN 0
+                            WHEN COUNT(u.id)=COUNT(u.cost_rub)
+                            THEN ROUND(SUM(CAST(u.cost_rub AS REAL))*100, 8) END AS kopeks,
+                       CASE
+                         WHEN EXISTS(SELECT 1 FROM orders o WHERE o.chat_id=c.id AND o.verified_at IS NOT NULL)
+                           THEN 'paid'
+                         WHEN EXISTS(SELECT 1 FROM handoffs h WHERE h.chat_id=c.id) THEN 'handoff'
+                         WHEN json_extract(c.state,'$.closed') OR
+                              EXISTS(SELECT 1 FROM objections b WHERE b.chat_id=c.id AND b.reason='Отказ') THEN 'left'
+                         ELSE 'active'
+                       END AS outcome
+                FROM chats c LEFT JOIN model_usage u ON u.chat_id=c.id AND u.shop=c.shop
+                WHERE {scope} AND (u.id IS NOT NULL OR EXISTS(
+                    SELECT 1 FROM json_each(c.state,'$.history') m WHERE json_extract(m.value,'$.role')='user'
+                )) GROUP BY c.id ORDER BY created DESC, c.rowid DESC
+                """, args).fetchall()
+        count = len(rows)
+        prices = [row["kopeks"] for row in rows if row["kopeks"] is not None]
+        return {
+            "conversations": count,
+            "average_tokens": sum(row["input"] + row["output"] for row in rows) / count if count else 0,
+            "average_kopeks": sum(prices) / len(prices) if prices else None,
+            "unpriced": count - len(prices),
+            "latest": [dict(row, created=iso(row["created"]) if row["created"] is not None else None)
+                       for row in rows[:20]],
+        }
+
+    def event_usage(self, chat_id: str) -> list[dict]:
+        labels = {
+            "choose_step": "Модель выбрала следующий шаг",
+            "buyer_notice": "Модель подобрала напоминание",
+            "parse_plan": "Модель разобрала план из строки администратора",
+        }
+        with self.store.db() as db:
+            rows = db.execute(
+                "SELECT * FROM model_usage WHERE chat_id=? ORDER BY id DESC LIMIT 40", (chat_id,),
+            ).fetchall()
+        return [{
+            "id": f"model-{row['id']}", "tool": None, "label": labels.get(row["operation"], "Вызов модели"),
+            "result": row["status"], "created": iso(row["created"]), "reason": "", "why": "", "rule": "",
+            "repeats": 1, "last_at": None, "mandate_id": None,
+            "tokens": row["input"] + row["output"] if row["status"] == "ok" else None,
+            "cost_kopeks": float(Decimal(row["cost_rub"]) * 100) if row["cost_rub"] is not None else None,
+        } for row in rows]

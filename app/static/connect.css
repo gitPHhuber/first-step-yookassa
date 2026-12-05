@@ -29,7 +29,8 @@
 #connect-rules p{margin:2px 0}
 #confirm-rules{margin-top:16px}
 #ready-chat{overflow-wrap:anywhere}
-#ready-qr svg{display:block;width:clamp(146px,16vw,210px);height:auto}
+.connect-page .share-qr{display:block;width:146px;height:auto;margin-block:8px}
+#ready-qr svg{width:clamp(146px,16vw,210px)}
 #ready-owner{margin:4px 0 12px}
 @media(max-width:560px){
   .connect-page .steps li{font-size:13px}

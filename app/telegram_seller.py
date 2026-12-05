@@ -6,14 +6,18 @@ from contextlib import suppress
 from datetime import datetime, time
 from http.client import HTTPException as TransportError
 from http.client import HTTPSConnection
+from secrets import token_urlsafe
 from threading import Event
+from urllib.parse import urlencode
 
 from fastapi import HTTPException
 
 from service import DAY, MOSCOW, Store, moscow_day, rub
+from treatment import PlanDraft, issue_plan, parse_plan, validate_draft
 
 SCENE = "show-room"
 CALLBACK = re.compile(r"refund:([a-f0-9]{32}):([1-9][0-9]{0,11})")
+PLAN_CALLBACK = re.compile(r"plan:([A-Za-z0-9_-]{32})")
 INVALID_CONFIRMATION = "Это подтверждение недоступно."
 UPDATE_ERROR = "Уведомления Telegram не отправлены. Следующая попытка позже."
 REFUND_LABELS = {
@@ -152,13 +156,16 @@ class TelegramTransport:
 
 
 class TelegramSeller:
-    def __init__(self, store: Store, destinations, notifications, approve, transport, now):
+    def __init__(self, store: Store, destinations, notifications, approve, transport, now,
+                 *, plan_service=None, plan_origin=""):
         self.store = store
         self.destinations = destinations
         self.notifications = notifications
         self.approve = approve
         self.transport = transport
         self.now = now
+        self.plan_service = plan_service
+        self.plan_origin = plan_origin
         self.stopping = Event()
 
     def initialize(self):
@@ -171,6 +178,10 @@ class TelegramSeller:
                 );
                 CREATE TABLE IF NOT EXISTS seller_tg_updates (
                     id INTEGER PRIMARY KEY CHECK (id=1), offset INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS seller_tg_treatment_drafts (
+                    code TEXT PRIMARY KEY, shop TEXT NOT NULL, chat INTEGER NOT NULL,
+                    update_id INTEGER UNIQUE NOT NULL, preview_id INTEGER, draft TEXT NOT NULL, created REAL NOT NULL
                 );
                 INSERT OR IGNORE INTO seller_tg_updates(id, offset) VALUES (1, 0);
             """)
@@ -197,9 +208,9 @@ class TelegramSeller:
             return
         with self.store.db() as db:
             offset = db.execute("SELECT offset FROM seller_tg_updates WHERE id=1").fetchone()[0]
-        updates = self.transport("getUpdates", {
-            "offset": offset, "allowed_updates": ["callback_query"], "limit": 10, "timeout": 10,
-        })
+        allowed = ["callback_query", "message"] if self.plan_service else ["callback_query"]
+        updates = self.transport("getUpdates", {"offset": offset, "allowed_updates": allowed,
+                                                 "limit": 10, "timeout": 10})
         if not isinstance(updates, list):
             raise TelegramError("Telegram не принял запрос")
         updates = [item for item in updates if isinstance(item, dict) and type(item.get("update_id")) is int]
@@ -209,7 +220,10 @@ class TelegramSeller:
             if update["update_id"] < offset:
                 continue
             callback = update.get("callback_query")
-            answer = self._approve_callback(callback)
+            if self.plan_service and isinstance(update.get("message"), dict):
+                self._preview_plan(update["message"], update["update_id"], shops)
+            match = PLAN_CALLBACK.fullmatch(str(callback.get("data", ""))) if isinstance(callback, dict) else None
+            answer = self._confirm_plan(callback, match[1]) if match and self.plan_service else self._approve_callback(callback)
             offset = update["update_id"] + 1
             with self.store.db(write=True) as db:
                 db.execute("UPDATE seller_tg_updates SET offset=max(offset,?) WHERE id=1", (offset,))
@@ -218,6 +232,96 @@ class TelegramSeller:
                     self.transport("answerCallbackQuery", {"callback_query_id": callback["id"], "text": answer})
                 except TelegramError:
                     logger.warning(UPDATE_ERROR)
+
+    def _preview_plan(self, message, update_id, shops):
+        chat = message.get("chat")
+        author = message.get("from")
+        text = message.get("text")
+        if not isinstance(chat, dict) or chat.get("type") != "private" or type(chat.get("id")) is not int:
+            return
+        recipient = chat["id"]
+        if (not isinstance(author, dict) or author.get("id") != recipient
+                or not isinstance(text, str) or not text.startswith("/plan ")):
+            return
+        selected = [shop for shop, identity in shops.items() if identity == recipient]
+        if not selected:
+            return
+        if len(selected) != 1:
+            self.transport("sendMessage", {"chat_id": recipient, "text": "Выберите магазин в кабинете и выдайте план там."})
+            return
+        shop = self.plan_service.shops[selected[0]]
+        now = self.now()
+        with self.store.db() as db:
+            found = db.execute("SELECT * FROM seller_tg_treatment_drafts WHERE update_id=? AND shop=? AND chat=?",
+                               (update_id, shop.id, recipient)).fetchone()
+        if found and found["preview_id"]:
+            return
+        if found:
+            code, draft = found["code"], PlanDraft.model_validate_json(found["draft"])
+        else:
+            model = self.plan_service.model
+            if not model.configured:
+                self.transport("sendMessage", {"chat_id": recipient, "text": "Подключите модель или заполните план в кабинете."})
+                return
+            try:
+                draft = parse_plan(model, shop, text.removeprefix("/plan ").strip())
+                validate_draft(shop, draft, now)
+            except ValueError as error:
+                self.transport("sendMessage", {"chat_id": recipient, "text": str(error)})
+                return
+            code = token_urlsafe(24)
+            with self.store.db(write=True) as db:
+                db.execute("DELETE FROM seller_tg_treatment_drafts WHERE created<?", (now - 86400,))
+                db.execute(
+                    "INSERT INTO seller_tg_treatment_drafts(code,shop,chat,update_id,draft,created) VALUES(?,?,?,?,?,?)",
+                    (code, shop.id, recipient, update_id, draft.model_dump_json(), now),
+                )
+        lines = [draft.patient, draft.doctor, draft.service, rub(draft.total)]
+        lines.extend(f"{stage.name} · {stage.date:%d.%m.%Y}" for stage in draft.stages)
+        preview = self.transport("sendMessage", {
+            "chat_id": recipient, "text": "\n".join(filter(None, lines)),
+            "reply_markup": {"inline_keyboard": [[{"text": "Подтвердить план", "callback_data": f"plan:{code}"}]]},
+        })
+        if not isinstance(preview, dict) or type(preview.get("message_id")) is not int:
+            raise TelegramError(UPDATE_ERROR)
+        with self.store.db(write=True) as db:
+            db.execute("UPDATE seller_tg_treatment_drafts SET preview_id=? WHERE code=?", (preview["message_id"], code))
+
+    def _confirm_plan(self, callback, code):
+        message = callback.get("message")
+        author = callback.get("from")
+        if not isinstance(message, dict) or not isinstance(author, dict):
+            return INVALID_CONFIRMATION
+        chat = message.get("chat")
+        if not isinstance(chat, dict) or chat.get("type") != "private" or author.get("id") != chat.get("id"):
+            return INVALID_CONFIRMATION
+        with self.store.db() as db:
+            row = db.execute(
+                "SELECT * FROM seller_tg_treatment_drafts WHERE code=? AND chat=? AND preview_id=? AND created>=?",
+                (code, chat.get("id"), message.get("message_id"), self.now() - 86400),
+            ).fetchone()
+        if not row or self.destinations().get(row["shop"]) != row["chat"]:
+            return INVALID_CONFIRMATION
+        try:
+            plan = issue_plan(self.plan_service, row["shop"], PlanDraft.model_validate_json(row["draft"]), code=code)
+        except ValueError as error:
+            return str(error)
+        lines = ["План выдан. Личная ссылка действует 14 дней."]
+        username = getattr(self.plan_service, "buyer_username", lambda _: None)(row["shop"])
+        if username:
+            lines.append(f"https://t.me/{username}?start={plan['code']}")
+        if self.plan_origin.startswith("https://"):
+            lines.append(f"{self.plan_origin}/?{urlencode({'shop': row['shop'], 'start': plan['code']})}")
+        if len(lines) == 1:
+            lines.append("Ссылка доступна в кабинете продавца.")
+        response = self.transport("sendMessage", {
+            "chat_id": row["chat"], "text": "\n".join(lines), "link_preview_options": {"is_disabled": True},
+        })
+        if not isinstance(response, dict) or type(response.get("message_id")) is not int:
+            raise TelegramError(UPDATE_ERROR)
+        with self.store.db(write=True) as db:
+            db.execute("DELETE FROM seller_tg_treatment_drafts WHERE code=?", (code,))
+        return "План выдан."
 
     def _send(self, shop: str, chat: int, now: float):
         with self.store.db() as db:

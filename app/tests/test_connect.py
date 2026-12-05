@@ -62,6 +62,33 @@ def merchant_rows(stand):
 
 
 class ConnectTests(unittest.TestCase):
+    def test_visit_rules_and_external_bot_are_explicit_settings(self):
+        profile = {"id": 123456789, "is_bot": True, "username": "firststep_test_bot"}
+        with Stand(RecordedConnect()) as stand, patch("connect.TelegramTransport") as transport:
+            transport.return_value.return_value = profile
+            starts = []
+            stand.service.start_buyer_bot = lambda *args, **kwargs: starts.append((args, kwargs))
+            args = {
+                "telegram_bot_token": "123456789:external-bot-fixture",
+                "telegram_bot_mode": "external",
+                "consultation_required": True,
+                "followup_hour": 15,
+                "followup_offer": {"kind": "discount", "percent": 5, "days": 3},
+            }
+            response = send_draft(stand, **args)
+            self.assertEqual(response.status_code, 201)
+            draft = response.json()
+            rules = draft["rules"]
+            self.assertTrue(rules["consultation_required"])
+            self.assertEqual(rules["followup_hour"], 15)
+            self.assertEqual(rules["followup_offer"]["percent"], 5)
+            self.assertEqual(rules["followup_offer"]["days"], 3)
+            self.assertEqual(confirm(stand, draft).status_code, 200)
+            self.assertIs(starts[0][1]["managed"], False)
+            with stand.store.db() as db:
+                bot = db.execute("SELECT origin FROM buyer_tg_bots WHERE shop=?", (draft["id"],)).fetchone()
+                self.assertIsNone(bot["origin"])
+
     def test_limit_warning_names_each_oversized_part(self):
         rules = deepcopy(RULES)
         rules["stages"].extend([

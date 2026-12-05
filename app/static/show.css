@@ -9,11 +9,10 @@ html:has(body.show), .show { height: 100%; margin: 0; overflow: hidden; backgrou
 }
 #screen { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: var(--paper); }
 #screen iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
-#screen.is-paying #buyer { visibility: hidden; }
-#checkout-close {
-  position: absolute; right: 7px; top: 7px; z-index: 1;
-  background: var(--surface); color: var(--ink);
-}
+#screen .app { height: 100%; color: var(--ink); }
+#plan-fields { display: grid; grid-template-columns: auto 1fr; gap: 12px; }
+#plan-fields dt { color: var(--ink-2); }
+#plan-fields dd { margin: 0; }
 .stage-photo, .stage-veil { position: absolute; inset: 0; pointer-events: none; }
 .stage-photo { width: 100%; height: 100%; object-fit: cover; mix-blend-mode: multiply; }
 .stage-veil {
@@ -48,6 +47,8 @@ html:has(body.show), .show { height: 100%; margin: 0; overflow: hidden; backgrou
   position: absolute; right: 0; top: calc(100% + 10px); display: grid; gap: 8px;
   padding: 12px; border: 1px solid rgb(255 255 255 / 22%); border-radius: 20px; background: var(--deep);
 }
+#telegram-qr { justify-self: center; }
+#telegram-qr svg { display: block; width: 100px; height: 100px; }
 .show-header :focus-visible, .action-line:focus-visible { outline-color: var(--mist); }
 .show-error {
   position: absolute; z-index: 3; right: 0; top: 0; max-width: 90%; margin: 0;
@@ -107,5 +108,6 @@ html:has(body.show), .show { height: 100%; margin: 0; overflow: hidden; backgrou
 .show-panel #operation-list .amount { text-align: right; }
 .show-panel .event-reason, .show-panel code { display: block; margin-top: 3px; font-size: 15px; }
 .show-panel .event-reason { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 250px; }
+.show-panel .event-cost { display: block; color: var(--ink-2); font-size: 13px; text-align: right; }
 .show-panel code { color: var(--teal-ink); overflow-wrap: anywhere; }
 .show-panel .is-error code { color: var(--stop); }

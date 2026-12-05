@@ -26,6 +26,10 @@
 .seller-embed .plans .pline,.seller-embed .acts .btn {grid-column:1/-1}
 .seller-embed .num.m {font-size:24px}
 .seller-stage {display:block;margin-top:8px}
+.seller-plan-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.seller-plan-share .btn {margin-block:8px}
+.seller .share-qr {display:block;width:146px;height:auto;margin-block:8px}
+#seller-treatment-list {margin:0}
 @media (max-width:560px) {
   .seller .top {height:56px}
   .seller:not(.seller-embed) .fig .num {font-size:36px}

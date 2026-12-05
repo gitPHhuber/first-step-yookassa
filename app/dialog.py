@@ -1,7 +1,8 @@
 import json
 import re
+import time
 from contextlib import nullcontext
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -9,7 +10,8 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from model import ModelLimit
-from service import iso, moscow_day, quote, rub, schedule
+from service import add_months, iso, moscow_day, quote, rub, schedule
+from treatment import PLAN_CODE, PlanDraft, discounted_total, issue_plan, next_day, offer_message, plan_view, treatment_quote
 
 MONTH_NAMES = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
                "сентября", "октября", "ноября", "декабря")
@@ -53,6 +55,16 @@ OBJECTIONS = {"wait": "Нужно подумать", "budget": "Бюджет н�
               "terms": "Не подходит срок доплаты", "installments": "Другой порядок оплаты",
               "optout": "Отказ", "decline": "Отказ", "rule_stop": "Бронь без оплаты"}
 START = "Здравствуйте! Могу объяснить план, посчитать аванс или проверить оплату."
+CONSULT = "Записаться на консультацию"
+DOCTOR = "Вопрос врачу"
+FULL = "Оплатить всё сразу"
+LATER = "Пока не готова"
+ACCEPT_OFFER = "Принять предложение"
+STAGES = "По этапам"
+
+
+def actions(*labels):
+    return [{"text": label, "value": label} for label in labels]
 
 
 def folded(text):
@@ -131,6 +143,7 @@ def intent_of(shop, text):
 
 class ChatOpen(BaseModel):
     shop: str = Field(min_length=1, max_length=80)
+    start: str | None = Field(default=None, pattern=PLAN_CODE)
 
 
 class Turn(BaseModel):
@@ -163,25 +176,110 @@ class Dialog:
 
     def shop_view(self, shop):
         if shop.demo_minutes and max(shop.slots) <= moscow_day(self.service.now()):
-            from datetime import timedelta
             shop.slots = [moscow_day(self.service.now()) + timedelta(days=i) for i in range(1, 21)]
         return {
             "id": shop.id, "name": shop.name, "kind": shop.kind, "link_minutes": shop.link_minutes,
-            "stages": [{"id": s.id, "name": s.name, "price": s.price} for s in shop.stages],
-            "slots": [{"id": d.isoformat(), "label": date_label(d)} for d in shop.slots],
+            "consultation_required": shop.consultation_required,
+            "stages": [{"id": s.id, "name": s.name, "price": s.price} for s in shop.stages
+                       if not shop.consultation_required or s.id == shop.consultation_stage],
+            "slots": [{"id": d.isoformat(), "label": date_label(d)} for d in shop.slots
+                      if not shop.consultation_required or shop.consultation_stage],
         }
 
-    def new(self, shop_id):
+    def new(self, shop_id, start=None):
         if shop_id not in self.service.shops or shop_id == "show-room":
             raise HTTPException(404, "Продавец не найден")
+        if start:
+            return self.open_plan(shop_id, start)
         return self.new_for_shop(shop_id)
 
-    def new_for_shop(self, shop_id):
+    def new_for_shop(self, shop_id, *, training=False):
         chat_id = uuid4().hex
-        state = {"history": [{"role": "assistant", "text": START}], "turns": 0}
+        shop = self.service.shops[shop_id]
+        welcome = self.consultation_message(shop) if shop.consultation_required and not training else START
+        state = {"history": [{"role": "assistant", "text": welcome}], "turns": 0, "created": time.time()}
+        if training:
+            state["training"] = True
         with self.store.db(write=True) as db:
             db.execute("INSERT INTO chats VALUES(?,?,?)", (chat_id, shop_id, json.dumps(state, ensure_ascii=False)))
         return self.get(chat_id)
+
+    def consultation_message(self, shop):
+        return (f"Здравствуйте! Это {shop.name}. Если врач уже составил вам план лечения, "
+                "откройте ссылку из сообщения клиники. Если ещё нет, запишу на консультацию.")
+
+    def open_plan(self, shop_id, code, chat_id=None, *, telegram_chat=None):
+        shop = self.service.shops.get(shop_id)
+        telegram = str(telegram_chat) if telegram_chat is not None else None
+        invalid = "Ссылка на план уже открыта в другом чате или истекла. Попросите клинику прислать новую."
+        if not shop or not re.fullmatch(PLAN_CODE, code):
+            raise HTTPException(404, invalid)
+        with self.store.lock:
+            with self.store.db(write=True) as db:
+                row = db.execute("SELECT * FROM treatment_plans WHERE code=? AND shop=?", (code, shop_id)).fetchone()
+                now = self.service.now()
+                if row is None or now >= row["expires"]:
+                    raise HTTPException(404, invalid)
+                current = row["chat_id"]
+                if current is not None:
+                    same = row["telegram_chat"] == telegram if telegram is not None else current == chat_id
+                    if not same:
+                        raise HTTPException(409, invalid)
+                else:
+                    current = chat_id or uuid4().hex
+                    other = db.execute("SELECT shop FROM chats WHERE id=?", (current,)).fetchone()
+                    if other and (other["shop"] != shop_id or db.execute(
+                        "SELECT 1 FROM treatment_plans WHERE chat_id=? UNION SELECT 1 FROM orders WHERE chat_id=?",
+                        (current, current),
+                    ).fetchone()):
+                        raise HTTPException(409, invalid)
+                    issued = plan_view(row, shop, now)
+                    opening = self.treatment_opening(issued)
+                    state = {"history": [{"role": "assistant", "text": opening}], "turns": 0, "created": time.time()}
+                    db.execute("INSERT INTO chats VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state",
+                               (current, shop_id, json.dumps(state, ensure_ascii=False)))
+                    db.execute("UPDATE treatment_plans SET chat_id=?,telegram_chat=? WHERE code=?", (current, telegram, code))
+                    if row["usage_ref"]:
+                        db.execute("UPDATE model_usage SET chat_id=? WHERE shop=? AND chat_id=? AND operation='parse_plan'",
+                                   (current, shop.id, row["usage_ref"]))
+            return self.get(current)
+
+    @staticmethod
+    def treatment_opening(issued):
+        name = issued["patient"].split()[0]
+        doctor = issued["doctor"]
+        intro = (f"После консультации доктор {doctor} составил вам план лечения" if doctor else
+                 "Продавец составил вам план оплаты")
+        amounts = [f"{rub(issued['advance'])} сегодня"]
+        amounts.extend(f"{rub(part['amount'])} до этапа «{part['name']}» {date_label(part['date'])}"
+                       for part in issued["stages"] if part["amount"])
+        return (f"{name}, здравствуйте. {intro}: {issued['service']}, {rub(issued['total'])}. "
+                f"Можно платить по этапам: {', '.join(amounts)}.")
+
+    def seed_plan(self, shop_id, *, chat_id=None, slot=None, legacy=False):
+        shop = self.service.shops[shop_id]
+        stage = next(item for item in shop.stages if item.id == shop.default_stage)
+        today = moscow_day(self.service.now())
+        first = date.fromisoformat(slot) if isinstance(slot, str) else slot
+        if first is None:
+            first = next((day for day in sorted(shop.slots) if day > today + timedelta(days=shop.lead_days)),
+                         today + timedelta(days=shop.lead_days + 7))
+        draft = PlanDraft(patient="Анна Соколова", doctor="Смирнов", service="имплантация" if shop.consultation_required
+                          or shop_id == "show-room" else stage.name, total=quote(shop, stage.id)["total"],
+                          stages=[{"name": stage.name, "date": first}, *(
+                              {"name": part.name, "date": add_months(first, part.months)} for part in stage.later
+                          )])
+        draft.source = (f"Анне Соколовой {draft.service} {rub(draft.total)}, "
+                        + ", ".join(f"{item.name.lower()} {date_label(item.date.isoformat())}" for item in draft.stages)
+                        + ", врач Смирнов")
+        issued = issue_plan(self.service, shop_id, draft)
+        view = self.open_plan(shop_id, issued["code"], chat_id)
+        if legacy:
+            with self.store.db(write=True) as db:
+                db.execute("UPDATE chats SET state=json_set(state,'$.training',1) WHERE id=?", (view["id"],))
+        self.decision(view["id"], "Разобрала план из строки администратора", "Учебный пример разбора",
+                      "Поля и суммы подтверждены администратором")
+        return self.get(view["id"])
 
     def chat(self, chat_id):
         with self.store.db() as db:
@@ -245,6 +343,7 @@ class Dialog:
         slot = draft.get("slot") or state.get("slot")
         parts = schedule(shop, plan, date.fromisoformat(slot), self.service.now()) if ready else []
         with self.store.db() as db:
+            treatment = db.execute("SELECT * FROM treatment_plans WHERE chat_id=?", (chat_id,)).fetchone()
             handoffs = db.execute("SELECT reason FROM handoffs WHERE chat_id=? ORDER BY id", (chat_id,)).fetchall()
             entries = db.execute(
                 "SELECT * FROM mcp_log WHERE chat_id=? AND id IN (SELECT MAX(id) FROM mcp_log WHERE chat_id=? "
@@ -266,7 +365,9 @@ class Dialog:
         view = {
             "id": chat_id, "shop": chat["shop"], "messages": state["history"], "closed": bool(state.get("closed")),
             "plan": plan, "slot": slot, "has_selection": bool(state.get("stage")),
-            "suggest_stages": bool(state.get("suggest_stages")), "available": self.date_options(shop),
+            "suggest_stages": bool(state.get("suggest_stages")),
+            "available": self.date_options(shop) if not shop.consultation_required or state.get("training") or
+                         (not treatment and shop.consultation_stage) else [],
             "offer_id": draft["id"] if ready else None,
             "suggest_dates": bool(draft.get("suggest_dates")),
             "consent": self.consent(plan, date.fromisoformat(slot), parts) if ready else None,
@@ -279,7 +380,77 @@ class Dialog:
             "payment_part": None, "handoffs": [REASONS.get(r["reason"], "Проверка сотрудником") for r in handoffs],
             "mandates": [], "log": log, "receipts": [],
         }
-        return self.orders.present(view, chat, state) if self.orders else view
+        view = self.orders.present(view, chat, state) if self.orders else view
+        if treatment:
+            effective_order = view["order_id"] and (view["payment_status"] != "canceled" or view["received"])
+            quoted = view["plan"] if effective_order else None
+            info = plan_view(treatment, shop, self.service.now(), order_offer=quoted)
+            view["issued_plan"] = info
+            stale = not quoted and view["plan"] and view["plan"]["total"] != info["total"]
+            if stale:
+                view.update(offer_id=None, consent=None, schedule=[])
+            if (not view["plan"] or stale) and not state.get("training"):
+                view["plan"] = treatment_quote(self.service, chat_id, shop)
+                view["slot"] = info["stages"][0]["date"]
+            if not effective_order and not view["closed"] and not self.obstructed(chat_id) and not state.get("training"):
+                default = actions(f"Начать с {rub(info['advance'])}", DOCTOR, FULL)
+                offered = state.get("treatment_actions")
+                if offered == actions(ACCEPT_OFFER) and self.service.now() > (info["offer_until"] or 0):
+                    offered = default
+                view["actions"] = offered if offered is not None else default
+        elif (shop.consultation_required and not view["plan"] and not state.get("training")
+              and not view["closed"] and not self.obstructed(chat_id)):
+            view["actions"] = actions(CONSULT, *("Оплатить консультацию",) if shop.consultation_stage else ())
+        return view
+
+    def followup(self, chat_id=None, *, force=False):
+        now = self.service.now()
+        with self.store.lock, self.store.db(write=True) as db:
+            rows = db.execute(
+                "SELECT p.*,c.state FROM treatment_plans p JOIN chats c ON c.id=p.chat_id "
+                "WHERE p.stopped=0 AND (? IS NULL OR p.chat_id=?) "
+                "AND (? OR EXISTS(SELECT 1 FROM buyer_tg_chats t WHERE t.chat_id=p.chat_id)) "
+                "AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.chat_id=p.chat_id AND (o.verified_at IS NOT NULL "
+                "OR o.status NOT IN ('canceled','stopped'))) "
+                "AND NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.chat_id=p.chat_id AND h.reason IN ('human','medical','urgent'))",
+                (chat_id, chat_id, bool(force and chat_id)),
+            ).fetchall()
+            for row in rows:
+                shop = self.service.shops.get(row["shop"])
+                if shop is None:
+                    continue
+                state = json.loads(row["state"])
+                if state.get("contact_opt_out"):
+                    continue
+                draft = json.loads(row["draft"])
+                first = row["follow_sent"] is None and row["offer_at"] is None
+                if first and (force or now >= row["follow_at"]):
+                    patient = draft["patient"].split()[0]
+                    visit = f"к доктору {draft['doctor']}" if draft["doctor"] else "в клинику"
+                    title = "план лечения" if draft["doctor"] else "план оплаты"
+                    message = (f"{patient}, здравствуйте. Как прошёл визит {visit}? "
+                               f"Напомню: {title} на {rub(draft['total'])}. Что решили?")
+                    choices = actions("Буду лечиться", "Дорого", "Есть вопрос врачу", LATER)
+                    db.execute("UPDATE treatment_plans SET follow_sent=?,offer_at=? WHERE code=?",
+                               (now, next_day(now, shop.followup_hour), row["code"]))
+                elif row["offer_sent"] is None and row["offer_at"] is not None and (force or now >= row["offer_at"]):
+                    rule = shop.followup_offer
+                    eligible = rule.kind != "discount" or quote(shop, shop.default_stage, treatment=dict(
+                        draft, total=discounted_total(draft["total"], rule.percent),
+                    ))["allowed"]
+                    if rule.kind == "none" or not eligible:
+                        db.execute("UPDATE treatment_plans SET stopped=1 WHERE code=?", (row["code"],))
+                        continue
+                    until = now + rule.days * 86400
+                    message = offer_message(rule, draft["total"], until)
+                    choices = actions(ACCEPT_OFFER)
+                    db.execute("UPDATE treatment_plans SET offer_sent=?,offer_until=?,offer_rule=? WHERE code=?",
+                               (now, until, rule.model_dump_json(), row["code"]))
+                else:
+                    continue
+                state["treatment_actions"] = choices
+                state["history"].append({"role": "assistant", "text": message, "event": "treatment", "actions": choices})
+                db.execute("UPDATE chats SET state=? WHERE id=?", (json.dumps(state, ensure_ascii=False), row["chat_id"]))
 
     def turn(self, chat_id, turn):
         with self.store.lock, (self.orders.sales.turn() if self.orders else nullcontext()):
@@ -308,6 +479,26 @@ class Dialog:
         stage_name = turn.stage or state.get("stage")
         local = intent_of(shop, text)
         root = self.orders.sales.root(chat_id) if self.orders else None
+        with self.store.db() as db:
+            treatment = db.execute("SELECT * FROM treatment_plans WHERE chat_id=?", (chat_id,)).fetchone()
+        issued = treatment is not None and not state.get("training")
+        if issued and local in {"disable", "optout"}:
+            with self.store.db(write=True) as db:
+                db.execute("UPDATE treatment_plans SET stopped=1,offer_at=NULL WHERE chat_id=?", (chat_id,))
+            state.update(closed=True, contact_opt_out=True, treatment_actions=[])
+            state.pop("draft", None)
+            self.objection(chat_id, "optout")
+            return self.orders.sales.disable(chat_id) if root and self.orders else "Хорошо, больше писать не будем."
+        if shop.consultation_required and not issued and not root and not state.get("training"):
+            paid_consultation = shop.consultation_stage and (
+                "оплатить консультацию" in text or state.get("stage") == shop.consultation_stage
+                and (turn.op in {"quote", "confirm"} or AGREE.fullmatch(text) or select_day(shop, text))
+                or turn.op == "quote" and turn.stage == shop.consultation_stage
+            )
+            if not paid_consultation:
+                return self.consultation_reply(chat_id, shop, state, text, local)
+            turn = turn.model_copy(update={"stage": shop.consultation_stage})
+            stage_name = shop.consultation_stage
         if state.get("closed") and not state.get("contact_opt_out"):
             state["closed"] = False
         if local == "disable":
@@ -343,6 +534,8 @@ class Dialog:
             if count >= (35 if shop.id == "show-room" else self.limit):
                 return "Лимит реплик в этом разговоре исчерпан. Если нужна помощь, обратитесь к продавцу."
             state["turns"] = count + 1
+        if issued:
+            return self.treatment_reply(chat, shop, state, turn, text, local, treatment, root)
         amount, price = amount_from(text)
         named = select_stage(shop, text, amount, price)
         if turn.stage or named:
@@ -354,7 +547,7 @@ class Dialog:
             engine = self.service.model
             if getattr(engine, "configured", False):
                 try:
-                    choice = engine.choose_step(shop, state, turn.text, has_order=root is not None)
+                    choice = engine.choose_step(shop, state, turn.text, has_order=root is not None, chat_id=chat_id)
                 except ModelLimit as exc:
                     return str(exc)
                 except ValueError:
@@ -473,8 +666,8 @@ class Dialog:
                 "Понимаю, сумма большая" if "дорог" in text else "")
         if monthly:
             self.decision(chat_id, "Остановил предложение", "Запрос ежемесячных платежей", "Оплата по этапам")
-            return ("Рассрочки нет: это не кредит, ежемесячного графика нет, вы платите перед каждым этапом "
-                    f"без долга и процентов.\n{calc} Даты и суммы есть в плане.")
+            return (f"Оплата по этапам без ежемесячного графика. Платёж нужен перед каждым этапом.\n{calc} "
+                    "Даты и суммы есть в плане.")
         if local == "wait":
             return f"{tone + '.' if tone else 'Конечно, подумайте спокойно.'}\n{calc}\nК плану можно вернуться в этом чате."
         if local == "explain" and not slot:
@@ -485,6 +678,115 @@ class Dialog:
         )
         intro = tone or "Посчитал оплату"
         return f"{intro}\n{question}" if ready or free else f"{intro}\n{calc}\n{question}"
+
+    def consultation_reply(self, chat_id, shop, state, text, local):
+        if local in {"disable", "optout"}:
+            state.update(closed=True, contact_opt_out=True)
+            return "Хорошо, больше писать не будем."
+        if self.obstructed(chat_id):
+            return "Запрос уже у сотрудника."
+        if text == folded(CONSULT) or local in {"human", "medical", "urgent"}:
+            self.handoff(chat_id, "human" if text == folded(CONSULT) else local)
+            if local == "urgent":
+                return "При угрозе здоровью обратитесь за срочной помощью. Передал ваш вопрос в клинику."
+            return "Передал запрос сотруднику. Клиника свяжется с вами."
+        if local in {"offer", "prices_stop", "installments", "rule_stop", "special"} or "имплантац" in text:
+            limits = shop.consultation_price_range
+            estimate = f"По прайсу ориентир от {rub(limits[0])} до {rub(limits[1])}. " if limits else ""
+            return estimate + "Точную сумму назовёт врач после консультации."
+        return self.consultation_message(shop)
+
+    def treatment_reply(self, chat, shop, state, turn, text, local, issued, root):
+        chat_id = chat["id"]
+        now = self.service.now()
+        if turn.op == "send" and issued["follow_sent"] is not None and issued["offer_sent"] is None:
+            with self.store.db(write=True) as db:
+                db.execute("UPDATE treatment_plans SET offer_at=NULL WHERE chat_id=?", (chat_id,))
+        if root and root["status"] != "canceled":
+            if local == "move":
+                return self.orders.sales.postpone(chat_id)
+            if local not in {"medical", "urgent", "human"} and "вопрос врачу" not in text and "перенес" not in text:
+                return self.orders.check(chat, shop, state, root, "")
+        if state.pop("treatment_reason", False):
+            reason = " ".join(turn.text.split())[:180]
+            if reason:
+                with self.store.db(write=True) as db:
+                    db.execute("INSERT OR IGNORE INTO objections VALUES(?,?)", (chat_id, reason))
+            self.queue_treatment_offer(chat_id, shop, issued, now)
+            return "Спасибо, передам ваш ответ клинике."
+        if text == folded(ACCEPT_OFFER):
+            if issued["offer_sent"] is None or now > issued["offer_until"]:
+                return "Срок предложения истёк. Уточнить условия можно в клинике."
+            if issued["accepted"] is None:
+                with self.store.db(write=True) as db:
+                    db.execute("UPDATE treatment_plans SET accepted=? WHERE chat_id=?", (now, chat_id))
+                state.pop("draft", None)
+                state.pop("plan", None)
+            state.pop("treatment_actions", None)
+            current = treatment_quote(self.service, chat_id, shop)
+            return f"Предложение принято. Сумма плана {rub(current['total'])}. Начать можно с {rub(current['now'])}."
+        direct = ("начать с ", folded(FULL), folded(STAGES), "дорого", "буду лечиться", folded(LATER))
+        engine = getattr(self.service, "model", None)
+        if turn.op == "send" and not any(text == item or text.startswith(item) for item in direct) and getattr(
+            engine, "configured", False
+        ):
+            try:
+                choice = engine.choose_step(shop, state, turn.text, has_order=root is not None, chat_id=chat_id)
+            except ValueError:
+                choice = {}
+            if local == "offer" and choice.get("intent") in {"wait", "decline", "medical", "human", "explain", "dates"}:
+                local = choice["intent"]
+        if local in {"medical", "urgent", "human"} or "вопрос врачу" in text or re.search(
+            r"перен[ео]с|перенести|отложить.{0,30}операц", text
+        ):
+            self.handoff(chat_id, "urgent" if local == "urgent" else "medical")
+            state.pop("draft", None)
+            state["treatment_actions"] = []
+            if local == "urgent":
+                return "При угрозе здоровью обратитесь за срочной помощью. Передал ваш вопрос в клинику."
+            return "Передал ваш вопрос в клинику, чтобы вам ответил врач."
+        if local in {"secret", "rules", "rule_stop"}:
+            return "План и условия оплаты меняет только клиника."
+        state.pop("treatment_actions", None)
+        info = plan_view(issued, shop, now)
+        if "скидк" in text:
+            state["treatment_actions"] = actions(ACCEPT_OFFER) if issued["offer_sent"] and not issued["accepted"] and (
+                now <= issued["offer_until"]
+            ) else actions(DOCTOR)
+            return "Размер скидки задаёт клиника. Увеличить её в чате нельзя."
+        if local == "decline" or re.search(r"пока не готов|пока не буду|не буду лечиться|отказываюсь|^не сейчас\b", text):
+            state.pop("draft", None)
+            state["treatment_actions"] = []
+            state["treatment_reason"] = True
+            self.objection(chat_id, "decline")
+            self.queue_treatment_offer(chat_id, shop, issued, now)
+            return "Понимаю. Что повлияло на решение?"
+        if re.search(r"буду лечиться|^(?:да[, ]+)?(?:надумал[а]?|решил[а]?|согласен|согласна|готов[а]?)\b", text):
+            state["treatment_actions"] = actions(STAGES, FULL)
+            return "Как вам удобнее оплатить · по этапам или всё сразу?"
+        full = bool(re.search(r"вс[её] сразу|всю сумму|целиком|полностью", text))
+        plan = treatment_quote(self.service, chat_id, shop, info["total"] if full else None)
+        if not plan["allowed"]:
+            return plan["reason"]
+        state.update(plan=plan, stage=plan["stage"], slot=info["stages"][0]["date"])
+        if local in {"wait", "dates", "cancel"} or ("?" in turn.text and "когда" in text):
+            state.pop("draft", None)
+            self.objection(chat_id, local, text)
+            stages = ", ".join(f"{date_label(p['date'])} · {p['name']}" for p in info["stages"])
+            return (f"Можно вернуться к оплате позже. План лечения на {rub(info['total'])}. "
+                    f"Даты по плану: {stages}. Начать можно с {rub(info['advance'])}.")
+        state["draft"] = {"id": uuid4().hex, "plan": plan, "slot": state["slot"], "ready": True,
+                          "replacement": root["id"] if root else None}
+        self.objection(chat_id, local, text)
+        return (f"Можно начать с {rub(plan['now'])}. Остаток по этапам {rub(plan['remaining'])}. "
+                "Выберите способ оплаты и укажите почту для чека." if not full else
+                f"Весь план · {rub(plan['total'])}. Выберите способ оплаты и укажите почту для чека.")
+
+    def queue_treatment_offer(self, chat_id, shop, issued, now):
+        if issued["offer_sent"] is None and shop.followup_offer.kind != "none":
+            with self.store.db(write=True) as db:
+                db.execute("UPDATE treatment_plans SET offer_at=? WHERE chat_id=?",
+                           (issued["offer_at"] or next_day(now, shop.followup_hour), chat_id))
 
     def objection(self, chat_id, intent, text=""):
         reason = OBJECTIONS.get(intent)
@@ -520,7 +822,7 @@ def chat_router(dialog, showroom=None, password=''):
 
     @routes.post("/chats", status_code=201)
     def create(data: ChatOpen):
-        return dialog.new(data.shop)
+        return dialog.new(data.shop, data.start)
 
     @routes.get("/chats/{id_}")
     def get(id_: str, request: Request):
@@ -531,5 +833,18 @@ def chat_router(dialog, showroom=None, password=''):
     def send(id_: str, data: Turn, request: Request):
         with service.store.lock:
             return dialog_for(request, id_).turn(id_, data)
+
+    @routes.post("/chats/{id_}/check")
+    def check(id_: str, request: Request):
+        with service.store.lock:
+            selected = dialog_for(request, id_)
+            view = selected.get(id_)
+            if selected.orders and view["payment_url"] and view.get("payment_check_seconds", 0) > 0:
+                if showroom and selected is showroom.dialog:
+                    showroom.verify(id_)
+                else:
+                    selected.orders.sales.tick(id_)
+                view = selected.get(id_)
+            return view
 
     return routes

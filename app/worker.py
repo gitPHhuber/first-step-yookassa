@@ -19,7 +19,8 @@ class Worker(Sales):
                 ).fetchall()
             for root in roots:
                 if root["shop"] in self.service.shops:
-                    self._tick_plan(root)
+                    with self.service.chat_time(root["chat_id"]):
+                        self._tick_plan(root)
 
     def _tick_plan(self, root):
         plan = self._plan(root["id"])
@@ -70,6 +71,8 @@ class Worker(Sales):
             return order
         over = attempt["expires"] <= now
         interval = 60 if over else (5 if self.service.demo else 15)
+        if not over and attempt["url"] and now < attempt["created"] + 600:
+            interval = 4
         tools = ("get_invoice", "get_payment") if attempt["mode"] == "invoice" else ("get_payment", "get_payments_list")
         if attempt["status"] != "canceled" and not self._recent_read(order["id"], tools, interval, now):
             order = self.check(order["id"])

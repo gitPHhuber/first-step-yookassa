@@ -1,0 +1,160 @@
+import json
+import unittest
+from datetime import datetime
+from unittest.mock import patch
+
+from dialog import Turn
+from service import MOSCOW
+from tests.showcase import checkout
+from tests.stand import Stand
+from treatment import PlanDraft, issue_plan, list_plans, parse_plan
+
+
+DRAFT = {
+    "patient": "Анна Соколова", "doctor": "Смирнов", "service": "имплантация", "total": 340000,
+    "stages": [{"name": "Операция", "date": "2027-03-10"}, {"name": "Коронки", "date": "2027-06-10"}],
+}
+
+
+class Extraction:
+    def _call(self, shop, messages, tool, max_tokens, *, chat_id):
+        assert shop == "quiet" and tool["function"]["name"] == "parse_plan" and chat_id.startswith("draft:")
+        return DRAFT
+
+
+class TreatmentTests(unittest.TestCase):
+    def issue(self, stand):
+        return issue_plan(stand.service, "quiet", PlanDraft.model_validate(DRAFT))
+
+    def test_extract_only_stated_amount_and_stage_date(self):
+        shop = "quiet"
+        full = "Анне Соколовой имплантация 340 тысяч, операция 10 марта, коронки 10 июня, врач Смирнов"
+        plan = parse_plan(Extraction(), shop, full)
+        self.assertEqual((plan.patient, plan.total, len(plan.stages)), ("Анна Соколова", 340000, 2))
+        incomplete = parse_plan(Extraction(), shop, full.replace("340 тысяч", "").replace("операция 10 марта", "операция"))
+        self.assertIsNone(incomplete.total)
+        self.assertIsNone(incomplete.stages[0].date)
+        with Stand(consultation=True) as stand, self.assertRaises(ValueError):
+            issue_plan(stand.service, shop, incomplete)
+
+    def test_link_single_chat_shop_and_expiry(self):
+        with Stand(consultation=True) as stand:
+            dialog = stand.app.state.dialog
+            issued = self.issue(stand)
+            a = dialog.open_plan("quiet", issued["code"], telegram_chat=711)
+            self.assertEqual(a["id"], dialog.open_plan("quiet", issued["code"], telegram_chat=711)["id"])
+            self.assertIn("доктор Смирнов", a["messages"][0]["text"])
+            self.assertEqual([x["amount"] for x in a["issued_plan"]["stages"]], [100000, 220000])
+            for shop, chat in (("quiet", 712), ("warm", 711)):
+                with self.assertRaisesRegex(Exception, "Ссылка на план"):
+                    dialog.open_plan(shop, issued["code"], telegram_chat=chat)
+            with stand.store.db(write=True) as db:
+                db.execute("UPDATE treatment_plans SET expires=0 WHERE code=?", (issued["code"],))
+            with self.assertRaisesRegex(Exception, "Ссылка на план"):
+                dialog.open_plan("quiet", issued["code"], telegram_chat=711)
+
+    def test_consultation_without_plan_never_quotes_treatment(self):
+        with Stand(consultation=True) as stand:
+            dialog = stand.app.state.dialog
+            initial = dialog.new("quiet")
+            self.assertIsNone(initial["plan"])
+            self.assertIn("Стоматология доктора Смирнова", initial["messages"][0]["text"])
+            quoted = dialog.turn(initial["id"], Turn(text="Сколько стоит имплантация?"))
+            self.assertIn("назовёт врач", quoted["messages"][-1]["text"])
+            self.assertNotIn("340", quoted["messages"][-1]["text"])
+            self.assertIsNone(dialog.turn(initial["id"], Turn(op="quote", stage="first"))["plan"])
+            booked = dialog.turn(initial["id"], Turn(text="Записаться на консультацию"))
+            self.assertEqual(booked["handoffs"], ["Просьба о сотруднике"])
+
+    def test_paid_consultation_uses_only_its_own_price(self):
+        with Stand(consultation=True) as stand:
+            dialog = stand.app.state.dialog
+            shop = stand.service.shops["quiet"]
+            consultation = shop.stages[0].model_copy(update={
+                "id": "consultation", "name": "Консультация", "minimum": 2000, "price": 2000, "later": [],
+            })
+            stand.service.shops["quiet"] = shop.model_copy(update={
+                "stages": [*shop.stages, consultation], "consultation_stage": consultation.id,
+                "consultation_price_range": (300000, 400000),
+            })
+            initial = dialog.new("quiet")
+            estimated = dialog.turn(initial["id"], Turn(text="Сколько стоит имплантация?"))
+            self.assertIn("от 300 000 ₽ до 400 000 ₽", estimated["messages"][-1]["text"])
+            selected = dialog.turn(initial["id"], Turn(text="Оплатить консультацию"))
+            self.assertEqual(selected["plan"]["total"], 2000)
+            self.assertTrue(selected["suggest_dates"])
+            self.assertNotIn("actions", selected)
+            confirmed = dialog.turn(initial["id"], Turn(op="quote", stage="consultation", slot="2027-03-10"))
+            paid = dialog.turn(initial["id"], Turn(op="confirm", mode="link", offer_id=confirmed["offer_id"],
+                                                  email="test@example.com"))
+            self.assertEqual(paid["payment_part"]["amount"], 2000)
+
+    def test_followup_discount_paid_and_no_repeats(self):
+        with Stand(consultation=True) as stand:
+            dialog = stand.app.state.dialog
+            issued = self.issue(stand)
+            chat = dialog.open_plan("quiet", issued["code"], telegram_chat=711)["id"]
+            with stand.store.db(write=True) as db:
+                db.execute("INSERT INTO buyer_tg_chats(shop,telegram_chat,chat_id) VALUES('quiet',711,?)", (chat,))
+                when = db.execute("SELECT follow_at FROM treatment_plans WHERE chat_id=?", (chat,)).fetchone()[0]
+            self.assertEqual(datetime.fromtimestamp(when, MOSCOW).hour, 11)
+            with patch.object(stand.service, "now", return_value=when - 1):
+                dialog.followup()
+                self.assertEqual(len(dialog.get(chat)["messages"]), 1)
+            with patch.object(stand.service, "now", return_value=when):
+                dialog.followup()
+                dialog.followup()
+                self.assertEqual(len(dialog.get(chat)["messages"]), 2)
+                self.assertIn("Как прошёл визит", dialog.get(chat)["messages"][-1]["text"])
+                dialog.turn(chat, Turn(text="Пока не готова"))
+                dialog.turn(chat, Turn(text="Дорого для моего бюджета"))
+                with stand.store.db() as db:
+                    next_offer = db.execute("SELECT offer_at FROM treatment_plans WHERE chat_id=?", (chat,)).fetchone()[0]
+                    self.assertIsNotNone(db.execute(
+                        "SELECT 1 FROM objections WHERE chat_id=? AND reason=?", (chat, "Дорого для моего бюджета"),
+                    ).fetchone())
+            with patch.object(stand.service, "now", return_value=next_offer):
+                dialog.followup()
+                dialog.followup()
+                self.assertEqual([x["event"] for x in dialog.get(chat)["messages"] if "event" in x],
+                                 ["treatment", "treatment"])
+                self.assertEqual(list_plans(stand.service, "quiet")[0]["offer_status"], "made")
+                changed = dialog.turn(chat, Turn(text="Сделайте скидку 30 %"))
+                self.assertIn("Увеличить её", changed["messages"][-1]["text"])
+                self.assertEqual(changed["issued_plan"]["total"], 340000)
+                dialog.turn(chat, Turn(text="Принять предложение"))
+                self.assertEqual(list_plans(stand.service, "quiet")[0]["offer_status"], "accepted")
+                selected = dialog.turn(chat, Turn(text="Начать с 19 000 ₽"))
+                self.assertEqual((selected["plan"]["total"], selected["plan"]["now"]), (323000, 19000))
+                self.assertEqual([part["amount"] for part in selected["schedule"]], [95000, 209000])
+                pending = dialog.turn(chat, Turn(op="confirm", mode="link", offer_id=selected["offer_id"],
+                                                 email="test@example.com"))
+                checkout(stand, pending["payment_url"], "4444", False)
+                paid = dialog.turn(chat, Turn(op="check"))
+                self.assertEqual(paid["received"], 19000)
+                with stand.store.db() as db:
+                    data = json.loads(db.execute("SELECT args FROM demo_operations WHERE kind='payment'").fetchone()[0])
+                self.assertEqual(data["amount"]["value"], "19000.00")
+                self.assertEqual(data["receipt"]["items"][0]["amount"]["value"], "19000.00")
+
+    def test_silence_gets_one_offer_and_no_third_message(self):
+        with Stand(consultation=True) as stand:
+            dialog = stand.app.state.dialog
+            chat = dialog.open_plan("quiet", self.issue(stand)["code"], telegram_chat=711)["id"]
+            dialog.followup(chat, force=True)
+            dialog.followup(chat, force=True)
+            dialog.followup(chat, force=True)
+            view = dialog.get(chat)
+            self.assertEqual(len(view["messages"]), 3)
+            self.assertEqual(view["actions"], [{"text": "Принять предложение", "value": "Принять предложение"}])
+
+    def test_stop_cancels_both_scheduled_messages(self):
+        with Stand(consultation=True) as stand:
+            dialog = stand.app.state.dialog
+            chat = dialog.open_plan("quiet", self.issue(stand)["code"], telegram_chat=712)["id"]
+            self.assertTrue(dialog.turn(chat, Turn(text="стоп"))["closed"])
+            dialog.followup(chat, force=True)
+            dialog.followup(chat, force=True)
+            view = dialog.get(chat)
+            self.assertTrue(view["issued_plan"]["stopped"])
+            self.assertFalse(any("event" in message for message in view["messages"]))
