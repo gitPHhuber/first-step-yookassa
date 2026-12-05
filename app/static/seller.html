@@ -5,43 +5,46 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Кабинет клиники · Первый шаг</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/light.css">
   <link rel="stylesheet" href="/static/seller.css">
   <script src="/static/qrcodegen.js" defer></script>
   <script src="/static/telegram-integration.js" defer></script>
   <script src="/static/seller.js" defer></script>
 </head>
 <body class="seller">
+<svg class="seller-symbols" width="0" height="0" aria-hidden="true">
+  <symbol id="seller-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="seller-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+</svg>
+<header class="top">
+  <a class="brand" href="/">
+    <span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h5v-5h5V9h6"/></svg></span>
+    Первый шаг
+  </a>
+  <nav class="nav" id="seller-nav" aria-label="Кабинет" hidden>
+    <a id="seller-treatment-nav" href="/seller/plan" hidden>Выдать план</a>
+    <a class="on" href="/seller" aria-current="page">Кабинет</a>
+    <a id="seller-connect-nav" href="/connect">Подключение</a>
+  </nav>
+  <div class="top-right" id="seller-clinic" hidden></div>
+</header>
 <main class="page">
-  <header class="top">
-    <a class="brand" href="/" aria-label="Первый шаг">
-      <svg viewBox="0 0 26 14" aria-hidden="true">
-        <circle cx="3" cy="11" r="2" fill="var(--teal)" stroke="none"/>
-        <path d="M5 11h6c4 0 3-8 8-8"/><circle cx="22" cy="3" r="2.4"/>
-      </svg>
-      Первый шаг
-    </a>
-    <a class="link small" href="/connect">Подключить магазин</a>
-  </header>
-
-  <section id="seller-login" class="seller-login" hidden>
-    <h1 class="h1">Вход в кабинет клиники</h1>
-    <p class="muted">Введите код, полученный при подключении.</p>
+  <section id="seller-login" class="seller-login box" hidden>
+    <h1>Вход в кабинет клиники</h1>
     <form>
-      <label for="seller-key">Код доступа</label>
+      <label for="seller-key">Пароль</label>
       <input id="seller-key" class="seller-input" type="password" minlength="20" maxlength="120"
              autocomplete="current-password" required>
-      <button class="btn" type="submit">Открыть кабинет</button>
+      <button class="btn main" type="submit">Войти</button>
     </form>
     <a class="link" href="/seller">Войти с паролем стенда</a>
   </section>
 
-  <div id="seller-heading" class="hero" hidden>
-    <div><h1 class="h1">Кабинет клиники</h1><p class="muted">Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату</p></div>
-    <div class="seller-controls">
-      <a class="btn s" id="seller-treatment-link" href="/seller/plan" hidden>План после консультации</a>
-      <button class="link" id="seller-switch" type="button">Сменить вход</button>
-      <button class="btn ghost s" id="seller-refresh" type="button">Обновить</button>
-    </div>
+  <div id="seller-heading" class="page-head" hidden>
+    <h1>Кабинет клиники</h1>
+    <a class="btn ghost" id="seller-treatment-link" href="/seller/plan" hidden>
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>Выдать план
+    </a>
   </div>
 
   <p id="seller-status" class="seller-status" role="status" hidden></p>
@@ -49,60 +52,88 @@
   <a id="seller-login-link" class="link" href="/seller/login" hidden>Войти в кабинет клиники</a>
 
   <div id="seller-dashboard" hidden>
-    <section class="block seller-workload" id="seller-workload" aria-labelledby="seller-workload-title" hidden>
-      <div class="block-head"><h2 class="h2" id="seller-workload-title">Оплата по планам</h2><span class="muted small">За 30 дней</span></div>
-      <label id="seller-workload-picker" hidden>Магазин
-        <select class="seller-input" id="seller-workload-shop"></select>
-      </label>
-      <p id="seller-workload-value"></p>
-      <p class="muted small" id="seller-workload-total"></p>
-      <details class="fold">
-        <summary>Действия по типам</summary>
-        <dl class="seller-workload-counts" id="seller-workload-counts"></dl>
-      </details>
-      <details class="fold" id="seller-workload-edit">
-        <summary>Минуты на действие</summary>
-        <form class="seller-edit" id="seller-workload-form" data-keep>
-          <div class="seller-workload-fields" id="seller-workload-fields"></div>
-          <div><button class="btn s" type="submit">Сохранить минуты</button></div>
-        </form>
-      </details>
-    </section>
-    <section class="block" id="seller-assistant" aria-labelledby="seller-assistant-label" hidden>
-      <form class="seller-edit" id="seller-assistant-form" data-keep>
-        <label id="seller-assistant-picker" hidden>Магазин
-          <select class="seller-input" id="seller-assistant-shop" required></select>
-        </label>
-        <label id="seller-assistant-label" for="seller-assistant-text">Спросить помощника</label>
-        <div class="seller-actions">
-          <input class="seller-input" id="seller-assistant-text" type="text" maxlength="1200" autocomplete="off"
-                 placeholder="Кто должен заплатить на этой неделе?" required>
-          <button class="btn s" type="submit">Спросить</button>
-        </div>
-      </form>
-      <div id="seller-assistant-answer" role="status" aria-live="polite"></div>
-      <div id="seller-assistant-confirm"></div>
-    </section>
-    <dl id="seller-money" class="figs"></dl>
-    <p id="seller-economics" class="note"></p>
-    <p id="seller-model-limit" class="note" role="status" hidden></p>
-    <section class="block" aria-labelledby="seller-queue-title">
-      <div class="block-head"><h2 class="h2" id="seller-queue-title">Ждёт вашей кнопки</h2><span class="count" id="seller-queue-count"></span></div>
+    <dl id="seller-money" class="seller-tiles"></dl>
+    <p id="seller-economics" class="seller-context" hidden></p>
+    <p id="seller-model-limit" class="seller-context" role="status" hidden></p>
+    <section class="box seller-box" aria-labelledby="seller-queue-title">
+      <div class="box-head"><div class="left"><h2 id="seller-queue-title">Ждёт вашей кнопки</h2><span class="count" id="seller-queue-count"></span></div></div>
       <ul class="rows plain" id="seller-queue"></ul>
     </section>
-    <section class="block" aria-labelledby="seller-plans-title">
-      <div class="block-head"><h2 class="h2" id="seller-plans-title">Планы пациентов</h2><span class="count" id="seller-plans-count"></span></div>
-      <ul class="plans big" id="seller-plans"></ul>
+    <section class="box seller-box" aria-labelledby="seller-plans-title">
+      <div class="box-head"><div class="left"><h2 id="seller-plans-title">Планы</h2><span class="count" id="seller-plans-count"></span></div></div>
+      <table class="t seller-plan-table" role="table" aria-labelledby="seller-plans-title" aria-describedby="seller-payment-hint">
+        <thead role="rowgroup">
+          <tr role="row">
+            <th scope="col" role="columnheader">Пациент</th>
+            <th scope="col" role="columnheader">Лечение</th>
+            <th scope="col" role="columnheader" class="r">Сумма</th>
+            <th scope="col" role="columnheader">Этапы</th>
+            <th scope="col" role="columnheader">Состояние</th>
+            <th scope="col" role="columnheader">Что дальше</th>
+          </tr>
+        </thead>
+        <tbody id="seller-plans" role="rowgroup"></tbody>
+      </table>
+      <p class="seller-payment-hint cap" id="seller-payment-hint">Шаг — часть оплаты перед этапом лечения. Первый шаг закрепляет дату.</p>
     </section>
-    <section class="block" id="seller-telegram" hidden></section>
-    <section class="block seller-secondary" aria-label="Детали работы магазина">
-      <details class="fold"><summary>Расход на модель</summary><div id="seller-model-conversations"></div></details>
-      <details class="fold"><summary>Журнал вызовов MCP</summary><div id="seller-log"></div></details>
-      <details class="fold"><summary>Доплаты и даты этапов</summary><div id="seller-parts"></div></details>
-      <details class="fold"><summary>История возвратов и проверок</summary><div id="seller-history"></div></details>
-      <details class="fold"><summary>Почему уходили пациенты</summary><div id="seller-objections"></div></details>
-      <details class="fold"><summary>Сводка и уведомления</summary><div id="seller-summary"></div></details>
-      <details class="fold" id="seller-demo" hidden><summary>Режим показа</summary><div id="seller-demo-controls"></div></details>
+    <section class="box seller-box seller-secondary" aria-label="Детали работы клиники">
+      <details class="fold">
+        <summary>Журнал ЮKassa<span class="cap" id="seller-log-caption"></span></summary>
+        <div id="seller-log"></div>
+      </details>
+      <details class="fold">
+        <summary>Расход на ИИ<span class="cap" id="seller-model-caption"></span></summary>
+        <div id="seller-model-conversations"></div>
+      </details>
+      <details class="fold" id="seller-tools">
+        <summary>Другие возможности кабинета</summary>
+        <div>
+          <div class="seller-actions">
+            <button class="btn ghost s" id="seller-refresh" type="button">Обновить</button>
+            <button class="link" id="seller-switch" type="button">Сменить вход</button>
+          </div>
+          <section class="block" id="seller-assistant" aria-labelledby="seller-assistant-label" hidden>
+            <form class="seller-edit" id="seller-assistant-form" data-keep>
+              <label id="seller-assistant-picker" hidden>Клиника
+                <select class="seller-input" id="seller-assistant-shop" required></select>
+              </label>
+              <label id="seller-assistant-label" for="seller-assistant-text">Спросить помощника</label>
+              <div class="seller-actions">
+                <input class="seller-input" id="seller-assistant-text" type="text" maxlength="1200" autocomplete="off"
+                       placeholder="Кто должен заплатить на этой неделе?" required>
+                <button class="btn s" type="submit">Спросить</button>
+              </div>
+            </form>
+            <div id="seller-assistant-answer" role="status" aria-live="polite"></div>
+            <div id="seller-assistant-confirm"></div>
+          </section>
+          <section class="block seller-workload" id="seller-workload" aria-labelledby="seller-workload-title" hidden>
+            <div class="block-head"><h2 id="seller-workload-title">Работа помощника</h2><span class="cap">За 30 дней</span></div>
+            <label id="seller-workload-picker" hidden>Клиника
+              <select class="seller-input" id="seller-workload-shop"></select>
+            </label>
+            <p id="seller-workload-value"></p>
+            <p class="cap" id="seller-workload-total"></p>
+            <details class="fold">
+              <summary>Действия по типам</summary>
+              <dl class="seller-workload-counts" id="seller-workload-counts"></dl>
+            </details>
+            <details class="fold" id="seller-workload-edit">
+              <summary>Минуты на действие</summary>
+              <form class="seller-edit" id="seller-workload-form" data-keep>
+                <div class="seller-workload-fields" id="seller-workload-fields"></div>
+                <div><button class="btn s" type="submit">Сохранить минуты</button></div>
+              </form>
+            </details>
+          </section>
+          <section class="block" id="seller-telegram" hidden></section>
+          <details class="fold"><summary>Доплаты и даты этапов</summary><div id="seller-parts"></div></details>
+          <details class="fold"><summary>История возвратов и проверок</summary><div id="seller-history"></div></details>
+          <details class="fold"><summary>Почему уходили пациенты</summary><div id="seller-objections"></div></details>
+          <details class="fold"><summary>Сводка и уведомления</summary><div id="seller-summary"></div></details>
+          <details class="fold" id="seller-demo" hidden><summary>Режим показа</summary><div id="seller-demo-controls"></div></details>
+        </div>
+      </details>
     </section>
   </div>
 </main>

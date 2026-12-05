@@ -1,48 +1,140 @@
-.seller-controls,.seller-actions {display:flex;flex-wrap:wrap;gap:12px;align-items:center}
-.seller-workload {margin-top:0;margin-bottom:32px}
-#seller-workload-shop {width:auto;max-width:100%}
-.seller-workload-counts,.seller-workload-fields {
-  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-block:16px;
-}
-.seller-workload-counts dt {color:var(--ink-2)}
-.seller-workload-counts dd {margin:4px 0 0;font:400 28px/1.1 var(--display);font-variant-numeric:tabular-nums}
-.seller-workload-fields input {display:block;width:100%;margin-top:6px}
-.seller-status,.seller-error {margin:12px 0;color:var(--ink-2)}
-.seller-error {color:var(--stop)}
+.seller-symbols { position: absolute; }
+.seller .brand { white-space: nowrap; }
+.seller .top-right { display: block; overflow: hidden; text-overflow: ellipsis; }
+.seller .nav a { white-space: nowrap; }
+.seller .btn { min-height: 44px; height: auto; padding-block: 10px; text-align: center; white-space: normal; }
+.seller .btn.ghost { box-shadow: none; background: var(--bg); }
+.seller .btn.ghost:disabled { background: var(--gray-bg); }
+.seller .cap { font-size: 14px; color: var(--ink-2); }
+
+.seller-login { width: min(440px, 100%); margin: 48px auto 0; padding: 28px; }
+.seller-login form, .seller-edit { display: grid; gap: 12px; margin: 20px 0; }
+.seller-login form { gap: 8px; }
+.seller-login label { font-size: 14px; font-weight: 500; color: var(--ink-2); }
+.seller-login .btn { margin-top: 8px; }
+.seller-login .link { font-size: 14px; }
+.seller-signin .seller-status, .seller-signin .seller-error { max-width: 440px; margin-inline: auto; }
+
+.seller-status, .seller-error { margin-block: 12px; color: var(--ink-2); }
+.seller-error { color: var(--red); }
 .seller-input {
-  width:100%;min-height:44px;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:8px 12px;
+  width: 100%; min-width: 0; min-height: 44px; padding: 8px 12px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--r);
 }
-.seller-login {max-width:440px;margin:48px auto}
-.seller-login form,.seller-edit {display:grid;gap:12px;margin:20px 0}
-.seller-login form .btn {justify-self:start}
-.seller-secondary {margin-top:32px;padding-top:0}
-.seller-secondary .fold summary {min-height:52px}
-.seller-table {overflow:auto}
-.seller-table .mono {overflow-wrap:anywhere}
-.seller-embed .top,.seller-embed .hero,.seller-embed .seller-secondary {display:none}
-.seller-embed .page {padding:16px 18px 24px}
-.seller-embed .figs {grid-template-columns:repeat(3,minmax(0,1fr))}
-.seller-embed .fig {padding:0 6px 0 0}
-.seller-embed .fig+.fig {padding:0 6px 0 10px;border-top:0;border-left:1px solid var(--line)}
-.seller-embed .fig dt {font-size:13px;margin-bottom:8px}
-.seller-embed .fig .num {font-size:clamp(21px,5.6vw,36px);white-space:normal}
-.seller-embed .note .tag {flex:none;white-space:nowrap}
-.seller-embed .block {margin-top:16px;padding-top:16px}
-.seller-embed .block-head {margin-bottom:12px}
-.seller-embed .h2 {font-size:22px}
-.seller-embed .plans.big>li,.seller-embed .rows>li.acts {gap:10px;grid-template-columns:minmax(0,1fr) auto}
-.seller-embed .plans .pline,.seller-embed .acts .btn {grid-column:1/-1}
-.seller-embed .num.m {font-size:24px}
-.seller-stage {display:block;margin-top:8px}
-.seller .share-qr {display:block;width:146px;height:auto;margin-block:8px}
-@media (max-width:560px) {
-  .seller .top {height:56px}
-  .seller-workload-counts,.seller-workload-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
-  .seller:not(.seller-embed) .fig .num {font-size:36px}
-  .seller .rows>li.acts {gap:10px;grid-template-columns:minmax(0,1fr) auto}
-  .seller .rows>li.acts .btn {grid-column:1/-1;justify-self:start}
-  .seller .plans>li .sum {grid-column:2;grid-row:1}
+.seller-context { margin-top: 8px; color: var(--ink-2); font-size: 14px; }
+
+.seller-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(320px, 1fr); gap: 12px; }
+.seller-tile { border: 1px solid var(--line); border-radius: var(--r); padding: 20px 20px 22px; }
+.seller-tile dt { font-weight: 600; }
+.seller-value {
+  margin: 12px 0 8px; font-size: clamp(32px, 2.8vw, 40px); line-height: 1.1; font-weight: 700;
+  letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
-@media (min-width:861px) {
-  .seller .plans.big .pline.wide {grid-auto-columns:minmax(8rem,1fr);overflow-x:auto;padding-top:6px}
+.seller-tile:first-child .seller-value { color: var(--green); }
+.seller-value small { color: var(--ink-2); font-size: 24px; font-weight: 700; letter-spacing: 0; }
+.seller-box { margin-top: 24px; }
+
+#seller-queue { border: 0; }
+#seller-queue > li, .seller-refund { padding: 18px 24px; }
+#seller-queue > .seller-refund-row { display: block; padding: 0; }
+#seller-queue > .acts, .seller-refund {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto 236px; align-items: center; gap: 14px 24px;
+}
+#seller-queue b, .seller-who b { display: block; font-weight: 600; }
+#seller-queue .sub, .seller-who .sub { display: block; font-size: 14px; color: var(--ink-2); margin-top: 2px; }
+.seller-amount { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#seller-queue .seller-amount { font-size: 22px; }
+.seller-refund-inputs { grid-column: 1 / -1; }
+
+.seller-plan-table { table-layout: fixed; }
+.seller table.t { font-size: 16px; }
+.seller table.t :is(th, td) { padding-inline: 16px; vertical-align: middle; }
+.seller table.t :is(th, td):first-child { padding-left: 24px; }
+.seller table.t :is(th, td):last-child { padding-right: 24px; }
+.seller table.t th { padding-block: 12px; font-size: 14px; }
+.seller table.t td { padding-block: 15px; }
+.seller-plan-table td { overflow-wrap: anywhere; }
+.seller-plan-table th:nth-child(1) { width: 13%; }
+.seller-plan-table th:nth-child(2) { width: 12%; }
+.seller-plan-table th:nth-child(3) { width: 9%; }
+.seller-plan-table th:nth-child(4) { width: 18%; }
+.seller-plan-table th:nth-child(5) { width: 20%; }
+.seller-plan-table .bar { min-width: 0; }
+.seller-plan-table .bar i { min-width: 0; }
+.seller-plan-table .tag { min-height: 28px; height: auto; white-space: normal; }
+.seller-plan-details { margin-top: 6px; font-size: 14px; }
+.seller-plan-details .pline { margin: 12px 0; }
+.seller-plan-details .pl-sum { font-size: 16px; }
+.seller-plan-details .btn { max-width: 100%; }
+.seller-payment-hint { padding: 12px 24px; border-top: 1px solid var(--line); }
+
+.seller-secondary > .fold:last-child { border-bottom: 0; }
+.seller-secondary > .fold > summary {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 6px 16px;
+  padding: 18px 24px; font-weight: 600;
+}
+.seller-secondary > .fold > summary::after { grid-area: 1 / 1; justify-self: center; margin: 0; }
+.seller-secondary > .fold > div { padding: 0 24px 24px; }
+.seller-secondary .block { margin-top: 20px; padding-top: 20px; }
+.seller-table td { overflow-wrap: anywhere; }
+.seller-table .mono { font-family: var(--text); font-size: 14px; }
+.seller-secondary .figs { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-block: 12px; }
+.seller-secondary .fig .num { font-size: 24px; overflow-wrap: anywhere; white-space: normal; }
+
+.seller-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.seller-stage { display: block; margin-top: 8px; }
+.seller-stage .seller-input { display: block; margin-top: 6px; }
+#seller-workload-shop { width: auto; max-width: 100%; }
+.seller-workload-counts, .seller-workload-fields {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-block: 16px;
+}
+.seller-workload-counts dt { color: var(--ink-2); }
+.seller-workload-counts dd { margin-top: 4px; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.seller .share-qr { display: block; width: 146px; height: auto; margin-block: 8px; }
+.seller #seller-telegram .btn { max-width: 100%; }
+
+.seller-embed .top, .seller-embed .page-head, .seller-embed .seller-secondary > :not(#seller-tools),
+.seller-embed #seller-tools > div > :not(#seller-workload) { display: none; }
+.seller-embed .page { padding: 16px 18px 24px; }
+
+@media (max-width: 1080px) {
+  .seller-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .seller-plan-table, .seller-plan-table tbody, .seller-plan-table tr { display: block; }
+  .seller-plan-table thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .seller-plan-table tbody > tr { padding: 12px 24px; border-bottom: 1px solid var(--line); }
+  .seller-plan-table tbody > tr:last-child { border: 0; }
+  .seller .seller-plan-table.t td[data-label], .seller .seller-plan-table.t .seller-empty td {
+    display: block; padding: 6px 0; border: 0; text-align: left;
+  }
+  .seller-plan-table td[data-label]:not(.seller-who)::before {
+    content: attr(data-label); display: block; color: var(--ink-2); font-size: 14px; font-weight: 500;
+  }
+  .seller-plan-table .seller-who { font-size: 18px; }
+  #seller-queue > .acts, .seller-refund { grid-template-columns: minmax(0, 1fr) auto 196px; }
+}
+
+@media (max-width: 700px) {
+  .seller .top { gap: 8px 12px; }
+  .seller .top-right { flex: 0 1 auto; }
+  .seller .nav a { padding-inline: 10px; }
+  .seller-tile { padding: 16px; }
+  .seller-value { margin-block: 8px 6px; }
+  .seller .box-head, #seller-queue > li, .seller-refund, .seller-plan-table tbody > tr, .seller-payment-hint {
+    padding-inline: 16px;
+  }
+  #seller-queue > .acts, .seller-refund, .seller-tiles,
+  .seller-workload-counts, .seller-workload-fields, .seller-secondary .figs { grid-template-columns: minmax(0, 1fr); }
+  #seller-queue > .acts > span:empty { display: none; }
+  .seller-secondary > .fold > summary { grid-template-columns: 16px minmax(0, 1fr); padding-inline: 16px; }
+  .seller-secondary > .fold > summary > .cap { grid-column: 2; }
+  .seller-secondary > .fold > div { padding-inline: 16px; }
+  .seller-secondary .fig+.fig { padding: 12px 0 4px; border: 0; border-top: 1px solid var(--line); }
+  .seller-table table { table-layout: fixed; }
+  .seller .seller-table table.t :is(th, td), .seller .seller-table table.t :is(th, td):is(:first-child, :last-child) {
+    padding-inline: 4px; white-space: normal; overflow-wrap: anywhere;
+  }
+  #seller-telegram .rows > li { grid-template-columns: minmax(0, 1fr); }
+  .seller-login { margin-top: 16px; padding: 20px; }
 }
