@@ -46,13 +46,22 @@ def quote(shop: Shop, stage: str, amount: int | None = None, *, treatment: dict 
     if treatment is not None:
         stages = treatment["stages"]
         total = treatment["total"]
-        weights = [selected.price, *(part.price for part in selected.later)]
-        if len(stages) != len(weights):
-            return {"allowed": False, "reason": "Проверьте этапы плана."}
+        advance = treatment.get("advance")
+        amounts = [item.get("amount") for item in stages]
+        explicit = bool(stages) and advance is not None and all(value is not None for value in amounts)
+        if explicit:
+            weights = [advance + amounts[0], *amounts[1:]]
+        else:
+            weights = [selected.price, *(part.price for part in selected.later)]
+            if len(stages) != len(weights):
+                return {"allowed": False, "reason": "Проверьте этапы плана."}
         base = sum(weights)
         prices = [total * weight // base for weight in weights]
         prices[-1] += total - sum(prices)
-        minimum = max(1, (total * selected.minimum + base // 2) // base)
+        first = advance if explicit else selected.minimum
+        minimum = max(1, (total * first + base // 2) // base)
+        if explicit:
+            minimum = min(minimum, prices[0])
         paid = minimum if amount is None else amount
         if min(prices) < 1 or minimum > prices[0] or type(paid) is not int or not minimum <= paid <= total:
             return {"allowed": False, "reason": "Сумма не подходит для оплаты по правилам клиники."}
@@ -62,10 +71,16 @@ def quote(shop: Shop, stage: str, amount: int | None = None, *, treatment: dict 
             used = min(left, price)
             parts.append({"name": item["name"], "date": item["date"], "price": price, "remaining": price - used})
             left -= used
+        saved_stages = [{k: item[k] for k in ("name", "date")} for item in stages]
+        saved = {"total": total, "stages": saved_stages}
+        if explicit:
+            saved["advance"] = minimum
+            for index, (item, price) in enumerate(zip(saved_stages, prices, strict=True)):
+                item["amount"] = price - (minimum if index == 0 else 0)
         return {
             "allowed": True, "stage": selected.id, "name": parts[0]["name"], "now": paid, "total": total,
             "remaining": total - paid, "minimum": minimum, "parts": parts, "currency": "RUB",
-            "treatment": {"total": total, "stages": [{k: item[k] for k in ("name", "date")} for item in stages]},
+            "treatment": saved,
         }
     paid = selected.minimum if amount is None else amount
     if type(paid) is not int or not selected.minimum <= paid <= selected.price:
@@ -209,14 +224,16 @@ MIGRATIONS = {
     "installments": {"stage_confirmed": "INTEGER NOT NULL DEFAULT 0", "stage_confirmed_at": "REAL",
                      "stage_index": "INTEGER", "reminded_at": "REAL"},
     "mandates": {"consent_text": "TEXT"},
-    "refunds": {"calculation": "TEXT"},
+    "refunds": {"calculation": "TEXT", "duplicate_payment_id": "TEXT"},
+    "receipts": {"issued_at": "REAL"},
     "handoffs": {"reviewed_at": "REAL", "detail": "TEXT"},
     "attempts": {"description": "TEXT", "mandate_id": "INTEGER REFERENCES mandates(id)"},
     "orders": {"approval_needed": "TEXT"},
+    "treatment_plans": {"telegram_queued": "REAL"},
     "clock": {"origin": "REAL"},
     "model_usage": {"created": "REAL", "reserved_microrub": "INTEGER NOT NULL DEFAULT 0",
                     "cost_usd": "TEXT", "cost_rub": "TEXT", "chat_id": "TEXT", "operation": "TEXT"},
-    "demo_operations": {"tenant": "TEXT NOT NULL DEFAULT ''", "card_last4": "TEXT"},
+    "demo_operations": {"tenant": "TEXT NOT NULL DEFAULT ''", "card_last4": "TEXT", "decline_reason": "TEXT"},
     "mcp_log": {"repeats": "INTEGER NOT NULL DEFAULT 1", "last_at": "REAL"},
 }
 

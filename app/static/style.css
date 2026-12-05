@@ -292,3 +292,63 @@ table.t td.r,table.t th.r{text-align:right;padding-right:0}
   .telegram-rows > li {grid-template-columns: minmax(0, 1fr); gap: 8px}
   .telegram-rows > li > .btn {justify-self: start}
 }
+
+/* План после консультации */
+.seller-plan .plan-nav{display:flex;align-items:center;gap:22px}
+.seller-plan .plan-shop{max-width:16rem;border:0;background:transparent;color:var(--ink-2);font-size:14px}
+.seller-plan .plan-hero{padding-bottom:28px}
+.seller-plan .plan-intro{margin:12px 0 0;max-width:640px}
+.seller-plan .ask{position:relative;max-width:1100px}
+.seller-plan .ask textarea.field{min-height:96px;padding:20px 22px 58px;font:400 21px/1.45 var(--text);border-radius:10px;background:transparent;border:1px solid #b3c2c1;resize:none}
+.seller-plan .ask textarea.field:focus{background:var(--surface)}
+.seller-plan .ask-tools{position:absolute;left:14px;bottom:12px;display:flex;gap:4px}
+.seller-plan .tool{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:0;border-radius:10px;background:transparent;color:var(--ink-2);font:500 14px/1 var(--text);cursor:pointer}
+.seller-plan .tool:hover,.seller-plan .tool[aria-pressed="true"]{background:var(--teal-wash);color:var(--teal-ink)}
+.seller-plan .tool svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.seller-plan .ask-hint{position:absolute;right:20px;bottom:20px;color:var(--wait);font-size:14px}
+.seller-plan .got{max-width:1100px;margin-top:44px}
+.seller-plan .facts{display:flex;flex-wrap:wrap;gap:10px 44px;margin:0 0 34px;padding:0}
+.seller-plan .facts div{min-width:0}
+.seller-plan .facts dt{font:500 15px/1.3 var(--text);color:var(--ink-2);margin-bottom:6px}
+.seller-plan .facts dd{margin:0;font:400 19px/1.3 var(--text)}
+.seller-plan .facts dd.num{font:300 34px/1 var(--display);letter-spacing:-.03em}
+.seller-plan .facts dd[contenteditable],.seller-plan .got .pl-sum[contenteditable]{border-bottom:1px solid var(--ink-2);padding:2px 4px;margin-left:-4px;cursor:text;border-radius:4px 4px 0 0;outline:none}
+.seller-plan .got .pl-sum[contenteditable]{display:inline-block}
+.seller-plan .got [contenteditable]{overflow-wrap:anywhere;white-space:normal}
+.seller-plan .got [contenteditable="plaintext-only"]{cursor:text}
+.seller-plan .got [contenteditable="plaintext-only"]:hover,.seller-plan .got [contenteditable="plaintext-only"]:focus{background:var(--teal-wash)}
+.seller-plan .got .pl-when,.seller-plan .today .sub,.seller-plan .today .state,.seller-plan .give .state{font-size:15px;color:var(--ink-2)}
+.seller-plan .got .cur,.seller-plan .today .cur{color:var(--ink-2)}
+.seller-plan .known{margin:38px 0 14px;font:400 16px/1.4 var(--text);color:var(--ink)}
+.seller-plan .got .miss{color:var(--stop);border-bottom-color:var(--stop)}
+.seller-plan .go{display:flex;align-items:center;gap:22px}
+.seller-plan .go .small{font-size:15px}
+.seller-plan .got .go{margin-top:38px}
+.seller-plan .known:not([hidden])+.go{margin-top:0}
+.seller-plan .give{display:grid;grid-template-columns:200px minmax(0,1fr);gap:48px;align-items:center;max-width:860px;margin-top:40px}
+.seller-plan .plan-share-note{margin:14px 0 26px;max-width:460px}
+.seller-plan .qr{width:200px;height:200px;border-radius:10px;background:var(--surface);display:grid;place-items:center}
+.seller-plan .qr svg{width:190px;height:190px}
+.seller-plan .plans>li.today{grid-template-columns:minmax(160px,1fr) minmax(125px,150px) minmax(65px,320px) minmax(210px,300px)}
+.seller-plan .today .mini i::before{border-color:#8fa3a3}
+.seller-plan .today .sub{display:block;margin-top:4px}
+.seller-plan .today .state{white-space:normal}
+.seller-plan .today .plan-person{border:0;padding:0;background:none;color:inherit;font-weight:bold;text-align:left;cursor:pointer}
+.seller-plan .today .plan-person:hover{text-decoration:underline}
+.seller-plan .today .state::before{content:none}
+.seller .seller-controls a.btn{text-decoration:none}
+
+@media (max-width:860px){
+  .seller-plan .plans>li.today{grid-template-columns:minmax(0,1fr) auto}
+  .seller-plan .today .state{grid-column:1/-1}
+  .seller-plan .give{gap:24px}
+  .seller-plan .go{flex-wrap:wrap;gap:12px}
+  .seller-plan .got .pl-sum[contenteditable]{display:block;justify-self:start}
+}
+@media (max-width:520px){
+  .seller-plan .plan-nav{gap:12px}
+  .seller-plan .plan-shop{max-width:9rem}
+  .seller-plan .ask textarea.field{min-height:180px;padding:14px 16px 70px;font-size:17px}
+  .seller-plan .ask-hint{bottom:52px;left:20px;right:auto}
+  .seller-plan .give{grid-template-columns:1fr}
+}

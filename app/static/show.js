@@ -33,7 +33,7 @@ const paymentModes = {
 const stepLabel = {
   quote: "Рассчитать план", stage: "Этап подтверждён продавцом",
   followup: "Продолжить разговор после визита",
-  tomorrow: "Перейти на следующий день", due: "Перейти ко дню списания",
+  tomorrow: "Перейти на следующий день", due: "Перевести часы на день списания",
 };
 const buyerWait = {
   payment: "Ждём покупателя: оплата в телефоне",
@@ -139,6 +139,7 @@ function renderControls() {
   const active = Boolean(scene?.chat_id) && !busy;
   const step = nextStep();
   nextButton.disabled = !active || !stepLabel[step];
+  nextButton.textContent = step === "due" ? "К дню списания" : "Дальше";
   nextButton.title = stepLabel[step] || buyerWait[step] || "";
   for (const button of controls) {
     const action = button.dataset.action;
@@ -158,11 +159,12 @@ function renderMirror(data) {
   const username = data.telegram_username;
   $("mirror-title").textContent = username ? "Telegram · @" + username : "Telegram";
   const qr = $("telegram-qr");
-  if (username && !qr.firstChild) {
-    qr.href = "https://t.me/" + username;
-    qr.append(shareQr(qr.href, "QR-код Telegram-бота"));
+  const url = data.telegram_url || (username ? "https://t.me/" + username : "");
+  if (url && (!qr.firstChild || qr.href !== url)) {
+    qr.href = url;
+    qr.replaceChildren(shareQr(qr.href, "QR-код Telegram-бота"));
   }
-  qr.hidden = !username;
+  qr.hidden = !url;
   const messages = [...(data.view?.messages || [])];
   const receipts = (data.view?.receipts || []).filter(item => item.status === "succeeded" && item.number);
   if (receipts.length) messages.push({role: "assistant", text: "Чеки: " + receipts.map(item => item.number).join(", ")});
@@ -211,6 +213,7 @@ function render(data) {
   }
   renderPlan();
   renderEvents();
+  renderWorkload(data.workload);
   renderControls();
   if (panelType === "payments") renderOperations();
 }
@@ -379,6 +382,20 @@ function renderPlan() {
   }
 }
 
+function renderWorkload(report) {
+  const line = $("plan-workload");
+  line.hidden = !report;
+  if (!report) return;
+  const c = report.counts;
+  $("plan-workload-counts").textContent = [
+    `После визита ${c.followup}`, `Ссылок ${c.links}`, `Сверок ${c.reconciliations}`,
+    `Чеков ${c.receipts}`, `Напоминаний ${c.reminders}`, `Списаний ${c.charges}`,
+    `Разборов моделью ${c.money_questions}`, `Передач человеку ${c.handoffs}`,
+  ].join(" · ");
+  $("plan-workload-estimate").textContent =
+    `≈ ${numbers.format(report.estimated_minutes / 60)} ч работы администратора · оценка по вашим минутам`;
+}
+
 function eventLabel(event) {
   if (event.result === "error") return event.tool === "create_payment"
     ? "Связь прервалась при оплате" : "Не удалось проверить операцию";
@@ -413,7 +430,8 @@ function renderEvents() {
       item = el("tr", ["error", "canceled"].includes(event.result) ? "is-error" : "");
       item.dataset.event = event.id;
       const body = el("td", "", eventLabel(event));
-      const reason = el("span", "event-reason", event.reason || event.why || event.rule);
+      const reason = el("span", "event-reason", [event.source, event.method,
+        event.chain || event.reason || event.why || event.rule].filter(Boolean).join(" · "));
       reason.title = reason.textContent;
       body.append(reason);
       const result = el("td", "", event.tool ? (event.result || "") : "Решение");

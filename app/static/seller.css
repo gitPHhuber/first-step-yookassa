@@ -1,4 +1,12 @@
 .seller-controls,.seller-actions {display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.seller-workload {margin-top:0;margin-bottom:32px}
+#seller-workload-shop {width:auto;max-width:100%}
+.seller-workload-counts,.seller-workload-fields {
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-block:16px;
+}
+.seller-workload-counts dt {color:var(--ink-2)}
+.seller-workload-counts dd {margin:4px 0 0;font:400 28px/1.1 var(--display);font-variant-numeric:tabular-nums}
+.seller-workload-fields input {display:block;width:100%;margin-top:6px}
 .seller-status,.seller-error {margin:12px 0;color:var(--ink-2)}
 .seller-error {color:var(--stop)}
 .seller-input {
@@ -26,12 +34,10 @@
 .seller-embed .plans .pline,.seller-embed .acts .btn {grid-column:1/-1}
 .seller-embed .num.m {font-size:24px}
 .seller-stage {display:block;margin-top:8px}
-.seller-plan-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.seller-plan-share .btn {margin-block:8px}
 .seller .share-qr {display:block;width:146px;height:auto;margin-block:8px}
-#seller-treatment-list {margin:0}
 @media (max-width:560px) {
   .seller .top {height:56px}
+  .seller-workload-counts,.seller-workload-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
   .seller:not(.seller-embed) .fig .num {font-size:36px}
   .seller .rows>li.acts {gap:10px;grid-template-columns:minmax(0,1fr) auto}
   .seller .rows>li.acts .btn {grid-column:1/-1;justify-self:start}

@@ -11,7 +11,8 @@ from fastapi import HTTPException
 from payments import MCPError
 from refunds import Refunds
 from service import at_ten
-from tests.stand import Stand, payment_args
+from tests.stand import AUTH, Stand, payment_args
+from tests.test_mandates_v2 import open_plan
 from tests.test_workflow import open_chat, turn
 
 
@@ -50,10 +51,123 @@ class RefundTests(unittest.TestCase):
         with self.stand.store.db(write=True) as db:
             db.execute("UPDATE clock SET stamp=?,origin=? WHERE id=1", (at_ten(value), time.time()))
 
-    def external(self, root, rubles):
+    def external(self, root, rubles, *, payment_id=None):
         return self.stand.service.gateway(root["shop"]).call(
-            "create_refund", payment_args(rubles, "Из кабинета", payment_id=root["payment_id"]),
+            "create_refund", payment_args(rubles, "Из кабинета", payment_id=payment_id or root["payment_id"]),
         )
+
+    def duplicate(self, root, *, amount=None, description=None, pay=True):
+        attempt = self.sales.attempt(root["id"])
+        operation = self.stand.service.gateway(root["shop"]).call(
+            "create_payment", payment_args(root["amount"] if amount is None else amount,
+                                           attempt["description"] if description is None else description),
+        )
+        if pay:
+            self.assertEqual(self.stand.client.post(operation.url, data={"card": "4444"}).status_code, 303)
+        return operation.id
+
+    def test_seller_refunds_only_duplicate_and_plan_stays_paid(self):
+        chat, root_id, part_id = open_plan(self.stand, self.sales)
+        mandates = [m["id"] for m in self.sales.mandates(root_id) if m["status"] == "pending"]
+        self.assertIn("Согласовано", self.sales.consent(chat, mandates))
+        root = self.sales.order(root_id)
+        duplicate = self.duplicate(root)
+        for _ in range(2):
+            self.assertEqual(self.refunds.propose_duplicate(root_id, duplicate, original_id=root["payment_id"]), 2_000_000)
+        row = self.proposal(root_id)
+        self.assertEqual(row["duplicate_payment_id"], duplicate)
+        self.assertEqual(len(self.rows("SELECT * FROM refunds WHERE order_id=?", (root_id,))), 1)
+        self.assertEqual(self.rows("SELECT * FROM demo_operations WHERE kind='refund'"), [])
+
+        data = self.stand.client.get("/api/seller", auth=AUTH).json()
+        item = next(refund for refund in data["refunds"] if refund["id"] == row["id"])
+        self.assertEqual((item["amount"], item["expenses"], item["duplicate"]), (2_000_000, [], True))
+        self.assertNotIn("duplicate_payment_id", item)
+        self.assertIn("Повторная оплата", next(event["text"] for event in data["notifications"]
+                                                if event.get("refund_id") == row["id"]))
+        path = f"/api/seller/refunds/{row['id']}/approve"
+        self.assertEqual(self.stand.client.post(path, auth=AUTH, json={"cents": 2_000_001}).status_code, 409)
+        approved = self.stand.client.post(path, auth=AUTH, json={"cents": 2_000_000})
+        self.assertEqual(approved.json(), {"status": "succeeded"})
+        self.assertEqual(self.stand.client.post(path, auth=AUTH, json={"cents": 2_000_000}).json(), approved.json())
+
+        result = self.refunded(root_id)[0]
+        self.assertEqual(self.rows("SELECT related FROM demo_operations WHERE kind='refund'"), [{"related": duplicate}])
+        self.assertTrue(self.one("SELECT number FROM receipts WHERE refund_id=?", (result["remote_id"],))["number"])
+        self.assertEqual(self.sales.order(root_id)["payment_id"], root["payment_id"])
+        self.assertEqual(self.sales._plan(root_id)["status"], "active")
+        self.assertTrue(self.sales._booked(root_id))
+        self.assertEqual(self.one("SELECT status FROM mandates WHERE part_id=?", (part_id,))["status"], "active")
+        self.refunds.request(root_id)
+        ordinary = self.proposal(root_id)
+        self.assertIsNone(ordinary["duplicate_payment_id"])
+        self.assertEqual(ordinary["amount"], 1_800_000)
+        self.assertEqual(self.refunds.approve(ordinary["id"], 2_000_000, {}), "succeeded")
+        self.assertEqual({row["related"] for row in self.rows("SELECT related FROM demo_operations WHERE kind='refund'")},
+                         {root["payment_id"], duplicate})
+        self.assertFalse(self.sales._booked(root_id))
+
+    def test_duplicate_refund_rechecks_balance_and_both_payments(self):
+        _, root = self.pay()
+        duplicate = self.duplicate(root)
+        self.assertEqual(self.refunds.propose_duplicate(root["id"], duplicate), 2_000_000)
+        row = self.proposal(root["id"])
+        for payment_id in (root["payment_id"], duplicate):
+            with self.subTest(payment_id=payment_id):
+                with self.stand.store.db(write=True) as db:
+                    db.execute("UPDATE demo_operations SET status='canceled' WHERE id=?", (payment_id,))
+                with self.assertRaises(HTTPException) as stale:
+                    self.refunds.approve(row["id"], 2_000_000)
+                self.assertEqual(stale.exception.status_code, 409)
+                with self.stand.store.db(write=True) as db:
+                    db.execute("UPDATE demo_operations SET status='succeeded' WHERE id=?", (payment_id,))
+        self.assertEqual(self.rows("SELECT * FROM demo_operations WHERE kind='refund'"), [])
+        self.external(root, Decimal("700.01"), payment_id=duplicate)
+        with self.assertRaises(HTTPException) as stale:
+            self.refunds.approve(row["id"], 2_000_000)
+        self.assertEqual(stale.exception.status_code, 409)
+        self.assertEqual(self.proposal(root["id"])["amount"], 1_929_999)
+        self.assertEqual(self.refunds.approve(row["id"], 1_929_999), "succeeded")
+        self.assertIsNone(self.refunds.propose_duplicate(root["id"], duplicate))
+        self.assertEqual(sorted(row["amount"] for row in self.refunded(root["id"])), [70001, 1_929_999])
+        self.assertTrue(self.sales._booked(root["id"]))
+
+    def test_duplicate_payment_proposal_rejects_unlinked_foreign_or_unsettled_payment(self):
+        _, root = self.pay()
+        _, foreign = self.pay(slot="2027-03-12")
+        description = self.sales.attempt(root["id"])["description"]
+        with self.stand.store.db(write=True) as db:
+            db.execute("UPDATE demo_operations SET args=json_set(args,'$.description',?) WHERE id=?",
+                       (description, foreign["payment_id"]))
+        for target in (root["payment_id"], foreign["payment_id"], self.duplicate(root, description="Другой заказ"),
+                       self.duplicate(root, amount=19_999), self.duplicate(root, pay=False)):
+            self.assertIsNone(self.refunds.propose_duplicate(root["id"], target))
+        self.assertIsNone(self.refunds.propose_duplicate(root["id"], self.duplicate(root),
+                                                        original_id=foreign["payment_id"]))
+        self.assertEqual(self.rows("SELECT * FROM refunds"), [])
+
+    def test_duplicate_refund_recovers_lost_response_without_retry(self):
+        _, root = self.pay()
+        duplicate = self.duplicate(root)
+        self.assertEqual(self.refunds.propose_duplicate(root["id"], duplicate), 2_000_000)
+        row = self.proposal(root["id"])
+        original = self.sales.mcp
+
+        def lost(*args, **kwargs):
+            value = original(*args, **kwargs)
+            if args[3] == "create_refund":
+                raise MCPError("Ответ потерян")
+            return value
+
+        with patch.object(self.sales, "mcp", side_effect=lost):
+            with self.assertRaises(HTTPException) as uncertain:
+                self.refunds.approve(row["id"], 2_000_000)
+        self.assertEqual(uncertain.exception.status_code, 503)
+        self.assertEqual(self.refunds.approve(row["id"], 2_000_000), "creating")
+        self.refunds.tick()
+        self.assertEqual(self.refunds.approve(row["id"], 2_000_000), "succeeded")
+        self.assertEqual(self.rows("SELECT related FROM demo_operations WHERE kind='refund'"), [{"related": duplicate}])
+        self.assertTrue(self.sales._booked(root["id"]))
 
     def test_refund_approval_amount_limit_and_receipt(self):
         chat, root = self.pay()

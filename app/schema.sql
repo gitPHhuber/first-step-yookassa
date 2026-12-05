@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS treatment_plans (
     code TEXT PRIMARY KEY, shop TEXT NOT NULL, draft TEXT NOT NULL, usage_ref TEXT,
     created REAL NOT NULL, expires REAL NOT NULL, chat_id TEXT UNIQUE REFERENCES chats(id), telegram_chat TEXT,
     follow_at REAL NOT NULL, follow_sent REAL, offer_at REAL, offer_sent REAL, offer_until REAL,
-    offer_rule TEXT, accepted REAL, stopped INTEGER NOT NULL DEFAULT 0
+    offer_rule TEXT, accepted REAL, stopped INTEGER NOT NULL DEFAULT 0, telegram_queued REAL
 );
 CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), shop TEXT NOT NULL,
@@ -60,10 +60,12 @@ CREATE TABLE IF NOT EXISTS attempts (
 );
 CREATE TABLE IF NOT EXISTS refunds (
     id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), amount INTEGER NOT NULL,
-    explanation TEXT NOT NULL, status TEXT NOT NULL, remote_id TEXT UNIQUE, approved_at REAL, calculation TEXT
+    explanation TEXT NOT NULL, status TEXT NOT NULL, remote_id TEXT UNIQUE, approved_at REAL, calculation TEXT,
+    duplicate_payment_id TEXT
 );
 CREATE TABLE IF NOT EXISTS receipts (
-    id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), refund_id TEXT, status TEXT NOT NULL, number TEXT
+    id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), refund_id TEXT, status TEXT NOT NULL, number TEXT,
+    issued_at REAL
 );
 CREATE TABLE IF NOT EXISTS reminder (
     chat_id TEXT PRIMARY KEY REFERENCES chats(id), due REAL NOT NULL, sent INTEGER NOT NULL DEFAULT 0
@@ -85,7 +87,7 @@ CREATE TABLE IF NOT EXISTS clock (
 );
 CREATE TABLE IF NOT EXISTS demo_operations (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, created REAL NOT NULL, expires REAL NOT NULL, status TEXT NOT NULL,
-    args TEXT NOT NULL, related TEXT, saved TEXT, tenant TEXT NOT NULL DEFAULT '', card_last4 TEXT
+    args TEXT NOT NULL, related TEXT, saved TEXT, tenant TEXT NOT NULL DEFAULT '', card_last4 TEXT, decline_reason TEXT
 );
 CREATE TABLE IF NOT EXISTS demo_card (
     id INTEGER PRIMARY KEY CHECK(id=1), declines INTEGER NOT NULL
@@ -125,4 +127,13 @@ CREATE TABLE IF NOT EXISTS buyer_tg_clock (
 CREATE TABLE IF NOT EXISTS bot_keys (
     shop TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE,
     window INTEGER NOT NULL DEFAULT 0, requests INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS workload_settings (
+    shop TEXT PRIMARY KEY, minutes TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS seller_assistant_refunds (
+    id TEXT PRIMARY KEY, shop TEXT NOT NULL, proposal TEXT NOT NULL, expires REAL NOT NULL,
+    telegram_chat INTEGER, telegram_message INTEGER
 );

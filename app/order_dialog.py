@@ -44,8 +44,9 @@ class OrderDialog:
             or root and draft.get("replacement") != root["id"]
         ):
             return "Сначала проверьте актуальные этап, сумму и дату."
-        if not turn.email or not turn.mode:
-            return "Выберите способ оплаты и укажите почту для чека под планом."
+        contact = turn.phone or turn.email
+        if not contact or not turn.mode:
+            return "Выберите способ оплаты и укажите контакт для чека под планом."
         offer, slot = draft["plan"], date.fromisoformat(draft["slot"])
         expected = (treatment_quote(self.service, chat["id"], shop, offer["now"]) if offer.get("treatment")
                     else quote(shop, offer["stage"], offer["now"]))
@@ -65,7 +66,7 @@ class OrderDialog:
         if turn.mode not in self.sales.first_modes:
             return "Этот способ оплаты пока недоступен. Выберите оплату по ссылке."
         consent = dialog.consent(offer, slot, parts)[turn.mode]
-        order_id = self.sales.place(chat, shop, offer, slot, turn.email, turn.mode, consent)
+        order_id = self.sales.place(chat, shop, offer, slot, contact, turn.mode, consent)
         state.pop("draft", None)
         try:
             order = self.sales.request_payment(order_id)

@@ -9,20 +9,28 @@ from typing import Annotated, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
+
+from agent import journal_story
 from pydantic import BaseModel, Field
 
+from config import Rules, WorkloadMinutes
 from http_policy import public_origin, require_admin
 from model import ModelLimit
+from plan_media import MEDIA_ERROR, MEDIA_LIMIT, accepts_plan_media, parse_plan_media
 from sales import REASONS, REVIEWABLE, TOOL_INFO
+from service import moscow_day
 from telegram_seller import seller_notifications
-from treatment import PLAN_CODE, PlanDraft, issue_plan, list_plans, parse_plan
+from treatment import PLAN_CODE, PlanDraft, draft_preview, issue_plan, known_patient, list_plans, parse_plan
+from workload import save_minutes, workload_report
 
 COOKIE = "first_step_seller"
 SHOW = "show-room"
 PERIOD = 30 * 86_400
 WAIT_BLOCKS = {"busy", "mismatch", "payment_error", "dispute", "retry_failed", "pending_expired"}
 SELLER_PAGE = Path(__file__).with_name("static") / "seller.html"
+PLAN_PAGE = SELLER_PAGE.with_name("seller-plan.html")
 
 
 @dataclass(frozen=True)
@@ -115,10 +123,11 @@ def log_entry(row) -> dict:
         status = f"Записей в ответе: {result['count']}"
     return {
         "id": row["id"], "chat_id": row["chat_id"], "order_id": row["order_id"],
-        "tool": tool if tool != "decision" else None, "result": status, "created": row["created"],
+        "tool": tool if tool not in {"decision", "agent_turn"} else None, "result": status, "created": row["created"],
         "label": args.get("label") or label, "why": args.get("why") or why,
         "rule": args.get("rule") or rule, "mandate_id": args.get("mandate_id"),
         "repeats": row["repeats"], "last_at": row["last_at"] or row["created"],
+        **journal_story(args, result),
     }
 
 
@@ -145,6 +154,7 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
     now = service.now_for(SHOW) if scope.chat and hasattr(service, "now_for") else service.now()
     order_filter, parameters = scope.filter("o")
     chat_filter, chat_parameters = scope.filter("c", "id")
+    shops = {id_: shop.name for id_, shop in service.shops.items() if not scope.shop and id_ != SHOW or id_ == scope.shop}
 
     with service.store.db() as db:
         db.execute("BEGIN")
@@ -214,6 +224,11 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
             )
         ]
         usage = scoped_usage(model, scope, db)
+        workload = {
+            shop_id: workload_report(db, service.shops[shop_id], since=now - PERIOD, until=now,
+                                     chat_id=scope.chat, settings_shop="quiet" if scope.chat else None)
+            for shop_id in shops
+        }
 
     blocked = {item["chat_id"] for item in handoffs if item["reason"] in WAIT_BLOCKS}
     received = sum(order["amount"] for order in orders if order["verified_at"] is not None)
@@ -238,7 +253,6 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
     for part in installments:
         part.pop("chat_id")
     queue = [dict(part, kind="stage") for part in installments if not part["stage_confirmed"]] + approvals
-    shops = {id_: shop.name for id_, shop in service.shops.items() if not scope.shop and id_ != SHOW or id_ == scope.shop}
     return {
         "now": now, "demo": service.demo and not scope.shop, "training_data": service.demo,
         "money": {"received": received, "returned": returned, "waiting": waiting},
@@ -250,7 +264,7 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
         **seller_notifications(service.store, now, scope.shop, refunds=refunds, approvals=queue,
                                reason_text=lambda reason: REASONS.get(reason, "Нужна проверка сотрудника")),
         "handoffs": handoffs, "mcp_log": logs,
-        "objections": objections, "shops": shops,
+        "objections": objections, "shops": shops, "workload": workload,
     }
 
 
@@ -281,6 +295,19 @@ class TreatmentText(BaseModel):
     text: Annotated[str, Field(min_length=1, max_length=1600)]
 
 
+class AssistantText(Rules):
+    text: Annotated[str, Field(min_length=1, max_length=1200)]
+
+
+class TreatmentPatient(BaseModel):
+    patient: Annotated[str, Field(max_length=100)]
+
+
+class TreatmentIssue(PlanDraft):
+    code: Annotated[str, Field(pattern=PLAN_CODE)] | None = None
+    contact: Annotated[str, Field(pattern=PLAN_CODE)] | None = None
+
+
 class TreatmentSend(BaseModel):
     telegram_chat: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,15}$")] | None = None
 
@@ -297,6 +324,12 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
     @routes.get("/seller/login")
     def login_page():
         return FileResponse(SELLER_PAGE, media_type="text/html")
+
+    @routes.get("/seller/plan")
+    def treatment_page(request: Request):
+        if authorize(request, password, service).chat:
+            raise HTTPException(404, "Магазин не найден")
+        return FileResponse(PLAN_PAGE, media_type="text/html")
 
     @routes.post("/api/seller/session")
     def login(data: SessionInput, request: Request, response: Response):
@@ -332,12 +365,29 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             raise HTTPException(404, "Магазин не найден")
         return service.shops[shop_id]
 
+    @routes.post("/api/seller/assistant/{shop_id}")
+    def ask_assistant(shop_id: str, data: AssistantText, request: Request):
+        return service.seller_assistant.ask(treatment_shop(request, shop_id), data.text)
+
+    @routes.post("/api/seller/assistant/{shop_id}/refund/{code}")
+    def assistant_refund(shop_id: str, code: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")],
+                         data: Annotated[dict, Field(max_length=0)], request: Request):
+        treatment_shop(request, shop_id)
+        return {"status": service.seller_assistant.approve(shop_id, code)}
+
+    @routes.post("/api/seller/workload/{shop_id}")
+    def set_workload_minutes(shop_id: str, data: WorkloadMinutes, request: Request):
+        treatment_shop(request, shop_id)
+        with store.db(write=True) as db:
+            save_minutes(db, shop_id, data)
+        return {"ok": True}
+
     def treatment_links(plan, request):
         shop = plan["shop"]
         username = getattr(service, "buyer_username", lambda _: None)(shop)
         args = urlencode({"shop": shop, "start": plan["code"]})
         expires = plan["expires"]
-        active = expires >= service.now()
+        active = expires > service.now()
         return {
             **{name: value for name, value in plan.items() if name not in ("telegram_chat", "chat_id")},
             "web_url": f"{public_origin(request)}/?{args}" if active else None,
@@ -345,14 +395,42 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             "can_send": bool(active and username and plan["telegram_chat"]),
         }
 
+    @routes.get("/api/seller/treatment")
+    def treatment_settings(request: Request):
+        scope = authorize(request, password, service)
+        shops = {id_: shop.name for id_, shop in service.shops.items() if not scope.chat and scope.permits(id_, "")}
+        return {"shops": shops}
+
     @routes.get("/api/seller/treatment/{shop_id}")
     def treatments(shop_id: str, request: Request):
         shop = treatment_shop(request, shop_id)
         default_stage = next(stage for stage in shop.stages if stage.id == shop.default_stage)
+        active_model = getattr(service, "model", model)
+        now = service.now()
         return {
             "plans": [treatment_links(plan, request) for plan in list_plans(service, shop_id)],
             "stages": 1 + len(default_stage.later), "doctor_required": shop.consultation_required,
+            "now": now, "today": moscow_day(now).isoformat(), "lead_days": shop.lead_days,
+            "media": accepts_plan_media(active_model),
         }
+
+    def contact_for(shop_id, patient, reference=None):
+        if not (getattr(service, "buyer_username", lambda _: None)(shop_id)
+                and getattr(service, "send_issued_plan", None)):
+            return None
+        return known_patient(service, shop_id, patient, reference)
+
+    def contact_view(shop_id, patient):
+        contact = contact_for(shop_id, patient)
+        return {"code": contact["code"], "created": contact["created"]} if contact else None
+
+    def preview(shop, draft):
+        return draft_preview(shop, draft).model_dump(mode="json") | {"contact": contact_view(shop.id, draft.patient)}
+
+    @routes.post("/api/seller/treatment/{shop_id}/contact")
+    def treatment_contact(shop_id: str, data: TreatmentPatient, request: Request):
+        treatment_shop(request, shop_id)
+        return {"contact": contact_view(shop_id, data.patient)}
 
     @routes.post("/api/seller/treatment/{shop_id}/parse")
     def treatment_draft(shop_id: str, data: TreatmentText, request: Request):
@@ -361,19 +439,57 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         if not active_model or not active_model.configured:
             raise HTTPException(422, "Для разбора строки подключите модель.")
         try:
-            return parse_plan(active_model, shop, data.text)
+            return preview(shop, parse_plan(active_model, shop, data.text))
+        except ModelLimit as error:
+            raise HTTPException(429, str(error)) from None
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+
+    @routes.post("/api/seller/treatment/{shop_id}/media")
+    async def treatment_media(shop_id: str, request: Request):
+        shop = treatment_shop(request, shop_id)
+        active_model = getattr(service, "model", model)
+        if not accepts_plan_media(active_model):
+            raise HTTPException(422, "Настроенная модель не принимает фото, PDF и голос для плана.")
+        mime = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > MEDIA_LIMIT:
+                raise HTTPException(413, MEDIA_ERROR)
+            content.extend(chunk)
+        try:
+            draft = await run_in_threadpool(parse_plan_media, active_model, shop, mime, content)
+            return preview(shop, draft)
         except ModelLimit as error:
             raise HTTPException(429, str(error)) from None
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
 
     @routes.post("/api/seller/treatment/{shop_id}", status_code=201)
-    def treatment_issue(shop_id: str, data: PlanDraft, request: Request):
+    def treatment_issue(shop_id: str, data: TreatmentIssue, request: Request):
         treatment_shop(request, shop_id)
-        try:
-            return treatment_links(issue_plan(service, shop_id, data), request)
-        except ValueError as error:
-            raise HTTPException(422, str(error)) from None
+        draft = PlanDraft.model_validate(data.model_dump(exclude={"code", "contact"}))
+        with store.lock:
+            contact = contact_for(shop_id, data.patient, data.contact) if data.contact else None
+            if data.contact and not contact:
+                raise HTTPException(409, "Чат пациента изменился. Проверьте имя пациента ещё раз.")
+            try:
+                plan = issue_plan(service, shop_id, draft, code=data.code,
+                                  telegram_chat=contact["telegram_chat"] if contact else None)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from None
+        result = treatment_links(plan, request)
+        if contact:
+            if not result["telegram_url"]:
+                raise HTTPException(409, "Ссылка Telegram недоступна.")
+            try:
+                service.send_issued_plan(shop_id, int(contact["telegram_chat"]),
+                                         "Клиника подготовила для вас план. Откройте личную ссылку.",
+                                         result["telegram_url"], code=plan["code"])
+            except ValueError as error:
+                raise HTTPException(409, str(error)) from None
+            result["telegram_queued"] = True
+        return result
 
     @routes.post("/api/seller/treatment/{shop_id}/{code}/send")
     def treatment_send(shop_id: str, code: Annotated[str, Field(pattern=PLAN_CODE)],

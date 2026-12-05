@@ -69,6 +69,37 @@ class SellerTelegramTests(unittest.TestCase):
         self.assertIn("https://t.me/firststep_test_bot?start=", messages[1]["text"])
         self.assertIn("https://pay.example/?shop=quiet&start=", messages[1]["text"])
 
+    def test_staff_voice_download_needs_authorized_chat_and_confirmation(self):
+        shop = load_shops(Path(__file__).resolve().parents[1] / "shops")["quiet"]
+        service = SimpleNamespace(store=self.store, now=lambda: self.now, model=Mock(configured=True),
+                                  shops={shop.id: shop})
+        data = PlanDraft.model_validate({
+            "patient": "Анна", "doctor": "Смирнов", "service": "имплантация", "total": 340000,
+            "stages": [{"name": "Операция", "date": "2027-03-10"}, {"name": "Коронки", "date": "2027-06-10"}],
+        })
+        transport = Mock(return_value={"message_id": 21})
+        transport.download_voice.return_value = b"OggSvoice"
+        bot = TelegramSeller(self.store, lambda: {"quiet": 45}, lambda _: [], Mock(), transport, service.now,
+                             plan_service=service, plan_origin="https://pay.example")
+        bot.initialize()
+        message = {"chat": {"id": 45, "type": "private"}, "from": {"id": 45},
+                   "voice": {"file_id": "file_voice-1", "duration": 15, "file_size": 9}}
+        with patch("telegram_seller.accepts_plan_media", return_value=True), (
+            patch("telegram_seller.parse_plan_media", return_value=data)
+        ) as parse:
+            bot._preview_plan(message, 1, {"quiet": 46})
+            transport.download_voice.assert_not_called()
+            bot._preview_plan(message, 2, {"quiet": 45})
+        transport.download_voice.assert_called_once_with("file_voice-1")
+        parse.assert_called_once_with(service.model, shop, "audio/ogg", b"OggSvoice")
+        with self.store.db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM treatment_plans").fetchone()[0], 0)
+            preview = db.execute("SELECT code,preview_id FROM seller_tg_treatment_drafts").fetchone()
+        callback = {"from": {"id": 45}, "message": {"chat": message["chat"], "message_id": preview["preview_id"]}}
+        self.assertEqual(bot._confirm_plan(callback, preview["code"]), "План выдан.")
+        with self.store.db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM treatment_plans").fetchone()[0], 1)
+
     def test_seller_refund_callback_is_linked_to_original_chat_and_message(self):
         updates = []
         calls = []

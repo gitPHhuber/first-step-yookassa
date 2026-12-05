@@ -10,10 +10,12 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from dialog import PHONE
 from payments import FIELD_TYPES, TOOLS, ident, parse_amount
 from service import iso, rub
 
 CARDS = {"4444", "4642"}
+BANK_DECLINE = "insufficient_funds"
 KINDS = {"get_payments_list": "payment", "get_refunds_list": "refund"}
 
 
@@ -39,8 +41,11 @@ def check_receipt(args) -> Decimal:
     amount, currency = parse_amount(args["amount"])
     receipt = args["receipt"]
     items = receipt["items"]
+    customer = receipt["customer"]
+    contact = (set(customer) == {"email"} and bool(customer["email"].strip())
+               or set(customer) == {"phone"} and bool(re.fullmatch(PHONE, customer["phone"])))
     if (
-        currency != "RUB" or amount <= 0 or not receipt["customer"]["email"].strip()
+        currency != "RUB" or amount <= 0 or not contact
         or receipt["internet"] is not True or type(receipt["tax_system_code"]) is not int
         or not 1 <= receipt["tax_system_code"] <= 6 or not isinstance(items, list) or not items
     ):
@@ -101,13 +106,15 @@ class Demo:
                 result["confirmation_url"] = url
             if row["saved"] and status == "succeeded":
                 result.update(payment_method_id=row["saved"], card_last4=row["card_last4"] or "4444")
+            if status == "canceled" and row["decline_reason"] == BANK_DECLINE:
+                result["cancellation_details"] = {"reason": BANK_DECLINE}
         return result
 
-    def insert(self, db, kind, tenant, args, now, expires, status, *, related=None, saved=None, card=None):
+    def insert(self, db, kind, tenant, args, now, expires, status, *, related=None, saved=None, card=None, decline=None):
         id_ = uuid4().hex
         db.execute(
-            "INSERT INTO demo_operations VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (id_, kind, now, expires, status, json.dumps(args, ensure_ascii=False), related, saved, tenant, card),
+            "INSERT INTO demo_operations VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (id_, kind, now, expires, status, json.dumps(args, ensure_ascii=False), related, saved, tenant, card, decline),
         )
         return self.find(db, id_)
 
@@ -166,7 +173,8 @@ class Demo:
         if not tenant or not self.is_scene(tenant):
             forced = db.execute("UPDATE demo_card SET declines=declines-1 WHERE id=1 AND declines>0").rowcount or forced
         status = "canceled" if last4 == "4642" or forced else "succeeded"
-        return self.insert(db, kind, tenant, args, now, expires, status, saved=method, card=last4)
+        return self.insert(db, kind, tenant, args, now, expires, status, saved=method, card=last4,
+                           decline=BANK_DECLINE if status == "canceled" else None)
 
     def is_scene(self, tenant):
         return bool(self.showroom is not None and self.showroom.enabled and self.showroom.tenant == tenant)
@@ -272,7 +280,8 @@ class Demo:
                 if card not in CARDS:
                     raise ValueError
                 if decline:
-                    db.execute("UPDATE demo_operations SET status='canceled' WHERE id=?", (id_,))
+                    db.execute("UPDATE demo_operations SET status='canceled',decline_reason=? WHERE id=?",
+                               (BANK_DECLINE, id_))
                 elif row["kind"] == "invoice":
                     payment = self.insert(db, "payment", row["tenant"], args, now, row["expires"], "succeeded")
                     db.execute("UPDATE demo_operations SET status='succeeded',related=? WHERE id=?", (payment["id"], id_))
@@ -352,7 +361,7 @@ def router(demo: Demo) -> APIRouter:
             return JSONResponse(dict(operation, back=back))
         status = operation["status"]
         if status == "pending":
-            training_save = bool(scene and scene["mode"] == "first_save" and presentation == "1")
+            training_save = presentation == "1" and operation["save_payment_method"] == "optional"
             save_checked = " checked" if training_save else ""
             card_4444 = "" if training_save else " checked"
             card_4642 = " checked" if training_save else ""
@@ -406,7 +415,7 @@ def router(demo: Demo) -> APIRouter:
         except ValueError:
             raise HTTPException(404, "Платёж не найден") from None
         query = {"surface": "embed"} if surface == "embed" else {}
-        if scene and presentation == "1":
+        if presentation == "1":
             query["presentation"] = "1"
         suffix = "?" + urlencode(query) if query else ""
         return RedirectResponse(f"/demo/checkout/{id_}{suffix}", status_code=303)

@@ -4,8 +4,9 @@ from urllib.parse import parse_qs, urlsplit
 
 from config import load_shops
 from dialog import Dialog
-from service import HERE, moscow_day
+from service import DAY, HERE, moscow_day
 from showroom import HACKATHON_MCP, SHOW, Showroom
+from telegram_buyer import TelegramDialog
 from tests.stand import AUTH, Stand
 
 
@@ -100,6 +101,7 @@ class ShowroomTests(unittest.TestCase):
             self.assertIn("Этап подтверждён продавцом", premature.json()["detail"])
             self.action(stand, "stage", chat)
             self.assertEqual(self.action(stand, "tomorrow", chat)["date"], "2027-03-06")
+            stand.app.state.showroom.worker.tick(chat)
             after_reminder = self.view(stand, chat)
             mandate = next(row for row in after_reminder["mandates"] if row["requires_reply"] and row["reminded"])
             self.assertEqual(mandate["amount"], 100_000)
@@ -108,7 +110,10 @@ class ShowroomTests(unittest.TestCase):
                 stand, chat, op="reconfirm", mandate_ids=[mandate["id"]], text=mandate["reconfirm_text"]
             )
             self.assertIn("Согласовано", accepted["messages"][-1]["text"])
-            refused = self.action(stand, "due", chat)
+            advanced = self.action(stand, "due", chat)
+            self.assertEqual([row["mode"] for row in advanced["payments"]], ["first_save"])
+            stand.app.state.showroom.worker.tick(chat)
+            refused = stand.client.get("/api/show", auth=AUTH).json()
             self.assertEqual(refused["date"], "2027-03-07")
             self.assertEqual([(row["mode"], row["status"]) for row in refused["payments"]],
                              [("first_save", "succeeded"), ("auto", "canceled")])
@@ -122,7 +127,7 @@ class ShowroomTests(unittest.TestCase):
             self.assertEqual(reconciled["payments"][-1]["mode"], "fallback")
             ordinary = stand.client.get("/api/seller", auth=AUTH).json()
             seller = stand.client.get(f"/api/seller?embed=1&chat={chat}", auth=AUTH).json()
-            self.assertEqual(ordinary["money"]["received"], 0)
+            self.assertEqual(ordinary["money"]["received"], 15_294)
             self.assertEqual(seller["money"]["received"], 120_000)
             reset = self.action(stand, "reset", chat)
             self.assertNotEqual(reset["chat_id"], chat)
@@ -135,6 +140,55 @@ class ShowroomTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM orders WHERE chat_id=? AND verified_at IS NOT NULL",
                                             (chat,)).fetchone()[0], 2)
                 self.assertIsNone(db.execute("SELECT 1 FROM bookings WHERE shop='show-room'").fetchone())
+
+    def test_seller_reset_seeds_three_patients_and_preserves_existing_fixture_payment(self):
+        with Stand(consultation=True) as stand:
+            endpoint = "/api/seller/demo/reset"
+            self.assertEqual(stand.client.post(endpoint).status_code, 401)
+            started = stand.client.post(endpoint, auth=AUTH)
+            started.raise_for_status()
+            self.assertEqual(started.json()["opening"]["patient"], "Анна Соколова")
+
+            def seeded():
+                with stand.store.db() as db:
+                    return {row["patient"]: dict(row) for row in db.execute(
+                        "SELECT s.patient,p.code,p.chat_id,p.follow_at,json_extract(p.draft,'$.service') service,"
+                        "json_extract(p.draft,'$.total') total,(SELECT reason FROM objections "
+                        "WHERE chat_id=p.chat_id LIMIT 1) reason,(SELECT o.id FROM orders o JOIN plans k ON k.id=o.id "
+                        "WHERE o.chat_id=p.chat_id AND o.verified_at IS NOT NULL) paid "
+                        "FROM show_patients s JOIN treatment_plans p USING(code) WHERE p.shop='quiet'",
+                    )}
+
+            patients = seeded()
+            anna, oleg, marina = (patients[name] for name in ("Анна Соколова", "Олег Дроздов", "Марина Ким"))
+            self.assertEqual((anna["service"], anna["total"], anna["chat_id"], anna["paid"]),
+                             ("имплантация", 340_000, None, None))
+            self.assertEqual((oleg["service"], oleg["total"], oleg["reason"], oleg["paid"]),
+                             ("брекеты", 180_000, "Нужно подумать", None))
+            self.assertEqual(moscow_day(oleg["follow_at"]), moscow_day(stand.service.now()) + DAY)
+            self.assertEqual((marina["service"], marina["total"]), ("виниры", 260_000))
+            self.assertEqual(stand.app.state.sales.order(marina["paid"])["amount"], 15_294)
+            path = "/api/show?follow=tg"
+            with patch.object(stand.service, "buyer_username", return_value="demo_bot"):
+                follow = stand.client.get(path, auth=AUTH).json()
+                self.assertIsNone(follow["chat_id"])
+                self.assertEqual(follow["telegram_url"], f"https://t.me/demo_bot?start={anna['code']}")
+            bot = TelegramDialog(stand.app.state.dialog, "quiet", "https://example.test")
+            anna_chat = bot.start(54, anna["code"])[1]
+            bot.start(55)
+            self.assertEqual(stand.client.get(path, auth=AUTH).json()["chat_id"], anna_chat)
+            self.action(stand, "reset", started.json()["chat_id"])
+            repeated = seeded()
+            self.assertNotEqual(repeated["Анна Соколова"]["code"], anna["code"])
+            self.assertEqual(repeated["Марина Ким"]["paid"], marina["paid"])
+            seller = stand.client.get("/api/seller/treatment/quiet", auth=AUTH)
+            seller.raise_for_status()
+            plans = {plan["patient"]: plan for plan in seller.json()["plans"]}
+            self.assertEqual(set(plans), set(patients))
+            self.assertTrue(plans["Олег Дроздов"]["waiting"])
+            self.assertEqual(plans["Марина Ким"]["first_paid"], 15_294)
+            with stand.store.db() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM demo_operations WHERE kind='payment'").fetchone()[0], 1)
 
     def test_checkout_returns_to_the_same_chat_for_each_store_and_invoice(self):
         with Stand() as stand:

@@ -23,6 +23,7 @@ from order_dialog import OrderDialog
 from recovery import RecoveryWorker
 from refunds import Refunds
 from seller import Scope, seller_router, seller_view
+from seller_assistant import SellerAssistant
 from service import HERE, Service, Store
 from showroom import Showroom, show_router
 from telegram_buyer import TelegramBuyer
@@ -142,11 +143,11 @@ def app_factory(*, interval: float = 4) -> FastAPI:
             def notify_buyers():
                 loop.call_soon_threadsafe(wake_buyer.set)
 
-            def send_issued_plan(shop, telegram_chat, text, url):
+            def send_issued_plan(shop, telegram_chat, text, url, *, code=None):
                 bot = buyer_bots.get(shop)
                 if not bot:
                     raise ValueError("Сначала подключите Telegram-бот магазина")
-                bot.send_issued_plan(telegram_chat, text, url)
+                bot.send_issued_plan(telegram_chat, text, url, code=code)
                 notify_buyers()
 
             with store.db() as db:
@@ -170,14 +171,14 @@ def app_factory(*, interval: float = 4) -> FastAPI:
                     lambda shop: seller_view(service, worker, service.model, Scope(shop=shop))["notifications"],
                     lambda shop, id_, cents: service.refunds.approve(id_, cents, shop=shop),
                     TelegramTransport(tg_token), service.now,
-                    plan_service=service, plan_origin=origin,
+                    plan_service=service, plan_origin=origin, assistant=service.seller_assistant,
                 )
                 telegram.initialize()
                 telegram_task = asyncio.create_task(telegram.run())
             stop = asyncio.Event()
             task = asyncio.create_task(run_worker(worker, stop, interval)) if interval > 0 else None
             scene_task = (asyncio.create_task(run_worker(showroom.worker, stop, interval))
-                          if interval > 0 and showroom.enabled and showroom.live else None)
+                          if interval > 0 and showroom.enabled else None)
             buyer_task = (asyncio.create_task(run_buyer_notifications(app.state.dialog, buyer_bots, wake_buyer, stop))
                           if interval > 0 else None)
             try:
@@ -219,6 +220,7 @@ def app_factory(*, interval: float = 4) -> FastAPI:
     app.state.service = service
     app.state.model = service.model = Model(store)
     app.state.dialog = Dialog(service, limit)
+    service.seller_assistant = SellerAssistant(service, worker, app.state.dialog.agent)
     app.state.sales = worker
     app.state.dialog.orders = OrderDialog(app.state.sales)
     service.dialog = app.state.dialog
@@ -283,7 +285,7 @@ def app_factory(*, interval: float = 4) -> FastAPI:
                 if error["loc"][-1:] == ("text",) and error["type"] == "string_too_long":
                     fields["message"] = "Сообщение длиннее 1200 знаков. Сократите его."
         if request.url.path == "/api/bot/turn":
-            return JSONResponse({"detail": "Передайте chat_id и одно поле: text, callback или start."},
+            return JSONResponse({"detail": "Передайте chat_id и одно поле: text, callback, start или phone."},
                                 status_code=422)
         return JSONResponse({"detail": "Проверьте заполненные поля", "fields": fields}, status_code=422)
 

@@ -1,5 +1,8 @@
 import json
+import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 from refunds import Poll
@@ -7,6 +10,7 @@ from telegram_buyer import UNAVAILABLE, TelegramBuyer
 from telegram_seller import TelegramError
 from tests.showcase import checkout, http
 from tests.stand import AUTH, Stand
+from treatment import PlanDraft, issue_plan
 
 ORIGIN = "https://shop.example.test"
 CHAT = 54
@@ -39,6 +43,10 @@ class FakeTelegram:
 
     def message(self, text, chat=CHAT, kind="private"):
         self.push(message={"chat": {"id": chat, "type": kind}, "text": text})
+
+    def share(self, phone, owner=CHAT):
+        self.push(message={"chat": {"id": CHAT, "type": "private"}, "from": {"id": CHAT},
+                           "contact": {"user_id": owner, "phone_number": phone}})
 
     def click(self, button, *, chat=CHAT, message_id=None, sender=None):
         self.push(callback_query={
@@ -77,6 +85,84 @@ class BuyerTelegramTests(unittest.TestCase):
         fake.click(self.button(fake, mode))
         bot.poll_once()
         return self.button(fake, "Оплатить")["url"]
+
+    def wait_for(self, condition):
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            if condition():
+                return
+            time.sleep(0.05)
+        self.fail("Фоновая проверка не завершилась за 5 секунд")
+
+    def test_issued_plan_quick_checkout_and_scheduled_telegram_debit(self):
+        model = SimpleNamespace(configured=True, agent_tool=Mock(), choose_step=Mock())
+        with Stand(model, consultation=True, interval=0.1) as stand:
+            fake = FakeTelegram()
+            bot = self.open_bot(stand, fake)
+            issued = issue_plan(stand.service, "quiet", PlanDraft(
+                patient="Анна Соколова", doctor="Смирнов", service="имплантация", total=340_000,
+                stages=[{"name": "Операция", "date": "2027-03-10"}, {"name": "Коронки", "date": "2027-06-10"}],
+            ))
+            fake.message("/start " + issued["code"])
+            bot.poll_once()
+            self.assertIn("Первый этап · 10 марта", fake.sent[0]["text"])
+            self.assertEqual(fake.sent[-1]["reply_markup"]["keyboard"], [[{
+                "text": "Начать с 20 000 ₽ · Поделиться контактом", "request_contact": True,
+            }]])
+            fake.share("12025550123", owner=CHAT + 1)
+            bot.poll_once()
+            self.assertIsNone(self.view(stand)["order_id"])
+            fake.share("12025550123")
+            bot.poll_once()
+            self.assertTrue(any(msg.get("reply_markup", {}).get("remove_keyboard") for msg in fake.sent))
+            link = urlsplit(self.button(fake, "Оплатить")["url"])
+            path = link.path + "?" + link.query
+            checkout_form = stand.client.get(path)
+            self.assertRegex(checkout_form.text, r'name="card"[^>]+value="4642"[^>]+checked')
+            self.assertRegex(checkout_form.text, r'name="save"[^>]+value="1"[^>]+checked')
+            self.assertEqual(self.view(stand)["received"], 0)
+            self.assertEqual(stand.client.post(path, data={"card": "4642", "save": "1"}).status_code, 303)
+            view = self.view(stand)
+            chat, order = view["id"], view["order_id"]
+            stand.service.set_chat_time(chat, stand.service.now() + 5)
+            self.wait_for(lambda: self.view(stand)["received"] == 20_000)
+            bot.notify(chat)
+            consent = self.button(fake, "Согласна на следующие списания")
+            self.assertIn("Оплата 20 000 ₽ прошла.", fake.sent[-1]["text"])
+            self.assertIn("Чеки:", fake.sent[-1]["text"])
+            self.assertNotIn("12025550123", json.dumps(fake.sent, ensure_ascii=False))
+            self.assertNotIn("12025550123", json.dumps(self.view(stand)["messages"], ensure_ascii=False))
+            self.assertFalse(any("укажите почту для чека" in msg["text"] for msg in self.view(stand)["messages"]))
+            self.assertTrue(all(len(item["text"].splitlines()) <= 3
+                                and len(item.get("reply_markup", {}).get("inline_keyboard", [])) <= 3 for item in fake.sent))
+            with stand.store.db() as db:
+                charge = json.loads(db.execute("SELECT args FROM demo_operations WHERE id=?", (view["payment_id"],)).fetchone()[0])
+                self.assertEqual(charge["receipt"]["customer"], {"phone": "+12025550123"})
+            fake.click(consent)
+            bot.poll_once()
+            self.assertTrue(any(m["status"] == "active" for m in self.view(stand)["mandates"]))
+
+            def scene(action):
+                return http(stand.client.post("/api/show?follow=tg", auth=AUTH, json={"action": action, "chat": chat}))
+
+            scene("stage")
+            scene("tomorrow")
+            self.wait_for(lambda: any(m["reminded"] for m in self.view(stand)["mandates"]))
+            bot.notify(chat)
+            fake.click(self.button(fake, "Да, списать 100 000 ₽ 7 марта"))
+            bot.poll_once()
+            scene("due")
+            part = stand.app.state.sales.parts(order)[0]["id"]
+            self.wait_for(lambda: stand.app.state.sales.attempt(part) is not None
+                          and stand.app.state.sales.attempt(part)["mode"] == "fallback")
+            self.wait_for(lambda: self.view(stand)["payment_url"] is not None)
+            bot.notify(chat)
+            self.assertTrue(self.button(fake, "Запасная ссылка"))
+            with stand.store.db() as db:
+                attempts = [tuple(row) for row in db.execute("SELECT mode,status FROM attempts ORDER BY rowid")]
+            self.assertEqual(attempts, [("first_save", "succeeded"), ("auto", "canceled"), ("fallback", "pending")])
+            model.agent_tool.assert_not_called()
+            model.choose_step.assert_not_called()
 
     def test_quote_checkout_paid_claim_and_callback_scope(self):
         with Stand() as stand:
@@ -242,6 +328,7 @@ class BuyerTelegramTests(unittest.TestCase):
             turn(callback=callback(fake.sent[-1:], "Подтвердить разрешения"))
             follow("stage", chat)
             follow("tomorrow", chat)
+            stand.app.state.sales.tick(chat)
             bot.notify()
             self.assertIn("Завтра должно пройти списание", fake.sent[-1]["text"])
             turn(callback=callback(fake.sent[-1:], "Да, списать 100 000 ₽ 7 марта"))
@@ -252,6 +339,8 @@ class BuyerTelegramTests(unittest.TestCase):
                 last_at=refunds.monotonic(), started=due - 86400, completed=due - 86400, cursor="stale",
             )
             follow("due", chat)
+            self.assertIsNone(stand.app.state.sales.attempt(view["schedule"][0]["id"]))
+            stand.app.state.sales.tick(chat)
             self.assertTrue(refunds.reconciled_since("quiet", due))
             bot.notify()
             self.assertIn("Банк отклонил списание", fake.sent[-1]["text"])

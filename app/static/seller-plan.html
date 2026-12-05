@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>План после консультации · Первый шаг</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/qrcodegen.js" defer></script>
+  <script src="/static/telegram-integration.js" defer></script>
+  <script src="/static/seller-plan.js" defer></script>
+</head>
+<body class="seller-plan">
+<main class="page">
+  <header class="top">
+    <a class="brand" href="/" aria-label="Первый шаг">
+      <svg viewBox="0 0 26 14" aria-hidden="true"><circle cx="3" cy="11" r="2" fill="var(--teal)" stroke="none"/><path d="M5 11h6c4 0 3-8 8-8"/><circle cx="22" cy="3" r="2.4"/></svg>
+      Первый шаг
+    </a>
+    <div class="plan-nav">
+      <select class="plan-shop" id="plan-shop" aria-label="Магазин" hidden></select>
+      <a class="link small" href="/seller">Кабинет</a>
+    </div>
+  </header>
+
+  <section aria-labelledby="plan-title">
+    <div class="hero plan-hero">
+      <div>
+        <h1 class="h1" id="plan-title">План после консультации</h1>
+        <p class="muted plan-intro" id="plan-intro">Напишите как привыкли. Суммы по этапам посчитает программа, пациент получит план в Telegram</p>
+      </div>
+    </div>
+    <div class="ask">
+      <textarea class="field" id="plan-source" aria-label="План лечения одной строкой" maxlength="1600" disabled
+        placeholder="Анне Соколовой имплантация 340 тысяч, операция 10 марта, коронки 10 июня, врач Смирнов"></textarea>
+      <div class="ask-tools">
+        <button class="tool" id="plan-photo" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Фото плана</button>
+        <input type="file" id="plan-file" accept="image/jpeg,image/png,image/webp,application/pdf" hidden>
+        <button class="tool" id="plan-voice" type="button" aria-pressed="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Голосом</span></button>
+      </div>
+      <span class="ask-hint" id="plan-progress" role="status"></span>
+    </div>
+    <p class="err" id="plan-error" role="alert" hidden></p>
+    <div class="got" id="plan-draft" hidden>
+      <dl class="facts" id="plan-facts"></dl>
+      <ol class="pline wide" id="plan-line" aria-label="Оплата по этапам"></ol>
+      <p class="err" id="plan-invalid" role="status" hidden></p>
+      <p class="known" id="plan-known" hidden></p>
+      <div class="go" id="plan-go">
+        <button class="btn" id="plan-confirm" type="button" disabled>Подготовить QR и ссылку</button>
+        <span class="small muted">Любое значение можно поправить, нажав на него</span>
+      </div>
+    </div>
+    <div class="give" id="plan-share" hidden>
+      <div class="qr" id="plan-qr"></div>
+      <div>
+        <h2 class="h2">Покажите пациенту этот код</h2>
+        <p class="muted plan-share-note" id="plan-share-note"></p>
+        <div class="go">
+          <button class="btn ghost s" id="plan-copy" type="button">Скопировать ссылку</button>
+          <span class="state" id="plan-share-state"></span>
+        </div>
+        <a class="link small" id="plan-share-url" hidden>Открыть личную ссылку</a>
+      </div>
+    </div>
+    <p class="known" id="plan-done" role="status" hidden></p>
+  </section>
+
+  <section class="block" aria-labelledby="plan-today-title">
+    <div class="block-head"><h2 class="h2" id="plan-today-title">Планы за сегодня</h2><span class="count" id="plan-count"></span></div>
+    <ul class="plans" id="plan-today"></ul>
+  </section>
+</main>
+</body>
+</html>

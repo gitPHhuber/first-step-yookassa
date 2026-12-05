@@ -74,8 +74,9 @@ def date_label(day: str | date) -> str:
 
 def receipt(plan, name: str, amount: int | Decimal) -> dict:
     terms = json.loads(plan["terms"])
+    contact = plan["email"]
     return {
-        "customer": {"email": plan["email"]}, "internet": True,
+        "customer": {"email" if "@" in contact else "phone": contact}, "internet": True,
         "tax_system_code": terms["tax_system_code"],
         "items": [{
             "description": name[:128], "amount": money(amount), "quantity": 1,
@@ -188,7 +189,7 @@ class Sales:
             )
 
     def mcp(self, shop_id: str, chat_id: str, order_id: str | None, tool: str, args: dict, *,
-            mandate_id=None, page_filter=None):
+            mandate_id=None, page_filter=None, source="program", method=None):
         left = self.remaining.get()
         if left is not None:
             if left <= 0:
@@ -197,7 +198,14 @@ class Sales:
         _, why, rule = TOOL_INFO[tool]
         if tool == "create_payment" and mandate_id is not None:
             why, rule = "Наступил срок оплаты подтверждённого этапа", f"По полномочию №{mandate_id}"
-        meta = dump({"why": why, "rule": rule, "mandate_id": mandate_id})
+        if tool == "create_payment" and mandate_id is not None:
+            with self.store.db() as db:
+                mandate = db.execute("SELECT reconfirmed FROM mandates WHERE id=?", (mandate_id,)).fetchone()
+            approved = self.service.shops[shop_id].require_auto_approval
+            method = "confirmed" if approved or mandate and mandate["reconfirmed"] is not None else "scheduled"
+        elif method is None and tool.startswith("create_"):
+            method = "confirmed"
+        meta = dump({"why": why, "rule": rule, "mandate_id": mandate_id, "source": source, "method": method})
         now = self.service.now()
         with self.store.db(write=True) as db:
             before = db.execute(
@@ -241,10 +249,10 @@ class Sales:
             seen.add(cursor)
             args[cursor_field] = cursor
 
-    def place(self, chat, shop: Shop, offer: dict, slot: date, email: str, mode: str, consent: str) -> str:
+    def place(self, chat, shop: Shop, offer: dict, slot: date, contact: str, mode: str, consent: str) -> str:
         modes = {"auto": "first_save", "link": "first", "invoice": "invoice"}
-        if mode not in modes or not email or not consent:
-            raise ValueError("Подтвердите расчёт, способ оплаты и почту")
+        if mode not in modes or not contact or not consent:
+            raise ValueError("Подтвердите расчёт, способ оплаты и контакт для чека")
         first_mode = modes[mode]
         chat_id = chat["id"]
         with self.store.lock:
@@ -271,7 +279,7 @@ class Sales:
                 self._insert_order(db, id_, chat_id, shop.id, calculated, slot.isoformat(), calculated["now"], now, expires, "new")
                 db.execute(
                     "INSERT INTO plans(id,email,automatic,consent,agreed,terms,first_mode) VALUES(?,?,?,?,?,?,?)",
-                    (id_, email, int(mode == "auto"), consent, now, shop.model_dump_json(), first_mode),
+                    (id_, contact, int(mode == "auto"), consent, now, shop.model_dump_json(), first_mode),
                 )
                 for part in parts:
                     part_id = uuid4().hex
@@ -441,7 +449,10 @@ class Sales:
         else:
             args["save_payment_method"] = "none"
             tool = "create_payment"
-        operation = self.mcp(order["shop"], order["chat_id"], order["id"], tool, args)
+        shop = self.service.shops[order["shop"]]
+        scheduled = attempt["mode"] in {"link", "fallback"} and not shop.require_link_approval
+        operation = self.mcp(order["shop"], order["chat_id"], order["id"], tool, args,
+                             method="scheduled" if scheduled else "confirmed")
         self._match(order, operation, description=args["description"])
         self._attach_remote(order, attempt, operation)
 
@@ -735,13 +746,16 @@ class Sales:
                 ))
             except MCPError:
                 return
+            now = self.service.now()
             with self.store.db(write=True) as db:
                 for entry in entries:
+                    issued_at = now if entry.status == "succeeded" and entry.number else None
                     db.execute(
-                        "INSERT INTO receipts(id,order_id,refund_id,status,number) VALUES(?,?,?,?,?) "
-                        "ON CONFLICT(id) DO UPDATE SET status=excluded.status,number=excluded.number "
+                        "INSERT INTO receipts(id,order_id,refund_id,status,number,issued_at) VALUES(?,?,?,?,?,?) "
+                        "ON CONFLICT(id) DO UPDATE SET status=excluded.status,number=excluded.number,"
+                        "issued_at=COALESCE(receipts.issued_at,excluded.issued_at) "
                         "WHERE receipts.order_id=excluded.order_id AND receipts.refund_id IS excluded.refund_id",
-                        (entry.id, order_id, refund_id, entry.status, entry.number),
+                        (entry.id, order_id, refund_id, entry.status, entry.number, issued_at),
                     )
                     if entry.status == "canceled":
-                        self._handoff(db, order["chat_id"], order_id, "receipt", self.service.now())
+                        self._handoff(db, order["chat_id"], order_id, "receipt", now)

@@ -41,6 +41,12 @@ def handle(update, telegram, service, mini_app):
             return
         telegram("answerCallbackQuery", {"callback_query_id": query["id"]})
         data = {"callback": query["data"]}
+    elif contact := message.get("contact"):
+        phone = contact.get("phone_number", "")
+        if (message.get("from", {}).get("id") != chat_id or contact.get("user_id") != chat_id
+                or not re.fullmatch(r"\+?[1-9][0-9]{6,14}", phone)):
+            return
+        data = {"phone": "+" + phone.lstrip("+")}
     else:
         text = message.get("text", "").strip()
         if text == "/menu":
@@ -64,7 +70,15 @@ def handle(update, telegram, service, mini_app):
             send(result.get("detail", "Попробуйте ещё раз."))
             return
         for answer in result["messages"]:
-            send(answer["text"], keyboard(answer["buttons"]) if answer.get("buttons") else None)
+            markup = None
+            if answer.get("buttons"):
+                markup = keyboard(answer["buttons"])
+            elif answer.get("contact_button"):
+                markup = {"keyboard": [[{"text": answer["contact_button"], "request_contact": True}]],
+                          "resize_keyboard": True, "one_time_keyboard": True}
+            elif answer.get("remove_keyboard"):
+                markup = {"remove_keyboard": True}
+            send(answer["text"], markup)
     except (httpx.HTTPError, ValueError):
         send("Помощник временно недоступен. Попробуйте ещё раз.")
 

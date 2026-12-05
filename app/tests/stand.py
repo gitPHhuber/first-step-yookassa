@@ -16,9 +16,10 @@ AUTH = ("seller", "local-test-password")
 
 
 class Stand:
-    def __init__(self, model=None, *, consultation=False):
+    def __init__(self, model=None, *, consultation=False, interval=0):
         self.model = model
         self.consultation = consultation
+        self.interval = interval
 
     def __enter__(self):
         self.directory = TemporaryDirectory()
@@ -37,7 +38,7 @@ class Stand:
         }
         try:
             with patch.dict(os.environ, env):
-                self.app = app_factory(interval=0)
+                self.app = app_factory(interval=self.interval)
             self.service = self.app.state.service
             self.store = self.service.store
             self.demo = self.app.state.demo

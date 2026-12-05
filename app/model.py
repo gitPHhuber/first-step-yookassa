@@ -210,15 +210,16 @@ class Model:
     def configured(self) -> bool:
         return bool(self.settings.base_url and self.settings.model and self.settings.api_key)
 
-    def reservation(self, body: bytes, max_tokens: int) -> int:
+    def reservation(self, body: bytes, max_tokens: int, *, input_units=None) -> int:
         rates = self.settings
         input_rate = max(rates.input_rate, rates.cache_price)
-        estimate = ((len(body) + 1024) * input_rate + max_tokens * rates.output_rate) * rates.usd_rub
+        estimate = (((len(body) if input_units is None else input_units) + 1024) * input_rate
+                    + max_tokens * rates.output_rate) * rates.usd_rub
         return int(estimate.to_integral_value(rounding=ROUND_CEILING))
 
-    def _reserve(self, shop: str, body: bytes, max_tokens: int, *, chat_id=None, operation=None) -> int:
+    def _reserve(self, shop: str, body: bytes, max_tokens: int, *, chat_id=None, operation=None, input_units=None) -> int:
         rates = self.settings
-        reserve = self.reservation(body, max_tokens)
+        reserve = self.reservation(body, max_tokens, input_units=input_units)
         limit = int((rates.daily_budget * MILLION).to_integral_value(rounding=ROUND_FLOOR))
         with self._counter_lock:
             if not limit or (rates.max_calls and self._calls >= rates.max_calls):
@@ -245,12 +246,14 @@ class Model:
         with self.store.db(write=True) as db:
             db.execute("UPDATE model_usage SET status=? WHERE id=? AND status='started'", (status, call_id))
 
-    def _settle(self, call_id: int, usage):
+    def _settle(self, call_id: int, usage, *, extra_input_usd=Decimal(0)):
         counts = token_usage(usage)
         if counts is None:
             self._status(call_id, "no_usage")
             return
         cost_usd, cost_rub = self.settings.cost(*counts)
+        cost_usd += extra_input_usd
+        cost_rub += extra_input_usd * self.settings.usd_rub
         microrub = int((cost_rub * MILLION).to_integral_value(rounding=ROUND_CEILING))
         if microrub >= 2**63:
             self._status(call_id, "no_usage")
@@ -262,18 +265,15 @@ class Model:
                 (*counts, str(cost_usd), str(cost_rub), microrub, call_id),
             )
 
-    def _call(self, shop: str, messages: list[dict], tool: dict, max_tokens: int, *, chat_id=None) -> dict:
+    def _completion(self, shop, payload, operation, *, chat_id=None, timeout=25, input_units=None):
         if not self.configured:
             raise ModelUnavailable()
         settings = self.settings
-        body = json_text({
-            "model": settings.model, "messages": messages, "tools": [tool],
-            "tool_choice": "required", "max_tokens": max_tokens,
-        }).encode("utf-8")
-        operation = tool["function"]["name"]
-        call_id = self._reserve(shop, body, max_tokens, chat_id=chat_id, operation=operation)
+        body = json_text({"model": settings.model, **payload}).encode("utf-8")
+        media = {} if input_units is None else {"input_units": input_units}
+        call_id = self._reserve(shop, body, payload["max_tokens"], chat_id=chat_id, operation=operation, **media)
         try:
-            with httpx.Client(timeout=25, proxy=settings.proxy, trust_env=False, transport=self.transport) as client:
+            with httpx.Client(timeout=timeout, proxy=settings.proxy, trust_env=False, transport=self.transport) as client:
                 response = client.post(
                     f"{settings.base_url.rstrip('/')}/chat/completions",
                     headers={"Authorization": f"Bearer {settings.api_key}", "Content-Type": "application/json"},
@@ -285,24 +285,48 @@ class Model:
                 self._status(call_id, "no_usage")
                 raise ValueError
             self._settle(call_id, result.get("usage"))
-            calls = result["choices"][0]["message"]["tool_calls"]
-            if not isinstance(calls, list) or len(calls) != 1:
-                raise ValueError
-            chosen = calls[0]["function"]
-            arguments = chosen["arguments"]
-            if chosen["name"] != operation or not isinstance(arguments, str):
-                raise ValueError
-            parsed = json.loads(arguments)
-            if not isinstance(parsed, dict):
-                raise ValueError
-            return parsed
+            return result
         except httpx.HTTPStatusError as exc:
             self._status(call_id, f"http_{exc.response.status_code}")
         except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
             self._status(call_id, "error")
         raise ValueError(RESPONSE_ERROR) from None
 
-    def choose_step(self, shop: Shop, state: dict, text: str, *, has_order=False, chat_id=None) -> dict:
+    @staticmethod
+    def _tool_call(result):
+        try:
+            calls = result["choices"][0]["message"]["tool_calls"]
+            if not isinstance(calls, list) or len(calls) != 1:
+                raise ValueError
+            call = calls[0]
+            name, raw = call["function"]["name"], call["function"]["arguments"]
+            arguments = json.loads(raw)
+            if not isinstance(name, str) or not isinstance(arguments, dict):
+                raise ValueError
+            return call, name, arguments
+        except (ValueError, KeyError, TypeError, IndexError):
+            raise ValueError(RESPONSE_ERROR) from None
+
+    def _call(self, shop: str, messages: list[dict], tool: dict, max_tokens: int, *, chat_id=None,
+              timeout=25, input_units=None) -> dict:
+        operation = tool["function"]["name"]
+        result = self._completion(shop, {
+            "messages": messages, "tools": [tool], "tool_choice": "required", "max_tokens": max_tokens,
+        }, operation, chat_id=chat_id, timeout=timeout, input_units=input_units)
+        _, name, arguments = self._tool_call(result)
+        if name != operation:
+            raise ValueError(RESPONSE_ERROR)
+        return arguments
+
+    def agent_tool(self, shop, messages, tools, *, chat_id, timeout):
+        payload = {"messages": messages, "tools": tools, "tool_choice": "required", "max_tokens": 384}
+        if self.settings.model.startswith("gemini-2.5-flash"):
+            payload["reasoning_effort"] = "none"
+        result = self._completion(shop, payload, "agent_tool", chat_id=chat_id, timeout=timeout)
+        counts = token_usage(result.get("usage"))
+        return (*self._tool_call(result), sum(counts[:2]) if counts else 0)
+
+    def choose_step(self, shop: Shop, state: dict, text: str, *, has_order=False, chat_id=None, timeout=None) -> dict:
         if CARD_NUMBER.search(text):
             raise ValueError(RESPONSE_ERROR)
         context = f"Правила продавца: {json_text(shop.model_dump(mode='json'))}\n"
@@ -313,7 +337,8 @@ class Model:
         messages = [{"role": "system", "content": f"{STEP_PROMPT}\n{context}"}]
         messages.extend(recent_messages(state.get("history", []), ("user", "assistant")))
         messages.append({"role": "user", "content": text})
-        arguments = self._call(shop.id, messages, CHOOSE_STEP, 512, chat_id=chat_id)
+        limit = {} if timeout is None else {"timeout": timeout}
+        arguments = self._call(shop.id, messages, CHOOSE_STEP, 512, chat_id=chat_id, **limit)
         try:
             step = Step.model_validate(arguments)
         except ValidationError:
@@ -443,7 +468,7 @@ class Model:
         labels = {
             "choose_step": "Модель выбрала следующий шаг",
             "buyer_notice": "Модель подобрала напоминание",
-            "parse_plan": "Модель разобрала план из строки администратора",
+            "parse_plan": "Модель разобрала план администратора",
         }
         with self.store.db() as db:
             rows = db.execute(

@@ -8,6 +8,7 @@ from urllib.parse import parse_qsl
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from dialog import PHONE
 from http_policy import public_origin
 from seller import owner_digest
 from telegram_buyer import UNAVAILABLE, TelegramDialog, private_chat
@@ -56,11 +57,12 @@ class BotTurn(BaseModel):
     text: str | None = Field(default=None, min_length=1, max_length=1200)
     callback: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     start: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    phone: str | None = Field(default=None, pattern=PHONE)
 
     @model_validator(mode="after")
     def one_action(self):
-        if sum(field is not None for field in (self.text, self.callback, self.start)) != 1:
-            raise ValueError("Передайте текст, код кнопки или код плана")
+        if sum(field is not None for field in (self.text, self.callback, self.start, self.phone)) != 1:
+            raise ValueError("Передайте текст, код кнопки, код плана или телефон для чека")
         return self
 
 
@@ -104,6 +106,8 @@ def bot_router(dialog, web_app_tokens):
                     or int(data.chat_id) >= 2**52 else int(data.chat_id))
             if data.start is not None:
                 reply = bot.start(chat, data.start)
+            elif data.phone is not None:
+                reply = bot.share_contact(chat, data.phone)
             else:
                 reply = bot.respond(chat, data.text) if data.text is not None else bot.click(chat, data.callback)
             if reply is None:

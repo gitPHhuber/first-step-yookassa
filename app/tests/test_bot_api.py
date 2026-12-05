@@ -89,6 +89,28 @@ class BotTests(unittest.TestCase):
             self.assertIn("Анна, здравствуйте", first.json()["messages"][0]["text"])
             self.assertEqual(self.turn(stand, key, chat_id="customer-55", start=plan["code"]).status_code, 409)
 
+    def test_numeric_chat_can_forward_a_requested_receipt_contact_once(self):
+        from treatment import PlanDraft, issue_plan
+
+        with Stand(consultation=True) as stand:
+            stand.app.state.public_base_url = "https://shop.example.test"
+            key = self.issue(stand, auth=AUTH)
+            phone = "+12025550123"
+            self.assertEqual(self.turn(stand, key, phone=phone).status_code, 409)
+            plan = issue_plan(stand.service, "quiet", PlanDraft(
+                patient="Анна Соколова", doctor="Смирнов", service="имплантация", total=340_000,
+                stages=[{"name": "Операция", "date": "2027-03-10"}, {"name": "Коронки", "date": "2027-06-10"}],
+            ))
+            opening = self.turn(stand, key, start=plan["code"])
+            self.assertEqual(opening.json()["messages"][-1]["contact_button"], "Начать с 20 000 ₽ · Поделиться контактом")
+            self.assertEqual(self.turn(stand, key, chat_id="55", phone=phone).status_code, 409)
+            self.assertEqual(self.turn(stand, key, text="текст", phone=phone).status_code, 422)
+            response = self.turn(stand, key, phone=phone)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()["messages"][0]["remove_keyboard"])
+            self.assertEqual(response.json()["messages"][-1]["buttons"][0][0]["text"], "Оплатить")
+            self.assertEqual(self.turn(stand, key, phone=phone).status_code, 409)
+
     def test_signed_mini_app_is_bound_to_shop_and_telegram_user(self):
         with patch.dict("os.environ", {"TELEGRAM_WEB_APP_TOKENS": json.dumps({"quiet": SIGNING_TOKEN})}), Stand() as stand:
             key = self.issue(stand, auth=AUTH)

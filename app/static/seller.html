@@ -38,6 +38,7 @@
   <div id="seller-heading" class="hero" hidden>
     <div><h1 class="h1">Кабинет продавца</h1><p class="muted">Деньги, согласования и спорные платежи по вашим магазинам</p></div>
     <div class="seller-controls">
+      <a class="btn s" id="seller-treatment-link" href="/seller/plan" hidden>План после консультации</a>
       <button class="link" id="seller-switch" type="button">Сменить вход</button>
       <button class="btn ghost s" id="seller-refresh" type="button">Обновить</button>
     </div>
@@ -48,25 +49,38 @@
   <a id="seller-login-link" class="link" href="/seller/login" hidden>Войти в магазин</a>
 
   <div id="seller-dashboard" hidden>
-    <dl id="seller-money" class="figs"></dl>
-    <p id="seller-economics" class="note"></p>
-    <details class="fold" id="seller-treatment" hidden>
-      <summary>Выдать план пациенту</summary>
-      <form class="seller-edit" id="seller-treatment-form" data-keep>
-        <label for="seller-treatment-shop">Магазин</label>
-        <select class="seller-input" id="seller-treatment-shop"></select>
-        <label for="seller-treatment-text">План после консультации</label>
-        <input class="seller-input" id="seller-treatment-text" maxlength="1600" required
-               placeholder="Анне Соколовой имплантация 340 тысяч, операция 10 марта, коронки 10 июня, врач Смирнов">
+    <section class="block seller-workload" id="seller-workload" aria-labelledby="seller-workload-title" hidden>
+      <div class="block-head"><h2 class="h2" id="seller-workload-title">Сделано без администратора</h2><span class="muted small">За 30 дней</span></div>
+      <label id="seller-workload-picker" hidden>Магазин
+        <select class="seller-input" id="seller-workload-shop"></select>
+      </label>
+      <dl class="seller-workload-counts" id="seller-workload-counts"></dl>
+      <p class="note" id="seller-workload-estimate"></p>
+      <details class="fold" id="seller-workload-edit">
+        <summary>Минуты на действие</summary>
+        <form class="seller-edit" id="seller-workload-form" data-keep>
+          <div class="seller-workload-fields" id="seller-workload-fields"></div>
+          <div><button class="btn s" type="submit">Сохранить минуты</button></div>
+        </form>
+      </details>
+    </section>
+    <section class="block" id="seller-assistant" aria-labelledby="seller-assistant-label" hidden>
+      <form class="seller-edit" id="seller-assistant-form" data-keep>
+        <label id="seller-assistant-picker" hidden>Магазин
+          <select class="seller-input" id="seller-assistant-shop" required></select>
+        </label>
+        <label id="seller-assistant-label" for="seller-assistant-text">Спросить помощника</label>
         <div class="seller-actions">
-          <button type="submit" class="btn s">Разобрать план</button>
-          <button type="button" class="link" id="seller-treatment-manual">Заполнить вручную</button>
+          <input class="seller-input" id="seller-assistant-text" type="text" maxlength="1200" autocomplete="off"
+                 placeholder="Кто должен заплатить на этой неделе?" required>
+          <button class="btn s" type="submit">Спросить</button>
         </div>
       </form>
-      <form class="seller-edit" id="seller-treatment-draft" data-keep hidden></form>
-      <p class="seller-status" id="seller-treatment-status" role="status" hidden></p>
-      <ul class="plain" id="seller-treatment-list"></ul>
-    </details>
+      <div id="seller-assistant-answer" role="status" aria-live="polite"></div>
+      <div id="seller-assistant-confirm"></div>
+    </section>
+    <dl id="seller-money" class="figs"></dl>
+    <p id="seller-economics" class="note"></p>
     <section class="block" aria-labelledby="seller-queue-title">
       <div class="block-head"><h2 class="h2" id="seller-queue-title">Ждёт вашей кнопки</h2><span class="count" id="seller-queue-count"></span></div>
       <ul class="rows plain" id="seller-queue"></ul>

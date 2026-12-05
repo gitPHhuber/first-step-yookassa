@@ -327,6 +327,8 @@ class AutoWorker(Worker):
                     self._seed_mandates(db, plan, plan["method_id"], plan["card_last4"], now)
                 mandate = None
             if part["due"] <= now and self._can_auto(order, plan, part, shop, now, mandate):
+                if self.service.test_show_for(shop.id) and not self.service.refunds.reconciled_since(shop.id, part["due"]):
+                    self.service.refunds.reconcile_chat_shop(order["chat_id"])
                 if self._fresh_refunds(shop.id, part["due"]):
                     self.request_payment(order["id"], "auto", mandate=mandate)
                 return

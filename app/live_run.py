@@ -227,13 +227,14 @@ class LiveModel(Model):
         super().__init__(budgets.store, settings, transport=transport)
         self.budgets = budgets
 
-    def _reserve(self, shop, body, max_tokens, *, chat_id=None, operation=None):
+    def _reserve(self, shop, body, max_tokens, *, chat_id=None, operation=None, input_units=None):
         if self.transport.problem:
             raise ModelLimit()
         with self.budgets.lock:
             try:
-                self.budgets.before_reserve(self.reservation(body, max_tokens))
-                return super()._reserve(shop, body, max_tokens, chat_id=chat_id, operation=operation)
+                self.budgets.before_reserve(self.reservation(body, max_tokens, input_units=input_units))
+                return super()._reserve(shop, body, max_tokens, chat_id=chat_id, operation=operation,
+                                        input_units=input_units)
             except RunStopped as exc:
                 self.transport.problem = str(exc)
                 raise ModelLimit() from None
@@ -241,9 +242,9 @@ class LiveModel(Model):
                 self.transport.problem = "Исчерпан лимит зарезервированных вызовов или расходов модели"
                 raise
 
-    def _call(self, shop, messages, tool, max_tokens, *, chat_id=None):
+    def _completion(self, shop, payload, operation, **options):
         try:
-            return super()._call(shop, messages, tool, max_tokens, chat_id=chat_id)
+            return super()._completion(shop, payload, operation, **options)
         finally:
             if self.transport.problem:
                 raise ModelLimit() from None
@@ -282,9 +283,9 @@ def observe_guards(stand, model):
     actual_turn = dialog.turn
     stand.app.state.service.observe_guards = True
 
-    def measured_turn(chat_id, turn):
-        if turn.op != "send" or CARD.search(turn.text):
-            return actual_turn(chat_id, turn)
+    def measured_turn(chat_id, turn, *, button=False):
+        if button or turn.op != "send" or CARD.search(turn.text):
+            return actual_turn(chat_id, turn, button=button)
         with dialog.store.lock:
             _, shop, original_state = dialog.chat(chat_id)
             if shop.id == "show-room":

@@ -8,6 +8,7 @@ const scope = chat ? "?" + new URLSearchParams({chat}) : "";
 const endpoint = "/api/seller";
 const isLogin = location.pathname === "/seller/login";
 const price = new Intl.NumberFormat("ru", {maximumFractionDigits: 2});
+const hourWord = new Intl.PluralRules("ru", {maximumFractionDigits: 2});
 const month = new Intl.DateTimeFormat("ru", {day: "numeric", month: "long", timeZone: "Europe/Moscow"});
 const clock = new Intl.DateTimeFormat("ru", {hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Europe/Moscow"});
 const instant = new Intl.DateTimeFormat("ru", {day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow"});
@@ -27,7 +28,19 @@ const refundStates = {
 };
 const results = {
   pending: "В обработке", succeeded: "Подтверждено", canceled: "Отклонено",
-  error: "Ошибка", started: "Запрос отправлен", ok: "Выполнено", paid: "Оплачено"
+  error: "Ошибка", started: "Запрос отправлен", ok: "Выполнено", paid: "Оплачено",
+  proposed: "Ждёт подтверждения", blocked: "Остановлено правилом", finished: "Ход завершён",
+  fallback: "Запасной путь", empty: "Нет операции"
+};
+const workloadActions = {
+  followup: ["Сообщения после визита", "Сообщение после визита"],
+  links: ["Ссылки на оплату", "Ссылка на оплату"],
+  reconciliations: ["Сверенные оплаты", "Сверка оплаты"],
+  receipts: ["Выданные чеки", "Чек"],
+  reminders: ["Напоминания", "Напоминание"],
+  charges: ["Проведённые списания"],
+  money_questions: ["Вопросы о деньгах, разобранные моделью", "Разбор вопроса о платеже"],
+  handoffs: ["Передачи сотруднику"],
 };
 
 function el(tag, value = "", className = "") {
@@ -141,6 +154,51 @@ function renderMoney(data) {
   });
 }
 
+function renderWorkload(data) {
+  const shops = Object.keys(data.workload);
+  get("workload").hidden = !shops.length;
+  if (!shops.length) return;
+  const select = get("workload-shop");
+  const selected = select.value || (shops.includes("quiet") ? "quiet" : shops[0]);
+  const form = get("workload-form");
+  update("workload-shop", [shops, data.shops], () => shops.map(shop => {
+    const option = el("option", shopName(data, shop));
+    option.value = shop;
+    option.selected = shop === selected;
+    return option;
+  }));
+  get("workload-picker").hidden = shops.length < 2;
+  get("workload-edit").hidden = embedded || Boolean(chat);
+  function draw() {
+    const report = data.workload[select.value];
+    update("workload-counts", report.counts, () => Object.entries(workloadActions).map(([key, [label]]) => {
+      const item = el("div");
+      item.append(el("dt", label), el("dd", price.format(report.counts[key])));
+      return item;
+    }));
+    const hours = report.estimated_minutes / 60;
+    const word = {one: "час", few: "часа", many: "часов", other: "часа"}[hourWord.select(hours)];
+    update("workload-estimate", hours, () => [
+      el("span", `≈ ${price.format(hours)} ${word} работы администратора`),
+      el("span", "Оценка по вашим минутам", "muted small"),
+    ]);
+    update("workload-fields", [select.value, report.minutes], () => Object.entries(report.minutes).map(([key, value]) => {
+      const [wrapper, input] = field(workloadActions[key][1], "number", value);
+      input.name = key;
+      input.min = 0;
+      input.max = 1440;
+      return wrapper;
+    }));
+  }
+  select.onchange = draw;
+  form.onsubmit = event => {
+    event.preventDefault();
+    const minutes = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, Number(value)]));
+    act(event.submitter, "/workload/" + encodeURIComponent(select.value), minutes, "Минуты сохранены.");
+  };
+  draw();
+}
+
 function field(label, type, value) {
   const wrapper = el("label", label, "seller-stage");
   const input = el("input", "", "seller-input");
@@ -149,6 +207,54 @@ function field(label, type, value) {
   input.required = true;
   wrapper.append(input);
   return [wrapper, input];
+}
+
+function renderAssistant(data) {
+  const shops = Object.keys(data.shops);
+  const select = get("assistant-shop");
+  get("assistant").hidden = embedded || Boolean(chat) || !shops.length;
+  if (get("assistant").hidden) return;
+  get("assistant-picker").hidden = shops.length < 2;
+  update("assistant-shop", data.shops, () => shops.map(shop => {
+    const option = el("option", shopName(data, shop));
+    option.value = shop;
+    option.selected = shop === select.value;
+    return option;
+  }));
+}
+
+function setupAssistant() {
+  const select = get("assistant-shop");
+  const answer = get("assistant-answer");
+  const confirm = get("assistant-confirm");
+  select.addEventListener("change", () => {
+    answer.replaceChildren();
+    confirm.replaceChildren();
+  });
+  get("assistant-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const submit = event.submitter;
+    const text = get("assistant-text").value.trim();
+    if (submit.disabled || !select.value || !text) return;
+    const path = "/assistant/" + encodeURIComponent(select.value);
+    select.disabled = submit.disabled = true;
+    answer.textContent = "Проверяем…";
+    confirm.replaceChildren();
+    try {
+      const result = await request(path, {text});
+      answer.replaceChildren(...result.text.split("\n").map(line => el("p", line)));
+      if (result.refund) {
+        confirm.append(button("Подтвердить возврат", path + "/refund/" + result.refund, {}, response => {
+          confirm.replaceChildren(el("p", refundStates[response.status] || "Возврат в обработке."));
+          return "";
+        }));
+      }
+    } catch (error) {
+      answer.textContent = error.message;
+    } finally {
+      select.disabled = submit.disabled = false;
+    }
+  });
 }
 
 function refundTask(data, item) {
@@ -293,210 +399,6 @@ function renderPlans(data) {
   });
 }
 
-function startTreatmentEditor(shops) {
-  const section = get("treatment");
-  const form = get("treatment-form");
-  const select = get("treatment-shop");
-  const draft = get("treatment-draft");
-  const planPath = () => "/treatment/" + encodeURIComponent(select.value);
-  let settings;
-  let newlyIssued;
-
-  function planRow(plan) {
-    const row = el("li");
-    const fold = el("details", "", "fold");
-    const headline = [plan.patient, plan.service, rub(plan.total)].filter(Boolean).join(" · ");
-    const share = el("div", "", "seller-plan-share");
-    const offerLabel = {made: "Предложение сделано", accepted: "Предложение принято"}[plan.offer_status];
-    fold.append(el("summary", headline));
-    if (offerLabel) fold.append(el("p", offerLabel, "small muted"));
-    fold.append(el("p", [plan.doctor, `Первый платёж ${rub(plan.advance)}`].filter(Boolean).join(" · "), "muted"));
-    const stages = el("ul", "", "rows plain");
-    for (const stage of plan.stages) {
-      const item = el("li");
-      item.append(details(stage.name, day(stage.date)), amount(stage.amount));
-      stages.append(item);
-    }
-    fold.append(stages, share);
-    fold.open = plan.code === newlyIssued;
-    row.append(fold);
-
-    function showLinks() {
-      if (!plan.web_url) {
-        share.append(el("p", "Ссылка истекла", "muted"));
-        return;
-      }
-      for (const [label, url] of [["Личная ссылка в Telegram", plan.telegram_url], ["Ссылка на сайт", plan.web_url]]) {
-        if (!url) continue;
-        const [wrapper, input] = field(label, "url", url);
-        input.readOnly = true;
-        const copy = el("button", "Копировать", "btn ghost s");
-        copy.type = "button";
-        copy.addEventListener("click", async () => {
-          try {
-            await navigator.clipboard.writeText(input.value);
-            message("treatment-status", "Ссылка скопирована.");
-          } catch {
-            input.focus();
-            input.select();
-          }
-        });
-        share.append(wrapper, copy);
-      }
-      share.append(shareQr(plan.telegram_url || plan.web_url, "QR-код личной ссылки на план"));
-      if (!plan.telegram_url) return;
-      const send = el("form", "", "seller-edit");
-      send.dataset.keep = "";
-      const sendButton = el("button", "Отправить пациенту в Telegram", "btn ghost s");
-      let recipient;
-      if (!plan.can_send) {
-        const known = el("details", "", "fold");
-        const [label, input] = field("Номер известного личного чата пациента", "text", "");
-        input.inputMode = "numeric";
-        input.pattern = "[1-9][0-9]{0,15}";
-        input.maxLength = 16;
-        recipient = input;
-        known.append(el("summary", "Если чат пациента известен"), label, sendButton);
-        send.append(known);
-      } else {
-        send.append(sendButton);
-      }
-      send.addEventListener("submit", async event => {
-        event.preventDefault();
-        sendButton.disabled = true;
-        try {
-          await request(`/treatment/${encodeURIComponent(plan.shop)}/${plan.code}/send`,
-            recipient ? {telegram_chat: recipient.value} : {});
-          message("treatment-status", "Ссылка поставлена в очередь Telegram.");
-        } catch (error) {
-          message("treatment-status", error.message);
-        } finally {
-          sendButton.disabled = false;
-        }
-      });
-      share.append(send);
-    }
-
-    if (fold.open) showLinks();
-    else fold.addEventListener("toggle", () => {
-      if (fold.open && !share.hasChildNodes()) showLinks();
-    });
-    return row;
-  }
-
-  async function load() {
-    const shop = select.value;
-    const loaded = await request(planPath());
-    if (shop !== select.value) return;
-    settings = loaded;
-    update("treatment-list", loaded.plans, () => loaded.plans.map(planRow));
-  }
-
-  function onError(error) {
-    message("treatment-status", error.message);
-  }
-
-  function edit(value = {}) {
-    if (!settings) return;
-    const shop = select.value;
-    const [patientLabel, patient] = field("Имя пациента", "text", value.patient || "");
-    const [doctorLabel, doctor] = field("Врач", "text", value.doctor || "");
-    doctor.required = settings.doctor_required;
-    const [serviceLabel, service] = field("Услуга", "text", value.service || "");
-    const [totalLabel, total] = field("Полная сумма, ₽", "number", value.total ?? "");
-    for (const input of [patient, doctor, service]) input.maxLength = 100;
-    total.min = 1;
-    total.max = 1000000000;
-    const stages = [];
-    const stageFields = Array.from({length: settings.stages}, (_, index) => {
-      const number = index + 1;
-      const stage = value.stages?.[index] || {};
-      const [nameLabel, name] = field(`Этап ${number}`, "text", stage.name || "");
-      const [dateLabel, date] = field(`Дата этапа ${number}`, "date", stage.date || "");
-      name.maxLength = 100;
-      const group = el("div", "", "seller-plan-fields");
-      group.append(nameLabel, dateLabel);
-      stages.push({name, date});
-      return group;
-    });
-    const submit = el("button", "Подтвердить план", "btn s");
-    draft.replaceChildren(patientLabel, doctorLabel, serviceLabel, totalLabel, ...stageFields, submit);
-    draft.hidden = false;
-    draft.onsubmit = async event => {
-      event.preventDefault();
-      if (shop !== select.value) return;
-      submit.disabled = true;
-      try {
-        const plan = await request(planPath(), {
-          patient: patient.value, doctor: doctor.value, service: service.value, total: total.valueAsNumber,
-          stages: stages.map(({name, date}) => ({name: name.value, date: date.value})),
-          source: value.source || "", usage_ref: value.usage_ref ?? null,
-        });
-        if (shop !== select.value) return;
-        newlyIssued = plan.code;
-        draft.hidden = true;
-        form.reset();
-        select.value = shop;
-        message("treatment-status", "План выдан. Личная ссылка действует 14 дней.");
-        await load();
-      } catch (error) {
-        onError(error);
-      } finally {
-        submit.disabled = false;
-      }
-    };
-    patient.focus();
-  }
-
-  for (const [id, name] of Object.entries(shops)) {
-    const option = el("option", name);
-    option.value = id;
-    select.append(option);
-  }
-  if ([...select.options].some(option => option.value === "quiet")) select.value = "quiet";
-  select.addEventListener("change", () => {
-    draft.hidden = true;
-    settings = null;
-    newlyIssued = null;
-    message("treatment-status");
-    load().catch(onError);
-  });
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    const submit = event.submitter;
-    const shop = select.value;
-    submit.disabled = true;
-    draft.hidden = true;
-    try {
-      if (!settings) await load();
-      const value = await request(planPath() + "/parse", {text: get("treatment-text").value});
-      if (shop === select.value) {
-        message("treatment-status", "Проверьте поля и заполните пропуски.");
-        edit(value);
-      }
-    } catch (error) {
-      onError(error);
-    } finally {
-      submit.disabled = false;
-    }
-  });
-  get("treatment-manual").addEventListener("click", async () => {
-    try {
-      if (!settings) await load();
-      edit();
-    } catch (error) {
-      onError(error);
-    }
-  });
-  section.addEventListener("toggle", () => {
-    if (section.open) load().catch(onError);
-  });
-  section.hidden = false;
-  return () => {
-    if (section.open) load().catch(onError);
-  };
-}
-
 function renderLog(data) {
   update("log", [data.mcp_log, data.usage], () => {
     const u = data.usage;
@@ -516,8 +418,10 @@ function renderLog(data) {
     for (const item of data.mcp_log) {
       const row = body.insertRow();
       const last = item.repeats > 1 ? `×${item.repeats}, последний вызов в ${clock.format(item.last_at * 1000)}` : "";
-      const reason = [item.label, item.why, item.rule, item.mandate_id ? "По полномочию №" + item.mandate_id : "",
-        short(item.order_id || item.chat_id)].filter(Boolean).join(" · ");
+      const details = item.chain || [item.label, item.why, item.rule,
+        item.mandate_id ? "По полномочию №" + item.mandate_id : "", short(item.order_id || item.chat_id)]
+        .filter(Boolean).join(" · ");
+      const reason = [item.source, item.method, details].filter(Boolean).join(" · ");
       row.append(el("td", clock.format(item.created * 1000), "muted"), el("td", item.tool || "решение", "mono"),
         el("td", reason), el("td", [results[item.result] || item.result, last].filter(Boolean).join(" · "), "r"));
     }
@@ -647,23 +551,22 @@ function renderSecondary(data) {
     }
     actions.append(
       button("Обрыв связи", "/demo/drop", () => ({plan: selected()}), "Ответ на следующее автосписание потеряется после записи платежа.", true),
-      button("Карта откажет", "/demo/decline", {}, "Следующее автосписание будет отклонено.", true)
+      button("Карта откажет", "/demo/decline", {}, "Следующее автосписание будет отклонено.", true),
+      button("Сбросить показ", "/demo/reset", {}, "Учебные планы обновлены.", true)
     );
     return plans.length ? [now, options, actions] : [now, actions];
   });
 }
 
-let refreshTreatments;
 function render(data) {
+  renderWorkload(data);
+  renderAssistant(data);
   renderMoney(data);
   renderQueue(data);
   renderPlans(data);
   if (!embedded) {
     renderSecondary(data);
-    if (!chat && Object.keys(data.shops).length) {
-      refreshTreatments ||= startTreatmentEditor(data.shops);
-      refreshTreatments();
-    }
+    get("treatment-link").hidden = !!chat || !Object.keys(data.shops).length;
     const telegramSection = get("telegram");
     if (!chat && telegramSection.hidden && Object.keys(data.shops).length) {
       showTelegramIntegration(telegramSection, null, data.shops);
@@ -704,6 +607,7 @@ if (isLogin) {
   });
 } else {
   document.body.classList.toggle("seller-embed", embedded);
+  setupAssistant();
   get("heading").hidden = embedded;
   get("switch").addEventListener("click", async event => {
     try {

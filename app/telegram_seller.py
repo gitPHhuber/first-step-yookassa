@@ -12,11 +12,13 @@ from urllib.parse import urlencode
 
 from fastapi import HTTPException
 
+from plan_media import MEDIA_LIMIT, VOICE_SECONDS, accepts_plan_media, parse_plan_media
 from service import DAY, MOSCOW, Store, moscow_day, rub
-from treatment import PlanDraft, issue_plan, parse_plan, validate_draft
+from treatment import PlanDraft, draft_preview, issue_plan, parse_plan, validate_draft
 
 SCENE = "show-room"
 CALLBACK = re.compile(r"refund:([a-f0-9]{32}):([1-9][0-9]{0,11})")
+ASSISTANT_CALLBACK = re.compile(r"ask-refund:([a-f0-9]{32})")
 PLAN_CALLBACK = re.compile(r"plan:([A-Za-z0-9_-]{32})")
 INVALID_CONFIRMATION = "Это подтверждение недоступно."
 UPDATE_ERROR = "Уведомления Telegram не отправлены. Следующая попытка позже."
@@ -114,6 +116,8 @@ def seller_notifications(store: Store, now: float, shop: str | None = None, *, r
         shop_id, created = refund_times[refund_id]
         event_id = f"refund:{refund_id}:{status}"
         text = f"{REFUND_LABELS[status]} {_rubles(amount)}."
+        if item.get("duplicate"):
+            text = f"Повторная оплата. {text}"
         event = {"id": event_id, "shop": shop_id, "kind": "refund", "created": created, "text": text}
         if status == "proposed":
             event["id"] = f"{event_id}:{amount}"
@@ -154,10 +158,28 @@ class TelegramTransport:
         finally:
             connection.close()
 
+    def download_voice(self, file_id):
+        info = self("getFile", {"file_id": file_id})
+        path = info.get("file_path") if isinstance(info, dict) else None
+        if not isinstance(path, str) or not re.fullmatch(r"voice/[A-Za-z0-9_-]+\.(?:oga|ogg|opus)", path):
+            raise TelegramError("Голосовое сообщение недоступно")
+        connection = HTTPSConnection("api.telegram.org", timeout=self._timeout)
+        try:
+            connection.request("GET", f"/file/bot{self._token}/{path}")
+            response = connection.getresponse()
+            content = response.read(MEDIA_LIMIT + 1)
+            if response.status != 200 or not content or len(content) > MEDIA_LIMIT:
+                raise TelegramError("Голосовое сообщение недоступно")
+            return content
+        except (OSError, TransportError, ValueError):
+            raise TelegramError("Голосовое сообщение недоступно") from None
+        finally:
+            connection.close()
+
 
 class TelegramSeller:
     def __init__(self, store: Store, destinations, notifications, approve, transport, now,
-                 *, plan_service=None, plan_origin=""):
+                 *, plan_service=None, plan_origin="", assistant=None):
         self.store = store
         self.destinations = destinations
         self.notifications = notifications
@@ -166,6 +188,7 @@ class TelegramSeller:
         self.now = now
         self.plan_service = plan_service
         self.plan_origin = plan_origin
+        self.assistant = assistant
         self.stopping = Event()
 
     def initialize(self):
@@ -208,7 +231,7 @@ class TelegramSeller:
             return
         with self.store.db() as db:
             offset = db.execute("SELECT offset FROM seller_tg_updates WHERE id=1").fetchone()[0]
-        allowed = ["callback_query", "message"] if self.plan_service else ["callback_query"]
+        allowed = ["callback_query", "message"] if self.plan_service or self.assistant else ["callback_query"]
         updates = self.transport("getUpdates", {"offset": offset, "allowed_updates": allowed,
                                                  "limit": 10, "timeout": 10})
         if not isinstance(updates, list):
@@ -220,10 +243,18 @@ class TelegramSeller:
             if update["update_id"] < offset:
                 continue
             callback = update.get("callback_query")
-            if self.plan_service and isinstance(update.get("message"), dict):
-                self._preview_plan(update["message"], update["update_id"], shops)
-            match = PLAN_CALLBACK.fullmatch(str(callback.get("data", ""))) if isinstance(callback, dict) else None
-            answer = self._confirm_plan(callback, match[1]) if match and self.plan_service else self._approve_callback(callback)
+            if isinstance(message := update.get("message"), dict):
+                if self.plan_service:
+                    self._preview_plan(message, update["update_id"], shops)
+                if self.assistant:
+                    self._ask_assistant(message, shops)
+            data = str(callback.get("data", "")) if isinstance(callback, dict) else ""
+            if self.plan_service and (match := PLAN_CALLBACK.fullmatch(data)):
+                answer = self._confirm_plan(callback, match[1])
+            elif self.assistant and (match := ASSISTANT_CALLBACK.fullmatch(data)):
+                answer = self._confirm_assistant(callback, match[1])
+            else:
+                answer = self._approve_callback(callback)
             offset = update["update_id"] + 1
             with self.store.db(write=True) as db:
                 db.execute("UPDATE seller_tg_updates SET offset=max(offset,?) WHERE id=1", (offset,))
@@ -233,15 +264,69 @@ class TelegramSeller:
                 except TelegramError:
                     logger.warning(UPDATE_ERROR)
 
+    @staticmethod
+    def _private_seller(message, shops):
+        chat, author = message.get("chat"), message.get("from")
+        if not isinstance(chat, dict) or chat.get("type") != "private" or type(chat.get("id")) is not int:
+            return None, []
+        recipient = chat["id"]
+        if not isinstance(author, dict) or type(author.get("id")) is not int or author["id"] != recipient:
+            return None, []
+        return recipient, [shop for shop, identity in shops.items() if shop != SCENE and identity == recipient]
+
+    def _ask_assistant(self, message, shops):
+        raw = message.get("text")
+        if not isinstance(raw, str) or not (text := raw.strip()) or text.startswith("/"):
+            return
+        recipient, selected = self._private_seller(message, shops)
+        if not selected:
+            return
+        if len(selected) != 1 or len(text) > 1200:
+            detail = ("Выберите магазин в кабинете и задайте вопрос там." if len(selected) != 1
+                      else "Сократите вопрос до 1200 знаков.")
+            self.transport("sendMessage", {"chat_id": recipient, "text": detail})
+            return
+        shop = self.assistant.service.shops[selected[0]]
+        reply = self.assistant.ask(shop, text, telegram_chat=recipient)
+        payload = {"chat_id": recipient, "text": reply["text"]}
+        token = reply.get("refund")
+        if token:
+            payload["reply_markup"] = {"inline_keyboard": [[
+                {"text": "Подтвердить возврат", "callback_data": f"ask-refund:{token}"},
+            ]]}
+        sent = self.transport("sendMessage", payload)
+        if token:
+            if not isinstance(sent, dict) or type(sent.get("message_id")) is not int or sent["message_id"] <= 0:
+                raise TelegramError(UPDATE_ERROR)
+            self.assistant.bind_telegram(shop.id, token, recipient, sent["message_id"])
+
+    def _confirm_assistant(self, callback, token):
+        message = callback.get("message")
+        if not isinstance(callback.get("id"), str) or not callback["id"] or not isinstance(message, dict):
+            return INVALID_CONFIRMATION
+        message_id = message.get("message_id")
+        recipient, selected = self._private_seller(
+            {"chat": message.get("chat"), "from": callback.get("from")}, self.destinations(),
+        )
+        if type(message_id) is not int or len(selected) != 1:
+            return INVALID_CONFIRMATION
+        try:
+            status = self.assistant.approve(selected[0], token, telegram_chat=recipient, message_id=message_id)
+        except HTTPException as error:
+            return str(error.detail)
+        return CALLBACK_RESPONSES.get(status, "Возврат в обработке. Статус можно увидеть в кабинете.")
+
     def _preview_plan(self, message, update_id, shops):
         chat = message.get("chat")
         author = message.get("from")
         text = message.get("text")
+        voice = message.get("voice")
         if not isinstance(chat, dict) or chat.get("type") != "private" or type(chat.get("id")) is not int:
             return
         recipient = chat["id"]
-        if (not isinstance(author, dict) or author.get("id") != recipient
-                or not isinstance(text, str) or not text.startswith("/plan ")):
+        if not isinstance(author, dict) or author.get("id") != recipient:
+            return
+        if not isinstance(voice, dict) and (not isinstance(text, str) or not text.startswith("/plan ")):
             return
         selected = [shop for shop, identity in shops.items() if identity == recipient]
         if not selected:
@@ -264,9 +349,12 @@ class TelegramSeller:
                 self.transport("sendMessage", {"chat_id": recipient, "text": "Подключите модель или заполните план в кабинете."})
                 return
             try:
-                draft = parse_plan(model, shop, text.removeprefix("/plan ").strip())
+                if isinstance(voice, dict):
+                    draft = self._voice_plan(model, shop, voice)
+                else:
+                    draft = draft_preview(shop, parse_plan(model, shop, text.removeprefix("/plan ").strip()))
                 validate_draft(shop, draft, now)
-            except ValueError as error:
+            except (TelegramError, ValueError) as error:
                 self.transport("sendMessage", {"chat_id": recipient, "text": str(error)})
                 return
             code = token_urlsafe(24)
@@ -276,8 +364,9 @@ class TelegramSeller:
                     "INSERT INTO seller_tg_treatment_drafts(code,shop,chat,update_id,draft,created) VALUES(?,?,?,?,?,?)",
                     (code, shop.id, recipient, update_id, draft.model_dump_json(), now),
                 )
-        lines = [draft.patient, draft.doctor, draft.service, rub(draft.total)]
-        lines.extend(f"{stage.name} · {stage.date:%d.%m.%Y}" for stage in draft.stages)
+        draft = draft_preview(shop, draft)
+        lines = [draft.patient, draft.doctor, draft.service, rub(draft.total), f"Первый платёж · {rub(draft.advance)}"]
+        lines.extend(f"{stage.name} · {stage.date:%d.%m.%Y} · {rub(stage.amount)}" for stage in draft.stages)
         preview = self.transport("sendMessage", {
             "chat_id": recipient, "text": "\n".join(filter(None, lines)),
             "reply_markup": {"inline_keyboard": [[{"text": "Подтвердить план", "callback_data": f"plan:{code}"}]]},
@@ -286,6 +375,18 @@ class TelegramSeller:
             raise TelegramError(UPDATE_ERROR)
         with self.store.db(write=True) as db:
             db.execute("UPDATE seller_tg_treatment_drafts SET preview_id=? WHERE code=?", (preview["message_id"], code))
+
+    def _voice_plan(self, model, shop, voice):
+        if not accepts_plan_media(model):
+            raise ValueError("Голос для плана недоступен. Пришлите /plan и строку плана.")
+        duration, file_id = voice.get("duration"), voice.get("file_id")
+        size = voice.get("file_size", 0)
+        if (type(duration) is not int or not 1 <= duration <= VOICE_SECONDS
+                or type(size) is not int or not 0 <= size <= MEDIA_LIMIT
+                or not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,512}", file_id)):
+            raise ValueError("Пришлите голосовое сообщение до минуты и 4 МБ.")
+        content = self.transport.download_voice(file_id)
+        return draft_preview(shop, parse_plan_media(model, shop, "audio/ogg", content))
 
     def _confirm_plan(self, callback, code):
         message = callback.get("message")

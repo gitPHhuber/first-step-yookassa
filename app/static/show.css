@@ -73,6 +73,8 @@ html:has(body.show), .show { height: 100%; margin: 0; overflow: hidden; backgrou
 }
 .action-line::before { content: ""; flex: none; align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--light); }
 .action-line:hover #latest-action { text-decoration: underline; text-underline-offset: 4px; }
+.show-workload { margin: 10px 0 0; color: var(--mist); font-size: 17px; line-height: 1.4; }
+.show-workload span { display: block; }
 #latest-tools { display: inline-flex; gap: 10px; }
 #latest-tools code { color: var(--light); font: 400 20px/1.3 var(--mono); }
 .source { color: var(--light); font-size: 19px; text-underline-offset: 3px; }

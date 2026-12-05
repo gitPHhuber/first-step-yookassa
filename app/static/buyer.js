@@ -697,7 +697,7 @@ function renderQuick() {
         const text = reminder.reconfirm_text ||
           "Да, списать " + money(reminder.amount) + " " + dateLabel(reminder.due);
         buttons.push(chip(text, () => run({op: "reconfirm", mandate_ids: [reminder.id], text})));
-        if (movable) buttons.push(chip("Перенести списание", () => sendText("Перенесите списание")));
+        if (movable) buttons.push(chip("Перенести списание", () => sendAction("Перенесите списание")));
       }
       buttons.push(chip("Проверить полномочие", () => openSheet("mandates-title"), {command: false}));
     } else if (view.offer_id) {
@@ -712,7 +712,7 @@ function renderQuick() {
         })));
       }
     } else if (view.actions?.length) {
-      buttons.push(...view.actions.map(({text, value}) => chip(text, () => sendText(value))));
+      buttons.push(...view.actions.map(({text, value}) => chip(text, () => sendAction(value))));
     } else if (!view.issued_plan && (!merchant.consultation_required || view.plan)) {
       if (view.suggest_stages && !view.order_id) {
         buttons.push(...stageChips());
@@ -720,7 +720,7 @@ function renderQuick() {
         buttons.push(...dateChips(free.slice(0, 2)));
         if (free.length > 2) buttons.push(chip("Все даты", () => openSheet("selection-title"), {command: false}));
       } else if (view.messages?.length === 1) {
-        buttons.push(chip("Посчитать оплату", () => sendText("Посчитайте оплату")));
+        buttons.push(chip("Посчитать оплату", () => sendAction("Посчитайте оплату")));
         buttons.push(chip("Нужен счёт", () => requestInvoice()));
       }
     }
@@ -841,11 +841,11 @@ function renderMandates() {
         : hadDecline ? "Разрешить списания с сохранённой карты на " +
           money(first.amount) + " " + dateLabel(first.due) : "Согласен на списания";
       buttons.push(chip(label, async () => {
-        if (await sendText("да", pending) && sheet.open) sheet.close();
+        if (await sendAction("да", pending) && sheet.open) sheet.close();
       }));
     }
     if (canStop) buttons.push(chip("Отключить списания", async () => {
-      if (await sendText("стоп") && sheet.open) sheet.close();
+      if (await sendAction("стоп") && sheet.open) sheet.close();
     }));
     return buttons;
   });
@@ -860,12 +860,12 @@ function renderControls() {
     if (!view.order_id && !view.closed) buttons.push(chip("Нужен счёт", () => requestInvoice()));
     if (canMove()) buttons.push(chip("Перенести списание", () => {
       sheet.close();
-      return sendText("Перенесите списание");
+      return sendAction("Перенесите списание");
     }));
     if (!view.closed && view.order_id && view.plan_status === "active") {
       buttons.push(chip("Отменить план", () => {
         sheet.close();
-        return sendText("Хочу отменить план");
+        return sendAction("Хочу отменить план");
       }));
     }
     if (!telegramLinked && !view.closed && merchant.id !== "show-room") buttons.push(chip("Новый чат", () => restart()));
@@ -900,11 +900,15 @@ function renderSheet() {
 }
 
 async function requestInvoice() {
-  if (await sendText("Пришлите счёт") && view.offer_id && view.consent?.invoice) openConfirmation("invoice");
+  if (await sendAction("Пришлите счёт") && view.offer_id && view.consent?.invoice) openConfirmation("invoice");
 }
 
-async function sendText(text, visibleItems = pendingMandates()) {
-  const payload = {op: "send", text};
+function sendAction(text, visibleItems = pendingMandates()) {
+  return sendText(text, visibleItems, "action");
+}
+
+async function sendText(text, visibleItems = pendingMandates(), op = "send") {
+  const payload = {op, text};
   if (consentYes.test(text) && visibleItems.length) {
     const current = permissionKey();
     if (viewedMandates !== current || permissionKey(visibleItems) !== current) {

@@ -24,6 +24,15 @@ def demo_admin_router(service, worker, demo, password):
             raise HTTPException(403, "Действие доступно администратору учебного стенда")
         require_admin(request, password)
 
+    @routes.post("/demo/reset")
+    def reset(request: Request):
+        ordinary_admin(request)
+        showroom = service.showroom
+        if not showroom.enabled:
+            raise HTTPException(404, "Показ доступен с учебным магазином")
+        with service.store.lock:
+            return showroom.act("reset", showroom.chat_id)
+
     @routes.post("/time")
     def time_change(request: Request, data: TimeChange):
         ordinary_admin(request)

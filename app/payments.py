@@ -1,6 +1,8 @@
 import asyncio
 import json
 import re
+import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
@@ -22,6 +24,7 @@ TOOLS = {
     "get_receipts": ("", "limit cursor created_at_gte created_at_lte status payment_id refund_id"),
 }
 LIVE_NAMES = {"get_payments_list": "get_payments", "get_refunds_list": "get_refunds"}
+MCP_DEADLINE = ContextVar("mcp_deadline", default=None)
 DESCRIPTION_LIMITS = {"create_payment": 128, "create_invoice": 128, "create_refund": 250}
 FIELD_TYPES = {"amount": "object", "receipt": "object", "cart": "array", "limit": "integer"}
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]{1,128}")
@@ -88,6 +91,7 @@ class Operation:
     method_id: str | None
     related_id: str | None
     card_last4: str | None
+    decline: str | None = None
 
 
 @dataclass(frozen=True)
@@ -144,7 +148,10 @@ def normalize_operation(data: dict, kind: str, demo: bool = False) -> Operation:
         related_id = optional_id((data.get("payment_details") or {}).get("id"))
     else:
         related_id = ident(data["payment_id"])
-    return Operation(id_, status, amount, currency, description, url, method_id, related_id, last4)
+    cancellation = data.get("cancellation_details")
+    reason = cancellation.get("reason") if isinstance(cancellation, dict) else None
+    decline = reason if status == "canceled" and isinstance(reason, str) and reason in BANK_REASONS else None
+    return Operation(id_, status, amount, currency, description, url, method_id, related_id, last4, decline)
 
 
 def normalize_receipt(data: dict) -> Receipt:
@@ -180,7 +187,11 @@ class Gateway:
         if not self.demo and (parsed.scheme != "https" or not parsed.hostname or parsed.username or not self.token):
             raise MCPError("Для MCP ЮKassa нужны HTTPS и токен")
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
-        async with asyncio.timeout(12):
+        deadline = MCP_DEADLINE.get()
+        timeout = min(12, deadline - time.monotonic()) if deadline is not None else 12
+        if timeout <= 0:
+            raise MCPError("Лимит времени проверки")
+        async with asyncio.timeout(timeout):
             async with httpx.AsyncClient(headers=headers, timeout=10, trust_env=False, transport=self.transport) as http:
                 async with streamable_http_client(self.url, http_client=http) as (receive, send, _):
                     async with ClientSession(receive, send, read_timeout_seconds=timedelta(seconds=10)) as session:
@@ -191,7 +202,9 @@ class Gateway:
                             seen = set()
                             while True:
                                 page = await session.list_tools(cursor=cursor)
-                                tools.update((tool.name, tool.inputSchema) for tool in page.tools)
+                                tools.update((tool.name, {
+                                    "name": tool.name, "description": tool.description, "inputSchema": tool.inputSchema,
+                                }) for tool in page.tools)
                                 cursor = page.nextCursor
                                 if not cursor:
                                     return tools
@@ -215,17 +228,17 @@ class Gateway:
                 description = args["description"]
                 if not isinstance(description, str) or len(description) > limit:
                     raise ValueError
-            wire_name = name if self.demo else LIVE_NAMES.get(name, name)
+            wire_name = "tools/list" if name == "tools/catalog" else name if self.demo else LIVE_NAMES.get(name, name)
             if not self.demo and name in LIVE_NAMES and "next_cursor" in args:
                 args["cursor"] = args.pop("next_cursor")
             result = asyncio.run(self._request(wire_name, args))
             if not isinstance(result, dict):
                 raise ValueError
+            if name == "tools/catalog":
+                return result
             if name == "tools/list":
-                if self.demo:
-                    return result
-                internal_names = {wire: internal for internal, wire in LIVE_NAMES.items()}
-                return {internal_names.get(wire, wire): shape for wire, shape in result.items()}
+                internal_names = {} if self.demo else {wire: internal for internal, wire in LIVE_NAMES.items()}
+                return {internal_names.get(wire, wire): tool["inputSchema"] for wire, tool in result.items()}
             if name == "get_receipts" or name.endswith("_list"):
                 items = result["items"]
                 cursor = result.get("next_cursor")

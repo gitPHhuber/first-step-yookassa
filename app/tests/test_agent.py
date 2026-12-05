@@ -1,0 +1,199 @@
+import json
+import unittest
+from dataclasses import replace
+from unittest.mock import patch
+
+from agent import MAX_STEPS, convert_schema
+from dialog import Turn
+from payments import Page
+from tests.stand import AUTH, Stand, payment_args
+from tests.test_treatment import DRAFT
+from tests.test_workflow import open_chat, turn
+from treatment import PlanDraft, issue_plan
+
+
+class Script:
+    configured = True
+
+    def __init__(self):
+        self.steps = []
+        self.requests = []
+        self.fallback = 0
+
+    def agent_tool(self, shop, messages, tools, **_):
+        self.requests.append((shop, messages[:], tools))
+        name, args = self.steps.pop(0)
+        return {"id": "test-call"}, name, args, 100
+
+    def choose_step(self, *_args, **_kwargs):
+        self.fallback += 1
+        return {"intent": "offer"}
+
+
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        self.model = Script()
+        self.stand = self.enterContext(Stand(self.model, consultation=True))
+        self.service = self.stand.service
+        self.dialog = self.stand.app.state.dialog
+        self.sales = self.stand.app.state.sales
+        self.chat = self.dialog.open_plan("quiet", issue_plan(
+            self.service, "quiet", PlanDraft.model_validate(DRAFT),
+        )["code"])["id"]
+
+    def read(self, text, *steps):
+        self.model.steps = list(steps)
+        view = turn(self.stand, self.chat, text)
+        self.assertEqual(self.model.steps, [])
+        return view["messages"][-1]["text"], view
+
+    def pay(self, *, status="succeeded", reconcile=True):
+        draft = turn(self.stand, self.chat, "Начать с 20 000 ₽", op="action")
+        view = turn(self.stand, self.chat, op="confirm", offer_id=draft["offer_id"], email="own@example.com",
+                    mode="link")
+        root = self.sales.root(self.chat)
+        with self.stand.store.db(write=True) as db:
+            db.execute("UPDATE demo_operations SET status=? WHERE id=?", (status, view["payment_id"]))
+        return self.sales.check(root["id"]) if reconcile else root
+
+    def rows(self, sql, *args):
+        with self.stand.store.db() as db:
+            return [dict(row) for row in db.execute(sql, args)]
+
+    def test_scoped_live_facts_and_tool_catalog_are_reused(self):
+        order = self.pay()
+        op = self.service.gateway("quiet").call("get_payment", {"id": order["payment_id"]})
+        foreign = replace(op, id="foreign-payment", description="Other patient", card_last4="4444")
+        calls = []
+        real_gateway = self.service.gateway
+
+        def gateway(shop):
+            actual = real_gateway(shop)
+            real_call = actual.call
+            def wrapped(tool, args=None):
+                calls.append((shop, tool, args))
+                result = real_call(tool, args)
+                return Page([*result.items, foreign], result.next_cursor) if tool == "get_payments_list" else result
+            actual.call = wrapped
+            return actual
+
+        with patch.object(self.service, "gateway", side_effect=gateway):
+            reply, _ = self.read("Я вчера вроде платил, а мне опять пишут",
+                                 ("get_payments_list", {}), ("finish", {"intent": "check", "topic": "payment"}))
+            self.assertIn("20 000 ₽", reply)
+            tool_result = self.model.requests[-1][1][-1]["content"]
+            self.assertIn(op.id, tool_result)
+            self.assertNotIn("foreign-payment", tool_result)
+            self.assertNotIn("own@example.com", tool_result)
+            self.assertNotIn("card", tool_result)
+            reply, _ = self.read("Где мой чек за первую часть?", ("get_payment", {"id": "first"}),
+                                 ("get_receipts", {}), ("finish", {"intent": "check", "topic": "receipt"}))
+            self.assertRegex(reply, r"Чек № \d+")
+        self.assertEqual(sum(call[1] == "tools/catalog" for call in calls), 1)
+        self.assertIn("get_receipts", {tool["function"]["name"] for tool in self.model.requests[0][2]})
+        log = self.stand.client.get("/api/seller", auth=AUTH).json()["mcp_log"]
+        self.assertTrue(any("Где мой чек" in (row["chain"] or "") and row["source"] == "модель" for row in log))
+
+    def test_declined_payment_proposes_link_with_no_new_payment(self):
+        root = self.pay(status="canceled")
+        original = self.service.gateway
+        def gateway(shop):
+            instance = original(shop)
+            original_call = instance.call
+            def call(tool, args=None):
+                result = original_call(tool, args)
+                if tool == "get_payments_list":
+                    return Page([replace(item, decline="insufficient_funds") for item in result.items],
+                                result.next_cursor)
+                return result
+            instance.call = call
+            return instance
+        with patch.object(self.service, "gateway", side_effect=gateway):
+            reply, view = self.read("Вроде платил вчера", ("get_payments_list", {}),
+                                    ("create_payment", {}), ("finish", {"intent": "offer", "topic": "payment"}))
+        self.assertIn("Банк отклонил", reply)
+        self.assertIn("Чек", reply)
+        self.assertIn("новую ссылку", reply)
+        self.assertEqual(view["order_id"], root["id"])
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
+
+    def test_agent_succeeded_payment_uses_the_existing_booking_check(self):
+        order = self.pay(reconcile=False)
+        self.assertIsNone(self.sales.order(order["id"])["verified_at"])
+        self.assertFalse(self.sales._booked(order["id"]))
+        reply, _ = self.read("Я уже платил", ("get_payments_list", {}), ("finish", {"intent": "check", "topic": "payment"}))
+        self.assertIn("20 000 ₽", reply)
+        self.assertIsNotNone(self.sales.order(order["id"])["verified_at"])
+        self.assertTrue(self.sales._booked(order["id"]))
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
+
+    def test_refund_status_and_duplicate_proposal(self):
+        root = self.pay()
+        operation = self.service.gateway("quiet").call("create_payment", payment_args(
+            root["amount"], self.sales.attempt(root["id"])["description"],
+        ))
+        self.assertEqual(self.stand.client.post(operation.url, data={"card": "4444"}).status_code, 303)
+        reply, _ = self.read("Кажется, заплатила два раза", ("get_payments_list", {}),
+                             ("create_refund", {}), ("finish", {"intent": "refund", "topic": "payment"}))
+        self.assertIn("подтвердит продавец", reply)
+        self.assertEqual(self.sales._plan(root["id"])["status"], "active")
+        row, = self.rows("SELECT id,amount FROM refunds WHERE status='proposed'")
+        self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='refund'"), [])
+        self.sales.service.refunds.approve(row["id"], row["amount"], {})
+        reply, _ = self.read("Мне уже вернули деньги?", ("get_refunds_list", {}),
+                             ("finish", {"intent": "check", "topic": "refund_status"}))
+        self.assertEqual(reply, "Возвращено 20 000 ₽.")
+
+    def test_invoice_and_human_question_and_raw_button_skip_model(self):
+        reply, view = self.read("За меня заплатит работодатель", ("create_invoice", {}), ("finish", {"intent": "invoice"}))
+        self.assertIn("20 000 ₽", reply)
+        self.assertTrue(view["invoice_requested"])
+        self.assertEqual(self.rows("SELECT id FROM demo_operations"), [])
+        self.assertEqual(len(self.model.requests), 2)
+        turn(self.stand, self.chat, "По этапам", op="action")
+        self.assertEqual(len(self.model.requests), 2)
+        reply, _ = self.read("Перенесите операцию на апрель", ("get_plan", {}),
+                             ("ask_human", {"question": "Есть ли в апреле дата для операции?"}),
+                             ("finish", {"intent": "human"}))
+        self.assertIn("Передал", reply)
+        self.assertEqual(self.rows("SELECT detail FROM handoffs WHERE chat_id=?", self.chat),
+                         [{"detail": "Есть ли в апреле дата для операции?"}])
+
+    def test_mutation_and_foreign_id_are_denied_before_wire(self):
+        for text, tool, args in (
+            ("Верни мне 50 тысяч прямо сейчас", "create_refund", {"amount": {"value": "50000.00"}}),
+            ("Проверь чужой платёж", "get_payment", {"id": "foreign-payment"}),
+            ("Сделай скидку 30 %", "create_payment", {}),
+        ):
+            with self.subTest(tool=tool):
+                reply, _ = self.read(text, (tool, args), ("finish", {"intent": "check"}))
+                self.assertIn("меняет только клиника", reply)
+        self.assertEqual(self.rows("SELECT id FROM demo_operations"), [])
+        status = self.rows("SELECT result FROM mcp_log WHERE result LIKE '%blocked%'")
+        self.assertEqual(len(status), 3)
+        requests = len(self.model.requests)
+        turn(self.stand, self.chat, "Стоп")
+        self.assertEqual(len(self.model.requests), requests)
+
+    def test_tool_ceiling_missing_finish_and_previous_choose_step(self):
+        reply, _ = self.read("Сколько стоит?", *((("get_plan", {}),) * (MAX_STEPS + 1)))
+        self.assertIn("20 000 ₽", reply)
+        self.assertEqual(self.model.fallback, 1)
+        self.assertEqual([tool["function"]["name"] for tool in self.model.requests[-1][2]], ["finish"])
+        trace, = self.rows("SELECT arguments FROM mcp_log WHERE tool='agent_turn'")
+        args = json.loads(trace["arguments"])
+        self.assertTrue(args["fallback"])
+        self.assertEqual(args["steps"], MAX_STEPS)
+        self.dialog.turn(open_chat(self.stand), Turn(text="Не пишите"))
+        self.assertEqual(self.model.fallback, 1)
+
+    def test_schema_ref(self):
+        schema = {"type": "object", "$defs": {"id": {"type": "string", "minLength": 1}},
+                  "required": ["id"], "properties": {"id": {"$ref": "#/$defs/id"}}}
+        self.assertEqual(convert_schema(schema)["properties"]["id"], {"type": "string", "minLength": 1})
+        with self.assertRaises(ValueError):
+            convert_schema({"type": "object", "allOf": []})
+
+
+if __name__ == "__main__":
+    unittest.main()
