@@ -1,9 +1,14 @@
+import json
 import re
 import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
-from tests.stand import AUTH, Stand
+import httpx
+
+from payments import Gateway
+from tests.stand import Stand
+from tests.test_live_mcp_contract import Wire, response as wire_response, tool_result
 
 PRICE_TEXT = (
     "Форма, мастерская.\n"
@@ -12,6 +17,13 @@ PRICE_TEXT = (
     "Возврат за 5 рабочих дней. Заказанная глина до 650 ₽."
 )
 TOKEN = "training-connect-form"
+CLINIC_TOKEN = "training-connect-clinic"
+CLINIC_PRICE = (
+    "Ладога, стоматология.\n"
+    "Гигиена 8 000 ₽, аванс 2 000 ₽.\n"
+    "Свободно 20 и 22 марта 2027, доплата за 3 дня, перенос и повтор на день, ссылка 30 минут.\n"
+    "Возврат за 5 рабочих дней."
+)
 RULES = {
     "name": "Форма", "kind": "Мастерская", "default_stage": "lesson",
     "slots": ["2027-03-20", "2027-03-22"], "regulated_plan": False,
@@ -22,6 +34,11 @@ RULES = {
     }],
     "refund_expenses": [{"name": "Заказанная глина", "max_rub": 650}],
     "tax_system_code": 6, "vat_code": 12,
+}
+CLINIC_RULES = RULES | {
+    "name": "Ладога", "kind": "Стоматология", "default_stage": "hygiene",
+    "stages": [{"id": "hygiene", "name": "Гигиена", "price": 8000, "minimum": 2000, "remainder_due": "До визита"}],
+    "refund_expenses": [],
 }
 
 
@@ -44,14 +61,32 @@ class RecordedConnect:
                 "unavailable": 0, "estimated": False}
 
 
-def send_draft(stand, token=TOKEN, text=PRICE_TEXT, *, auth=AUTH, headers=None, **extra):
-    fields = dict(token=token, text=text, tax_system_code=1, vat_code=1, payment_subject="service")
-    return stand.client.post("/api/connect/draft", json=fields | extra, auth=auth, headers=headers)
+class ConnectWire(Wire):
+    def __init__(self, *tokens):
+        super().__init__(lambda _name, _args: tool_result({"items": []}))
+        self.allowed = {f"Bearer {token}" for token in tokens}
+        self.proofs = []
+
+    def __call__(self, request):
+        body = json.loads(request.content)
+        if body["method"] == "tools/call":
+            bearer = request.headers.get("authorization")
+            self.proofs.append(bearer)
+            if bearer not in self.allowed:
+                return wire_response(body["id"], {"isError": True, "content": [{"type": "text", "text": "Denied"}]})
+        return super().__call__(request)
+
+    def build_gateway(self, url, token, *, demo):
+        return Gateway(url, token, demo=demo, transport=httpx.MockTransport(self))
 
 
-def confirm(stand, value, *, key=None, auth=AUTH, headers=None):
+def send_draft(stand, token=TOKEN, text=PRICE_TEXT, *, headers=None, **extra):
+    return stand.client.post("/api/connect/draft", json={"token": token, "text": text} | extra, headers=headers)
+
+
+def confirm(stand, value, *, key=None, headers=None):
     return stand.client.post(
-        f"/api/connect/{value['id']}/confirm", auth=auth,
+        f"/api/connect/{value['id']}/confirm",
         headers=(headers or {}) | {"X-Seller-Key": value["owner"] if key is None else key},
     )
 
@@ -74,6 +109,7 @@ class ConnectTests(unittest.TestCase):
                 "consultation_required": True,
                 "followup_hour": 15,
                 "followup_offer": {"kind": "discount", "percent": 5, "days": 3},
+                "workload_minutes": {"links": 6},
             }
             response = send_draft(stand, **args)
             self.assertEqual(response.status_code, 201)
@@ -83,7 +119,11 @@ class ConnectTests(unittest.TestCase):
             self.assertEqual(rules["followup_hour"], 15)
             self.assertEqual(rules["followup_offer"]["percent"], 5)
             self.assertEqual(rules["followup_offer"]["days"], 3)
+            self.assertEqual(rules["workload_minutes"]["links"], 6)
+            self.assertEqual(rules["workload_minutes"]["followup"], 5)
+            self.assertNotIn("workload_minutes", stand.service.model.calls[0][2])
             self.assertEqual(confirm(stand, draft).status_code, 200)
+            self.assertEqual(stand.service.shops[draft["id"]].workload_minutes.links, 6)
             self.assertIs(starts[0][1]["managed"], False)
             with stand.store.db() as db:
                 bot = db.execute("SELECT origin FROM buyer_tg_bots WHERE shop=?", (draft["id"],)).fetchone()
@@ -108,11 +148,12 @@ class ConnectTests(unittest.TestCase):
     def test_bad_field_messages_are_specific_and_do_not_echo_the_value(self):
         model = RecordedConnect()
         with Stand(model) as stand:
-            response = send_draft(stand, token="HIDE123", text="Коротко")
+            response = send_draft(stand, token="HIDE123", text="Коротко", workload_minutes={"links": -1})
             self.assertEqual(response.status_code, 422)
             self.assertEqual(response.json()["fields"], {
                 "token": "Токен слишком короткий. Вставьте токен целиком.",
                 "terms": "Опишите услугу и цены хотя бы в 20 знаках.",
+                "workload_links": "Укажите целое число минут от 0 до 1440.",
             })
             self.assertNotIn("HIDE123", response.text)
             self.assertNotIn("Коротко", response.text)
@@ -125,15 +166,20 @@ class ConnectTests(unittest.TestCase):
                 "message": "Сообщение длиннее 1200 знаков. Сократите его.",
             })
 
+    def test_onboarding_rejects_an_oversized_request_before_parsing(self):
+        with Stand() as stand:
+            response = stand.client.post("/api/connect/draft", json={"text": "а" * 140_000})
+            self.assertEqual(response.status_code, 413)
+            self.assertEqual(merchant_rows(stand), [])
+
     def test_authentication_scope_ownership_and_public_url(self):
         model = RecordedConnect()
         proxy = {
             "Host": "pay.example.test", "X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.17",
         }
         with Stand(model) as stand:
-            self.assertEqual(stand.client.get("/connect").status_code, 401)
-            self.assertEqual(stand.client.get("/connect", auth=AUTH).status_code, 200)
-            self.assertEqual(send_draft(stand, auth=None).status_code, 401)
+            self.assertEqual(stand.client.get("/seller").status_code, 401)
+            self.assertEqual(stand.client.get("/connect").status_code, 200)
             self.assertEqual(send_draft(stand, text=PRICE_TEXT + TOKEN).status_code, 422)
             response = send_draft(stand, text=PRICE_TEXT + "\nПри отмене удерживаем 50%.", require_auto_approval=True)
             self.assertEqual(response.status_code, 201)
@@ -150,7 +196,7 @@ class ConnectTests(unittest.TestCase):
             self.assertEqual(row["enabled"], 0)
             self.assertNotEqual(row["owner_hash"], value["owner"])
             self.assertEqual(stand.client.post("/api/chats", json={"shop": value["id"]}).status_code, 404)
-            self.assertEqual(confirm(stand, value, auth=None).status_code, 401)
+            self.assertEqual(stand.client.post(f"/api/connect/{value['id']}/confirm").status_code, 404)
             self.assertEqual(confirm(stand, value, key="incorrect").status_code, 404)
             final = confirm(stand, value, headers=proxy)
             self.assertEqual(final.status_code, 200, final.text)
@@ -167,6 +213,37 @@ class ConnectTests(unittest.TestCase):
             again = send_draft(stand)
             self.assertEqual(again.status_code, 409)
             self.assertNotIn(TOKEN, again.text)
+
+    def test_second_shop_requires_authenticated_read_with_live_mcp_contract(self):
+        denied_token = "training-connect-denied"
+        model = RecordedConnect()
+        wire = ConnectWire(TOKEN, CLINIC_TOKEN)
+        with Stand(model) as stand, patch("connect.Gateway", wire.build_gateway):
+            stamp = stand.service.now()
+            stand.service.demo = False
+            stand.service.now = lambda: stamp
+            stand.service.mcp_url = "https://provider.example.test/hackathon"
+            self.assertEqual(stand.client.get("/connect").status_code, 200)
+            first = send_draft(stand).json()
+            self.assertEqual(confirm(stand, first).status_code, 200)
+            denied = send_draft(stand, token=denied_token)
+            self.assertEqual(denied.status_code, 422)
+            self.assertIn("token", denied.json()["fields"])
+            self.assertNotIn(denied_token, denied.text)
+            self.assertEqual(len(model.calls), 1)
+            self.assertEqual(len(merchant_rows(stand)), 1)
+
+            stand.client.cookies.clear()
+            model.value = CLINIC_RULES
+            self.assertEqual(stand.client.get("/connect").status_code, 200)
+            second = send_draft(stand, CLINIC_TOKEN, CLINIC_PRICE, tax_system_code=2, vat_code=7).json()
+            self.assertEqual((second["rules"]["tax_system_code"], second["rules"]["vat_code"]), (2, 7))
+            self.assertEqual(confirm(stand, second, key=first["owner"]).status_code, 404)
+            self.assertEqual(confirm(stand, second).status_code, 200)
+            self.assertNotEqual(first["id"], second["id"])
+            self.assertEqual(set(stand.client.get("/api/seller").json()["shops"]), {second["id"]})
+            self.assertEqual(wire.proofs, [f"Bearer {token}" for token in (TOKEN, denied_token, CLINIC_TOKEN)])
+            self.assertEqual(wire.calls(), [("get_payments", {"limit": 1})] * 2)
 
     def test_contradiction_keeps_shop_disabled(self):
         question = {"question": "Какая цена занятия верна, 12 000 или 15 000 ₽?"}
@@ -264,10 +341,17 @@ class ConnectTests(unittest.TestCase):
 
     def test_tools_initial_state_is_collapsed(self):
         with Stand() as stand:
-            page = stand.client.get("/connect", auth=AUTH).text
+            page = stand.client.get("/connect").text
             tag = re.search(r'<details\b[^>]*id="connect-tools"[^>]*>', page)
             self.assertIsNotNone(tag)
             self.assertNotRegex(tag.group(), r"\bopen\b")
+
+    def test_form_prefills_receipt_defaults_and_posts_credentials(self):
+        with Stand() as stand:
+            page = stand.client.get("/connect").text
+            self.assertRegex(page, r'<form[^>]*id="connect-form"[^>]*method="post"')
+            for name in ("tax_system_code", "vat_code"):
+                self.assertRegex(page, rf'<select[^>]*name="{name}"[^>]*>\s*<option value="1" selected>')
 
     def test_optional_buyer_bot_is_verified_and_started_only_on_confirm(self):
         token = "123456789:TRAINING_BUYER_TOKEN"

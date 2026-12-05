@@ -1,3 +1,4 @@
+import json
 import re
 import secrets
 from pathlib import Path
@@ -10,10 +11,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from bot_api import issue_bot_key
-from config import FollowupOffer, Shop, shop_rules
+from config import FollowupOffer, Shop, WorkloadMinutes, shop_rules
 from model import ModelLimit
 from payments import TOOLS, Gateway, MCPError
-from seller import authorize, owner_digest, require_basic, set_seller_cookie
+from seller import authorize, owner_digest, set_seller_cookie
 from service import CARD_DAY, moscow_day, rub
 from telegram_seller import TelegramError, TelegramTransport
 
@@ -21,7 +22,7 @@ TOKEN_BUSY = "Этот токен уже подключён к магазину.
 BAD_TOKEN = "Не удалось проверить токен. Убедитесь, что он выдан для хакатона."
 BAD_TERMS = "Помощник не смог разобрать прайс. Укажите каждую услугу отдельной строкой и повторите."
 BAD_FIELDS = "Проверьте заполненные поля"
-RECEIPT_WARNING = "Проверьте, что для чека указаны система налогообложения и ставка НДС."
+MAX_DRAFT_BYTES = 256 * 1024
 BOT_FIELD = "telegram_bot_token"
 BOT_BUSY = "Этот бот уже подключён."
 BOT_BAD = "Не удалось проверить токен бота Telegram."
@@ -54,8 +55,8 @@ class Draft(BaseModel):
 
     token: Annotated[str, StringConstraints(min_length=8, max_length=4096, pattern=r"^[!-~]+$")]
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=8000)]
-    tax_system_code: Annotated[int, Field(strict=True, ge=1, le=6)] | None = None
-    vat_code: Annotated[int, Field(strict=True, ge=1, le=12)] | None = None
+    tax_system_code: Annotated[int, Field(strict=True, ge=1, le=6)] = 1
+    vat_code: Annotated[int, Field(strict=True, ge=1, le=12)] = 1
     payment_subject: Literal["service"] = "service"
     require_link_approval: bool = False
     require_auto_approval: bool = False
@@ -63,6 +64,7 @@ class Draft(BaseModel):
     consultation_required: bool = False
     followup_hour: Annotated[int, Field(strict=True, ge=0, le=23)] = 11
     followup_offer: FollowupOffer = Field(default_factory=FollowupOffer)
+    workload_minutes: WorkloadMinutes = Field(default_factory=WorkloadMinutes)
     telegram_bot_token: BotToken | None = None
     telegram_bot_mode: Literal["managed", "external"] = "managed"
     telegram_chat_id: Annotated[str, StringConstraints(pattern=r"^-?[1-9][0-9]{0,15}$")] | None = None
@@ -93,6 +95,10 @@ def error_fields(errors: list[dict]) -> dict[str, str]:
             fields["offer_kind"] = "Проверьте размер и срок скидки или текст подарка."
         elif name == "followup_hour":
             fields[name] = "Укажите час от 0 до 23."
+        elif name == "workload_minutes":
+            kind = error["loc"][1] if len(error["loc"]) > 1 else None
+            field = f"workload_{kind}" if kind in WorkloadMinutes.model_fields else name
+            fields[field] = "Укажите целое число минут от 0 до 1440."
         elif name == "telegram_chat_id":
             fields[name] = "Укажите номер чата Telegram цифрами."
     return fields
@@ -120,7 +126,8 @@ def price_error(errors: list[dict], rules: dict, text: str) -> str:
     return BAD_TERMS
 
 
-def shop_warnings(shop: Shop, raw: dict, text: str, warnings: list[str]) -> list[str]:
+def shop_warnings(shop: Shop, raw: dict, text: str) -> list[str]:
+    warnings = []
     if {"full_refund_days", "late_refund_percent"} & raw.keys() or PERCENT_REFUND.search(text):
         warnings.append("Проценты за отмену убрали из правил. При возврате можно учесть только фактические расходы.")
     for stage in shop.stages:
@@ -159,8 +166,7 @@ def connect_router(service, model, password, public_origin):
         ).fetchone() is not None
 
     @router.get("/connect", include_in_schema=False)
-    def connect(request: Request):
-        require_basic(request, password)
+    def connect():
         return FileResponse(Path(__file__).with_name("static") / "connect.html", media_type="text/html")
 
     def bot_used(db, token, exclude=None):
@@ -186,19 +192,22 @@ def connect_router(service, model, password, public_origin):
                 {"fields": {"terms": "Удалите токен из прайса. Для него есть отдельное поле."}}, status_code=422
             )
         try:
-            listed = Gateway(service.mcp_url, form.token, demo=service.demo).call("tools/list")
+            gateway = Gateway(service.mcp_url, form.token, demo=service.demo)
+            listed = gateway.call("tools/list")
             tools = sorted({
                 name for name in listed
                 if isinstance(name, str) and TOOL_NAME.fullmatch(name) and form.token not in name
             })
+            if not TOOLS.keys() <= set(tools):
+                return JSONResponse({
+                    "question": "Проверьте, что токен выдан для хакатона, и попробуйте ещё раз.",
+                    "field": "token", "tools": tools,
+                    "warnings": ["В магазине доступны не все девять инструментов хакатона."],
+                }, status_code=201)
+            # Confirm shop access with a read-only request before issuing a draft owner key.
+            gateway.call("get_payments_list", {"limit": 1})
         except (MCPError, TypeError):
             return JSONResponse({"fields": {"token": BAD_TOKEN}}, status_code=422)
-        if not TOOLS.keys() <= set(tools):
-            return JSONResponse({
-                "question": "Проверьте, что токен выдан для хакатона, и попробуйте ещё раз.",
-                "field": "token", "tools": tools,
-                "warnings": ["В магазине доступны не все девять инструментов хакатона."],
-            }, status_code=201)
 
         bot_username = None
         if form.telegram_bot_token:
@@ -213,16 +222,16 @@ def connect_router(service, model, password, public_origin):
                 return JSONResponse({"fields": {BOT_FIELD: BOT_BAD}}, status_code=422)
 
         id_ = "shop_" + uuid4().hex
-        known = form.model_dump(exclude={"token", "text", BOT_FIELD, "telegram_bot_mode"}, exclude_none=True)
-        specified = known.keys() & form.model_fields_set
-        warnings = [] if FISCAL <= specified else [RECEIPT_WARNING]
+        known = form.model_dump(
+            exclude={"token", "text", BOT_FIELD, "telegram_bot_mode", "workload_minutes"}, exclude_none=True,
+        )
 
-        def question(value, issues=warnings):
+        def question(value):
             value = value.replace(form.token, "[скрыто]")
             if form.telegram_bot_token:
                 value = value.replace(form.telegram_bot_token, "[скрыто]")
             return JSONResponse({
-                "question": value, "tools": tools, "warnings": issues,
+                "question": value, "tools": tools,
             }, status_code=201)
 
         active_model = getattr(service, "model", model)
@@ -244,21 +253,14 @@ def connect_router(service, model, password, public_origin):
         if token_in_rules(raw, form.token) or (form.telegram_bot_token and token_in_rules(raw, form.telegram_bot_token)):
             return question(BAD_TERMS)
 
-        rules = raw | known | {"id": id_, "demo_minutes": False}
-        fiscal_warnings = []
-        if rules.get("tax_system_code") is None:
-            fiscal_warnings.append("Для чека укажите систему налогообложения.")
-        if rules.get("vat_code") is None:
-            fiscal_warnings.append("Для чека укажите ставку НДС.")
-        if fiscal_warnings:
-            return question("Укажите данные для чека и подготовьте правила ещё раз.", fiscal_warnings)
+        rules = raw | known | {"id": id_, "demo_minutes": False, "workload_minutes": form.workload_minutes}
         try:
             shop = shop_rules(rules)
         except ValidationError as error:
             return question(price_error(error.errors(include_input=False), rules, form.text))
         if min(shop.slots) <= moscow_day(service.now()):
             return question("Какие свободные даты после сегодняшнего дня указать в календаре?")
-        shop_warnings(shop, raw, form.text, warnings)
+        warnings = shop_warnings(shop, raw, form.text)
         owner = secrets.token_urlsafe(32)
         with service.store.lock, service.store.db(write=True) as db:
             if is_token_used(db, form.token):
@@ -281,10 +283,14 @@ def connect_router(service, model, password, public_origin):
 
     @router.post("/api/connect/draft", status_code=201)
     async def draft(request: Request):
-        require_basic(request, password)
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > MAX_DRAFT_BYTES:
+                raise HTTPException(413, "Сократите запрос.")
+            raw.extend(chunk)
         try:
-            body = await request.json()
-        except ValueError:
+            body = json.loads(raw)
+        except (ValueError, RecursionError):
             return JSONResponse({"detail": BAD_FIELDS, "fields": {}}, status_code=422)
         try:
             origin = public_origin(request)
@@ -294,7 +300,6 @@ def connect_router(service, model, password, public_origin):
 
     @router.post("/api/connect/{id_}/confirm")
     def confirm(id_: str, request: Request):
-        require_basic(request, password)
         key = request.headers.get("x-seller-key", "")
         if not 20 <= len(key) <= 120:
             raise HTTPException(404, "Черновик не найден")

@@ -28,6 +28,7 @@ const toolLabels = {
   get_refunds_list: "Найти возврат",
   get_receipts: "Проверить чеки",
 };
+const workloadKinds = ["followup", "links", "reconciliations", "receipts", "reminders", "money_questions"];
 const currencies = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 0});
 const dates = new Intl.DateTimeFormat("ru-RU", {day: "numeric", month: "long", timeZone: "UTC"});
 const rub = amount => `${currencies.format(amount)} ₽`;
@@ -247,11 +248,15 @@ form.addEventListener("submit", async event => {
   if (kind === "gift") followupOffer.text = fields.offer_text.value;
   if (kind === "discount") followupOffer.percent = Number(fields.offer_percent.value);
   if (kind === "discount" || kind === "lock") followupOffer.days = Number(fields.offer_days.value);
+  const workloadMinutes = Object.fromEntries(workloadKinds.map(kind => {
+    const value = fields.namedItem(`workload_${kind}`).value;
+    return [kind, value === "" ? null : Number(value)];
+  }));
   const body = {
     token,
     text: fields.terms.value,
-    tax_system_code: fields.tax_system_code.value ? Number(fields.tax_system_code.value) : null,
-    vat_code: fields.vat_code.value ? Number(fields.vat_code.value) : null,
+    tax_system_code: Number(fields.tax_system_code.value),
+    vat_code: Number(fields.vat_code.value),
     payment_subject: "service",
     require_link_approval: fields.require_link_approval.checked,
     require_auto_approval: fields.require_auto_approval.checked,
@@ -262,6 +267,7 @@ form.addEventListener("submit", async event => {
     consultation_required: fields.consultation_required.checked,
     followup_hour: fields.followup_hour.value === "" ? null : Number(fields.followup_hour.value),
     followup_offer: followupOffer,
+    workload_minutes: workloadMinutes,
   };
   prepareButton.disabled = true;
   prepareButton.textContent = "Проверяем токен и составляем правила…";

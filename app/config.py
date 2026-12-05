@@ -60,6 +60,18 @@ class FollowupOffer(Rules):
         return self
 
 
+Minutes = Annotated[int, Field(strict=True, ge=0, le=1440)]
+
+
+class WorkloadMinutes(Rules):
+    followup: Minutes = 5
+    links: Minutes = 3
+    reconciliations: Minutes = 3
+    receipts: Minutes = 2
+    reminders: Minutes = 2
+    money_questions: Minutes = 7
+
+
 class Shop(Rules):
     id: Slug
     name: Name
@@ -87,6 +99,7 @@ class Shop(Rules):
     consultation_price_range: tuple[Money, Money] | None = None
     followup_hour: int = Field(default=11, ge=0, le=23)
     followup_offer: FollowupOffer = Field(default_factory=FollowupOffer)
+    workload_minutes: WorkloadMinutes = Field(default_factory=WorkloadMinutes)
     telegram_chat_id: Annotated[str, StringConstraints(pattern=r"^-?[1-9][0-9]{0,15}$")] | None = None
 
     @model_validator(mode="before")

@@ -23,7 +23,7 @@
     <header class="hero connect-hero">
       <div>
         <h1 class="h1">Подключить магазин</h1>
-        <p class="muted">Подключите бот клиники и проверьте правила оплаты для покупателей.</p>
+        <p class="muted">Введите MCP-токен магазина и условия оплаты.</p>
       </div>
     </header>
 
@@ -36,24 +36,7 @@
     <main>
       <div id="connect-layout" class="split">
         <div>
-          <form id="connect-form" novalidate>
-            <section class="connect-group" aria-labelledby="connect-channels">
-              <h2 class="h3" id="connect-channels">Где помощник отвечает</h2>
-              <h3 class="h3">Telegram-бот</h3>
-              <label class="label" for="connect-bot-mode">Способ подключения</label>
-              <select id="connect-bot-mode" name="telegram_bot_mode" class="field">
-                <option value="managed">Передать помощнику управление ботом</option>
-                <option value="external">Оставить ваш бот и добавить помощника через API</option>
-              </select>
-              <label class="label" for="connect-bot-token">Токен бота для покупателей</label>
-              <input id="connect-bot-token" class="field" name="telegram_bot_token" type="password"
-                     maxlength="256" autocomplete="new-password" aria-describedby="connect-telegram_bot_token-error">
-              <p class="err" id="connect-telegram_bot_token-error" hidden></p>
-              <details class="fold">
-                <summary>Если бота нет</summary>
-                <p class="muted">После подключения у вас будут ссылка на сайт, QR и код для вставки на свой сайт.</p>
-              </details>
-            </section>
+          <form id="connect-form" method="post" novalidate>
             <div class="connect-group">
               <h2 class="h3">Токен магазина</h2>
               <label class="label" for="connect-token">MCP-токен магазина</label>
@@ -80,8 +63,7 @@
                 <div>
                   <label class="label" for="connect-tax">Налогообложение</label>
                   <select id="connect-tax" name="tax_system_code" class="field" aria-describedby="connect-tax_system_code-error">
-                    <option value="">Выберите систему</option>
-                    <option value="1">Общая</option>
+                    <option value="1" selected>Общая</option>
                     <option value="2">УСН, доходы</option>
                     <option value="3">УСН, доходы минус расходы</option>
                     <option value="4">ЕНВД (исторический код)</option>
@@ -93,8 +75,7 @@
                 <div>
                   <label class="label" for="connect-vat">Ставка НДС</label>
                   <select id="connect-vat" name="vat_code" class="field" aria-describedby="connect-vat_code-error">
-                    <option value="">Выберите ставку</option>
-                    <option value="1">Без НДС</option>
+                    <option value="1" selected>Без НДС</option>
                     <option value="2">0%</option>
                     <option value="7">5%</option>
                     <option value="8">7%</option>
@@ -110,8 +91,24 @@
                   <p class="err" id="connect-vat_code-error" hidden></p>
                 </div>
               </div>
+              <p class="muted small">Проверьте значения для своего магазина перед подтверждением.</p>
               <a class="link small" href="https://yookassa.ru/developers/payment-acceptance/receipts/54fz/other-services/parameters-values">Подсказка ЮKassa по чекам</a>
             </div>
+            <details class="fold connect-group">
+              <summary>Где помощник отвечает</summary>
+              <div class="connect-options">
+                <label class="label" for="connect-bot-mode">Способ подключения Telegram-бота</label>
+                <select id="connect-bot-mode" name="telegram_bot_mode" class="field">
+                  <option value="managed">Передать помощнику управление ботом</option>
+                  <option value="external">Оставить ваш бот и добавить помощника через API</option>
+                </select>
+                <label class="label" for="connect-bot-token">Токен бота для покупателей</label>
+                <input id="connect-bot-token" class="field" name="telegram_bot_token" type="password"
+                       maxlength="256" autocomplete="new-password" aria-describedby="connect-telegram_bot_token-error">
+                <p class="err" id="connect-telegram_bot_token-error" hidden></p>
+                <p class="muted small">После подключения у вас будут ссылка на чат, QR и код для вставки на сайт.</p>
+              </div>
+            </details>
             <details class="fold connect-group">
               <summary>Подтверждения и уведомления</summary>
               <div class="connect-options">
@@ -126,6 +123,48 @@
                 <input id="connect-telegram" class="field" name="telegram_chat_id" pattern="-?[0-9]+" maxlength="24" autocomplete="off"
                        aria-describedby="connect-telegram_chat_id-error">
                 <p class="err" id="connect-telegram_chat_id-error" hidden></p>
+              </div>
+            </details>
+            <details class="fold connect-group">
+              <summary>Оценка времени администратора</summary>
+              <p class="muted small">Минуты на одно действие</p>
+              <div class="connect-pair">
+                <div>
+                  <label class="label" for="workload-followup">Сообщение после визита</label>
+                  <input id="workload-followup" name="workload_followup" class="field" type="number" min="0" max="1440" value="5"
+                         aria-describedby="connect-workload_followup-error">
+                  <p class="err" id="connect-workload_followup-error" hidden></p>
+                </div>
+                <div>
+                  <label class="label" for="workload-links">Ссылка на оплату</label>
+                  <input id="workload-links" name="workload_links" class="field" type="number" min="0" max="1440" value="3"
+                         aria-describedby="connect-workload_links-error">
+                  <p class="err" id="connect-workload_links-error" hidden></p>
+                </div>
+                <div>
+                  <label class="label" for="workload-reconciliations">Сверка оплаты</label>
+                  <input id="workload-reconciliations" name="workload_reconciliations" class="field" type="number" min="0" max="1440" value="3"
+                         aria-describedby="connect-workload_reconciliations-error">
+                  <p class="err" id="connect-workload_reconciliations-error" hidden></p>
+                </div>
+                <div>
+                  <label class="label" for="workload-receipts">Чек</label>
+                  <input id="workload-receipts" name="workload_receipts" class="field" type="number" min="0" max="1440" value="2"
+                         aria-describedby="connect-workload_receipts-error">
+                  <p class="err" id="connect-workload_receipts-error" hidden></p>
+                </div>
+                <div>
+                  <label class="label" for="workload-reminders">Напоминание</label>
+                  <input id="workload-reminders" name="workload_reminders" class="field" type="number" min="0" max="1440" value="2"
+                         aria-describedby="connect-workload_reminders-error">
+                  <p class="err" id="connect-workload_reminders-error" hidden></p>
+                </div>
+                <div>
+                  <label class="label" for="workload-money-questions">Разбор вопроса о платеже</label>
+                  <input id="workload-money-questions" name="workload_money_questions" class="field" type="number" min="0" max="1440" value="7"
+                         aria-describedby="connect-workload_money_questions-error">
+                  <p class="err" id="connect-workload_money_questions-error" hidden></p>
+                </div>
               </div>
             </details>
             <div class="connect-group">
