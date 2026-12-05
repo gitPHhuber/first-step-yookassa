@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 
 from demo import Demo, router
+from dialog import Dialog, chat_router
 from model import Model
 from service import HERE, Service, Store
 
@@ -32,6 +33,8 @@ def app_factory() -> FastAPI:
     app = FastAPI(title="Первый шаг", lifespan=lifespan)
     app.state.service = service
     app.state.model = service.model = Model(store)
+    app.state.dialog = Dialog(service, limit)
+    app.include_router(chat_router(app.state.dialog))
     if service.demo:
         app.state.demo = Demo(service)
         app.include_router(router(app.state.demo))
