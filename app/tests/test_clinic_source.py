@@ -75,15 +75,16 @@ class ClinicSourceTests(unittest.TestCase):
     def native_checkout(self, plan):
         opening = self.native(plan, 1)
         pay = self.button(opening, "Начать с 20 000 ₽")
-        prompt = self.native(plan, 2, callback=pay)
+        modes = self.native(plan, 2, callback=pay)
+        prompt = self.native(plan, 3, callback=self.button(modes, "Оплатить без сохранения карты"))
         self.assertEqual(prompt.status_code, 200, prompt.text)
         self.assertEqual(prompt.json()["messages"][-1]["contact_button"], "Отправить мой номер")
-        payment = self.native(plan, 3, phone="+12025550123")
+        payment = self.native(plan, 4, phone="+12025550123")
         self.assertEqual(payment.status_code, 200, payment.text)
         url = next(entity["url"] for message in payment.json()["messages"]
                    for entity in message.get("entities", []) if entity["type"] == "text_link")
         self.assertEqual(self.client.get(url).status_code, 200)
-        self.assertEqual(self.native(plan, 3, phone="+12025550123").json(), payment.json())
+        self.assertEqual(self.native(plan, 4, phone="+12025550123").json(), payment.json())
         return url
 
     def pay_native(self, plan):
@@ -302,10 +303,11 @@ class ClinicSourceTests(unittest.TestCase):
     def test_native_unknown_checkout_recovers_existing_pending_url_and_never_paid_url(self):
         plan = self.native_plan()
         callback = self.button(self.native(plan, 1), "Начать с 20 000 ₽")
-        self.assertEqual(self.native(plan, 2, callback=callback).status_code, 200)
+        modes = self.native(plan, 2, callback=callback)
+        self.assertEqual(self.native(plan, 3, callback=self.button(modes, "Оплатить без сохранения карты")).status_code, 200)
         with patch.object(TelegramDialog, "save_reply", side_effect=HTTPException(503, "local injected failure")):
-            self.assertEqual(self.native(plan, 3, phone="+12025550123").status_code, 503)
-        self.assertEqual(self.native(plan, 3, phone="+12025550123").status_code, 409)
+            self.assertEqual(self.native(plan, 4, phone="+12025550123").status_code, 503)
+        self.assertEqual(self.native(plan, 4, phone="+12025550123").status_code, 409)
         chat = self.row(plan["id"])["chat_id"]
 
         def urls(response):
@@ -313,14 +315,14 @@ class ClinicSourceTests(unittest.TestCase):
             return [button["url"] for message in response.json()["messages"]
                     for row in message.get("buttons", []) for button in row if "url" in button]
 
-        recovered, = urls(self.native(plan, 4))
-        self.assertEqual(urls(self.native(plan, 5, text="Проверьте оплату")), [recovered])
+        recovered, = urls(self.native(plan, 5))
+        self.assertEqual(urls(self.native(plan, 6, text="Проверьте оплату")), [recovered])
         self.assertEqual(self.client.post(recovered, data={"card": "4642", "save": "1"}).status_code, 303)
         self.stand.service.set_chat_time(chat, self.stand.service.now() + 5)
         self.stand.app.state.sales.tick(chat)
         self.assertEqual(self.dialog.get(chat)["received"], 20000)
-        self.assertEqual(urls(self.native(plan, 6)), [])
-        self.assertEqual(urls(self.native(plan, 7, text="Проверьте оплату")), [])
+        self.assertEqual(urls(self.native(plan, 7)), [])
+        self.assertEqual(urls(self.native(plan, 8, text="Проверьте оплату")), [])
         with self.stand.store.db() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 1)
@@ -352,7 +354,7 @@ class ClinicSourceTests(unittest.TestCase):
         chat = self.pay_native(plan)
         external.notify()
         self.assertEqual(fake.sent, [])
-        receipt = self.native(plan, 4, text="За что списали?")
+        receipt = self.native(plan, 5, text="За что списали?")
         self.assertEqual(receipt.status_code, 200, receipt.text)
         self.assertIn("20 000", json.dumps(receipt.json(), ensure_ascii=False))
         self.assertIn("чек", json.dumps(receipt.json(), ensure_ascii=False).lower())
@@ -367,7 +369,7 @@ class ClinicSourceTests(unittest.TestCase):
             db.execute("INSERT OR IGNORE INTO buyer_tg_events VALUES(?, 'history:0')", (old,))
         external.notify()
         self.assertEqual(fake.sent, [])
-        self.assertEqual(self.native(plan, 5).status_code, 200)
+        self.assertEqual(self.native(plan, 6).status_code, 200)
         with self.stand.store.db() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 1)
@@ -410,22 +412,22 @@ class ClinicSourceTests(unittest.TestCase):
         self.stand.service.set_chat_time(chat, now)
         with patch.object(self.stand.service, "now", return_value=now):
             self.assertEqual(self.web(plan).json(), {"id": chat, "shop": "quiet"})
-            self.assertEqual(self.native(plan, 4).status_code, 200)
-            answer = self.native(plan, 5, text="За что списали?")
+            self.assertEqual(self.native(plan, 5).status_code, 200)
+            answer = self.native(plan, 6, text="За что списали?")
             self.assertEqual(answer.status_code, 200, answer.text)
             self.assertIn("20 000", json.dumps(answer.json(), ensure_ascii=False))
             with self.assertRaises(HTTPException) as error:
                 self.dialog.open_plan("quiet", plan["id"], telegram_chat=42)
             self.assertEqual(error.exception.status_code, 404)
             self.assertEqual(self.web(plan, verified_telegram_chat="43").status_code, 404)
-            self.assertEqual(self.native(plan, 6, telegram_chat="43").status_code, 404)
+            self.assertEqual(self.native(plan, 7, telegram_chat="43").status_code, 404)
             self.assertEqual(self.client.get(plan["status_url"], headers=self.headers).json()["paid"], 20000)
             order = self.dialog.get(chat)["order_id"]
             with self.stand.store.db(write=True) as db:
                 self.stand.service.refunds._stop(db, order, close=True)
             with patch.object(self.stand.app.state.sales, "request_payment", side_effect=AssertionError("canceled plan payment")):
-                self.assertEqual(self.native(plan, 6, text="За что списали?").status_code, 200)
-                self.assertEqual(self.native(plan, 7, text="Хочу оплатить всё").status_code, 200)
+                self.assertEqual(self.native(plan, 7, text="За что списали?").status_code, 200)
+                self.assertEqual(self.native(plan, 8, text="Хочу оплатить всё").status_code, 200)
                 self.assertEqual(self.web(plan).json(), {"id": chat, "shop": "quiet"})
             self.assertEqual(self.dialog.get(chat)["plan_status"], "canceled")
         with self.stand.store.db() as db:
@@ -434,7 +436,7 @@ class ClinicSourceTests(unittest.TestCase):
         with self.stand.store.db(write=True) as db:
             db.execute("UPDATE treatment_plans SET expires=0 WHERE code=?", (plan["id"],))
         self.assertEqual(self.web(plan).status_code, 404)
-        self.assertEqual(self.native(plan, 6).status_code, 404)
+        self.assertEqual(self.native(plan, 7).status_code, 404)
 
     def test_expired_unclaimed_unpaid_and_pending_plans_cannot_resume(self):
         unopened = self.native_plan(external_id="unopened")
