@@ -3,6 +3,7 @@
 const get = id => document.getElementById("seller-" + id);
 const query = new URLSearchParams(location.search);
 const embedded = query.get("embed") === "1";
+const preview = query.get("demo") === "1";
 const chat = query.get("chat");
 const scope = chat ? "?" + new URLSearchParams({chat}) : "";
 const endpoint = "/api/seller";
@@ -77,6 +78,7 @@ function message(id, text = "") {
 
 async function request(path, data) {
   let response;
+  if (preview) path += (path.includes("?") ? "&" : "?") + "demo=1";
   try {
     response = await fetch(endpoint + path, data === undefined ? {cache: "no-store"} : {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
@@ -566,9 +568,9 @@ function render(data) {
   renderPlans(data);
   if (!embedded) {
     renderSecondary(data);
-    get("treatment-link").hidden = !!chat || !Object.keys(data.shops).length;
+    get("treatment-link").hidden = preview || !!chat || !Object.keys(data.shops).length;
     const telegramSection = get("telegram");
-    if (!chat && telegramSection.hidden && Object.keys(data.shops).length) {
+    if (!preview && !chat && telegramSection.hidden && Object.keys(data.shops).length) {
       showTelegramIntegration(telegramSection, null, data.shops);
     }
   }
@@ -609,6 +611,7 @@ if (isLogin) {
   document.body.classList.toggle("seller-embed", embedded);
   setupAssistant();
   get("heading").hidden = embedded;
+  get("switch").hidden = preview;
   get("switch").addEventListener("click", async event => {
     try {
       event.currentTarget.disabled = true;
@@ -624,7 +627,7 @@ if (isLogin) {
     refresh();
   });
   message("status", "Загружаем оплаты и планы…");
-  refresh().then(() => message("status"));
+  refresh().then(() => message("status", preview ? "В учебном входе действия выключены" : ""));
   setInterval(() => {
     if (!document.hidden && !changing && !loading && !document.activeElement?.closest("form[data-keep]")) {
       refresh();

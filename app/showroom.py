@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from dialog import Turn
-from http_policy import require_admin
+from http_policy import demo_view, require_admin
 from payments import LIVE_NAMES, Gateway
 from service import DAY, HERE, Service, add_months, at_ten, iso, moscow_day, rub
 from treatment import PlanDraft, issue_plan
@@ -75,6 +75,10 @@ class Showroom:
     @property
     def enabled(self):
         return self.scene_service is not None
+
+    def require_preview(self):
+        if not self.enabled or not self.service.public_demo_for("quiet"):
+            raise HTTPException(404, "Учебный показ недоступен")
 
     @property
     def chat_id(self):
@@ -340,12 +344,30 @@ class Showroom:
             notifier()
         return self.snapshot(follow=True)
 
-    def snapshot(self, follow=False):
+    def snapshot(self, follow=False, *, preview=False):
         if follow:
             chat = self.follow_chat()
             with self.service.chat_time(chat):
                 return self._snapshot(chat, "quiet", self.service, self.service.dialog)
-        return self._snapshot(self.chat_id, SHOW, self.scene_service, self.dialog)
+        chat = self.chat_id
+        result = self._snapshot(chat, SHOW, self.scene_service, self.dialog)
+        if preview:
+            result.update(telegram_url=None, telegram_username=None)
+            if chat:
+                result["view"] = self.dialog.get(chat)
+                result["view"].update(payment_url=None)
+            else:
+                stage = self.scene_service.shops[SHOW].stages[0]
+                first = self.scene_service.shops[SHOW].slots[0]
+                result["opening"] = {
+                    "patient": "Анна Соколова", "doctor": "Смирнов", "service": "имплантация",
+                    "total": stage.price + sum(part.price for part in stage.later),
+                    "stages": [{"name": stage.name, "date": first.isoformat()}, *(
+                        {"name": part.name, "date": add_months(first, part.months).isoformat()} for part in stage.later
+                    )],
+                }
+                result["plan_total"] = result["opening"]["total"]
+        return result
 
     def _snapshot(self, chat, shop_id, service, dialog):
         follow = shop_id == "quiet"
@@ -449,12 +471,18 @@ def show_router(showroom, password):
 
     @routes.get("/show", include_in_schema=False)
     def page(request: Request):
-        if showroom.enabled:
+        if demo_view(request):
+            showroom.require_preview()
+        elif showroom.enabled:
             require_admin(request, password)
         return FileResponse(HERE / "static" / "show.html")
 
     @routes.get("/api/show")
     def view(request: Request, follow: Literal["tg"] | None = None):
+        if demo_view(request):
+            showroom.require_preview()
+            with showroom.store.lock:
+                return showroom.snapshot(preview=True)
         if not showroom.enabled:
             raise HTTPException(404, "Показ доступен с учебным магазином")
         require_admin(request, password)

@@ -6,6 +6,11 @@ from fastapi import HTTPException, Request
 
 BASE_ERROR = "Укажите PUBLIC_BASE_URL в виде https://адрес без пути"
 BASIC_CHALLENGE = {"WWW-Authenticate": 'Basic realm="Seller"'}
+DEMO_READ_ONLY = "В учебном входе действия выключены"
+
+
+def demo_view(request: Request) -> bool:
+    return request.query_params.get("demo") == "1"
 
 
 def validate_origin(value: str) -> str:

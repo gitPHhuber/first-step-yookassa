@@ -1,0 +1,71 @@
+from urllib.parse import parse_qs, urlsplit
+
+from tests.stand import AUTH, Stand
+from treatment import PlanDraft, issue_plan
+
+
+def test_home_shop_bot_and_browser_plan():
+    with Stand(consultation=True) as stand:
+        stand.service.buyer_username = lambda shop: "configured_clinic_bot" if shop == "quiet" else None
+        page = stand.client.get("/")
+        assert page.status_code == 200
+        assert "https://t.me/configured_clinic_bot?start=demo" in page.text
+        assert "Тот же путь на сайте" in page.text
+        assert "buyer.js" not in page.text
+        assert stand.client.get("/static/fonts/GolosText.woff2").content.startswith(b"wOF2")
+        example = stand.client.post("/api/chats", json={"shop": "quiet", "public_demo": True})
+        assert example.status_code == 201
+        assert example.json()["issued_plan"]["demo"] is True
+        assert example.json()["plan"]["total"] == 340_000
+        assert stand.client.post("/api/chats", json={"shop": "warm", "public_demo": True}).status_code == 404
+
+        plan = issue_plan(stand.service, "quiet", PlanDraft(
+            patient="Личный пациент", doctor="Смирнов", service="имплантация", total=340_000,
+            stages=[{"name": "Операция", "date": "2027-03-10"}, {"name": "Коронки", "date": "2027-06-10"}],
+        ))
+        link = f"/?shop=quiet&start={plan['code']}"
+        assert "buyer.js" in stand.client.get(link).text
+        params = parse_qs(urlsplit(link).query)
+        personal = stand.client.post("/api/chats", json={key: values[0] for key, values in params.items()})
+        assert personal.status_code == 201
+        assert personal.json()["issued_plan"]["patient"] == "Личный пациент"
+        assert not personal.json()["issued_plan"].get("demo")
+        assert "buyer.js" in stand.client.get("/?chat=" + personal.json()["id"]).text
+
+
+def test_demo_office_reads_only_showroom_and_rejects_all_writes():
+    with Stand(consultation=True) as stand:
+        assert stand.client.get("/seller").status_code == 401
+        assert stand.client.get("/show").status_code == 401
+        assert stand.client.get("/seller?demo=1").status_code == 200
+        assert stand.client.get("/show?demo=1").status_code == 200
+        cold = stand.client.get("/api/show?demo=1").json()
+        assert cold["opening"]["total"] == 340_000
+        assert cold["chat_id"] is None
+        started = stand.client.post("/api/show", json={"action": "reset"}, auth=AUTH)
+        assert started.status_code == 200
+        chat = started.json()["chat_id"]
+        snapshot = stand.client.get("/api/show?demo=1&follow=tg")
+        assert snapshot.status_code == 200
+        assert snapshot.json()["chat_id"] == chat
+        assert snapshot.json()["follow"] is None
+        assert snapshot.json()["telegram_url"] is None
+
+        preview = stand.client.get("/api/seller?demo=1&shop=quiet")
+        assert preview.status_code == 200
+        assert set(preview.json()["shops"]) == {"show-room"}
+        assert stand.client.get("/api/chats/" + chat).status_code == 401
+        assert stand.client.get("/api/seller/treatment/quiet?demo=1").status_code == 401
+        for path, body in (
+            ("/api/show", {"action": "reset", "chat": chat}),
+            ("/api/seller/workload/quiet", {"followup": 10}),
+            ("/api/seller/session/clear", {}),
+            (f"/api/chats/{chat}/messages", {"text": "Стоп"}),
+            ("/demo/reset", {}),
+        ):
+            blocked = stand.client.post(path + "?demo=1", json=body)
+            assert blocked.status_code == 403
+            assert blocked.json()["detail"] == "В учебном входе действия выключены"
+        assert stand.client.get("/api/show?demo=1").json()["chat_id"] == chat
+        assert stand.client.get("/api/seller", auth=AUTH).status_code == 200
+        assert stand.client.post("/api/show", json={"action": "reset", "chat": chat}, auth=AUTH).status_code == 200
