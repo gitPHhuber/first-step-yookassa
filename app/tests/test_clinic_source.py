@@ -101,7 +101,8 @@ class ClinicSourceTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs):
                 self.assertEqual(self.client.get(path, **kwargs).status_code, 401)
         expected = {"shop": "quiet", "sandbox": True, "clinic_followup": True,
-                    "verified_telegram_chat": True, "clinic_web_chat": True, "native_telegram": True}
+                    "verified_telegram_chat": True, "clinic_web_chat": True, "native_telegram": True,
+                    "native_notifications": True}
         self.assertEqual(self.client.get(path, headers=self.headers).json(), expected)
         self.stand.service.demo = False
         self.stand.service.showroom.live = False

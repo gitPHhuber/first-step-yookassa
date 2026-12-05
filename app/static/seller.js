@@ -320,7 +320,7 @@ function refundTask(data, item, secondary) {
 
 function renderQueue(data) {
   const refunds = data.refunds.filter(item => item.status === "proposed");
-  const handoffs = data.handoffs.filter(row => row.reviewable && row.reviewed_at == null);
+  const handoffs = data.handoffs.filter(row => (row.reviewable || row.needs_response) && row.reviewed_at == null);
   const waiting = data.orders.filter(order => order.waiting_for_link && order.decline_summary);
   const count = refunds.length + data.approvals.length + handoffs.length + waiting.length;
   get("queue-count").textContent = price.format(count);
@@ -354,7 +354,9 @@ function renderQueue(data) {
       const description = [plan?.service || order?.name, order ? rub(order.amount) : "", at(item.created),
         item.reason, item.detail].filter(Boolean).join(" · ");
       row.append(details(patientName(plan), description),
-        el("span"), button("Отметить проверенным", "/handoffs/" + item.id + "/review" + scope, {}, "Отмечено проверенным.", rows.length > 0));
+        el("span"), button(item.needs_response ? "Вопрос разобран" : "Отметить проверенным",
+          "/handoffs/" + item.id + "/review" + scope, item.needs_response ? {version: item.review_version} : {},
+          item.needs_response ? "Вопрос отмечен разобранным." : "Отмечено проверенным.", rows.length > 0));
       rows.push(row);
     }
     for (const order of waiting) rows.push(el("li", order.decline_summary));
@@ -645,9 +647,10 @@ function renderSecondary(data) {
     const refunds = data.refunds.filter(item => item.status !== "proposed").map(item => details(
       `${shopName(data, item.shop)} · ${rub(item.amount / 100)} · ${refundStates[item.status] || "На проверке"}`,
       item.explanation || "Расчёт возврата"));
-    const handoffs = data.handoffs.filter(item => !item.reviewable || item.reviewed_at != null).map(item =>
+    const handoffs = data.handoffs.filter(item => !(item.reviewable || item.needs_response) || item.reviewed_at != null).map(item =>
       details(item.payment_summary || item.reason,
-        [item.detail, at(item.created), item.reviewed_at != null ? "Проверено" : ""].filter(Boolean).join(" · ")));
+        [item.detail, at(item.created), item.reviewed_at != null ?
+          (item.needs_response ? "Вопрос разобран" : "Проверено") : ""].filter(Boolean).join(" · ")));
     return [list([...refunds, ...handoffs])];
   });
   update("objections", data.objections, () => {
