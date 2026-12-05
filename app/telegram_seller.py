@@ -127,13 +127,14 @@ class TelegramError(Exception):
 
 
 class TelegramTransport:
-    def __init__(self, token: str):
+    def __init__(self, token: str, *, timeout: float = 14):
         if not re.fullmatch(r"[0-9]+:[a-zA-Z0-9_-]+", token):
             raise TelegramError("Укажите токен Telegram")
         self._token = token
+        self._timeout = timeout
 
     def __call__(self, method: str, payload: dict):
-        connection = HTTPSConnection("api.telegram.org", timeout=14)
+        connection = HTTPSConnection("api.telegram.org", timeout=self._timeout)
         try:
             connection.request(
                 "POST", f"/bot{self._token}/{method}", json.dumps(payload).encode(),

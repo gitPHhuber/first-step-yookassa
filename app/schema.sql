@@ -84,3 +84,8 @@ CREATE TABLE IF NOT EXISTS demo_operations (
 CREATE TABLE IF NOT EXISTS demo_card (
     id INTEGER PRIMARY KEY CHECK(id=1), declines INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS buyer_tg_bots (
+    shop TEXT PRIMARY KEY REFERENCES merchants(id), token TEXT NOT NULL, username TEXT NOT NULL,
+    origin TEXT
+);

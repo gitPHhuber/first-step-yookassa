@@ -30,6 +30,7 @@ class Stand:
             "SELLER_PASSWORD": AUTH[1], "YOOKASSA_DEMO": "1", "DEMO_START_DATE": "2027-03-01",
             "DATABASE_PATH": str(self.db), "PORT": str(port), "YOOKASSA_MCP_URL": "",
             "YOOKASSA_MCP_TOKEN": "", "YOOKASSA_MCP_TOKENS": "{}", "SELLER_TG_BOT_TOKEN": "",
+            "BUYER_TG_BOT_TOKEN": "",
             "PUBLIC_BASE_URL": "", "YOOKASSA_RECEIPT_PAYMENT_MODE": "",
         }
         try:

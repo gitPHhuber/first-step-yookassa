@@ -235,6 +235,7 @@ form.addEventListener("submit", async event => {
     require_auto_approval: fields.require_auto_approval.checked,
     large_payment_rub: Number(fields.large_payment_rub.value),
     telegram_chat_id: fields.telegram_chat_id.value || null,
+    telegram_bot_token: fields.telegram_bot_token.value || null,
   };
   prepareButton.disabled = true;
   prepareButton.textContent = "Проверяем токен и составляем правила…";
@@ -303,6 +304,10 @@ function showReady(result, owner) {
   byId("ready-iframe").value = `<iframe src="${embed.href}" title="Чат оплаты" width="100%" height="740"></iframe>`;
   byId("ready-owner").value = owner;
   byId("ready-seller").href = result.seller_path;
+  const botLink = byId("ready-telegram");
+  if (result.telegram_url) botLink.href = result.telegram_url;
+  else botLink.removeAttribute("href");
+  botLink.hidden = !result.telegram_url;
   renderQr(chat.href);
   verifiedToken = "";
   draft = null;

@@ -241,3 +241,40 @@ class ConnectTests(unittest.TestCase):
             tag = re.search(r'<details\b[^>]*id="connect-tools"[^>]*>', page)
             self.assertIsNotNone(tag)
             self.assertNotRegex(tag.group(), r"\bopen\b")
+
+    def test_optional_buyer_bot_is_verified_and_started_only_on_confirm(self):
+        token = "123456789:TRAINING_BUYER_TOKEN"
+        model = RecordedConnect()
+        starts = []
+        profile = {"id": 123456789, "is_bot": True, "username": "firststep_test_bot"}
+        with Stand(model) as stand, patch("connect.TelegramTransport") as transport:
+            stand.app.state.public_base_url = "https://pay.example.test"
+            stand.service.start_buyer_bot = lambda *args: starts.append(args)
+            transport.return_value.return_value = profile
+            response = send_draft(stand, telegram_bot_token=token)
+            self.assertEqual(response.status_code, 201)
+            self.assertNotIn(token, response.text)
+            self.assertNotIn("telegram_bot_token", model.calls[0][2])
+            transport.return_value.assert_called_once_with("getMe", {})
+            self.assertEqual(starts, [])
+            value = response.json()
+            confirmed = confirm(stand, value)
+            self.assertEqual(confirmed.json()["telegram_url"], "https://t.me/firststep_test_bot")
+            self.assertEqual(starts, [(value["id"], token, "https://pay.example.test")])
+            duplicate = send_draft(stand, token="training-alternative-store", telegram_bot_token=token)
+            self.assertEqual(duplicate.status_code, 409)
+            self.assertNotIn(token, duplicate.text)
+            self.assertEqual(len(merchant_rows(stand)), 1)
+
+    def test_invalid_buyer_bot_does_not_save_credentials(self):
+        token = "123456789:TRAINING_BUYER_TOKEN"
+        with Stand(RecordedConnect()) as stand, patch("connect.TelegramTransport") as transport:
+            stand.app.state.public_base_url = "https://pay.example.test"
+            transport.return_value.return_value = {"is_bot": False}
+            response = send_draft(stand, telegram_bot_token=token)
+            self.assertEqual(response.status_code, 422)
+            self.assertIn("telegram_bot_token", response.json()["fields"])
+            self.assertNotIn(token, response.text)
+            self.assertEqual(merchant_rows(stand), [])
+            with stand.store.db() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM buyer_tg_bots").fetchone()[0], 0)

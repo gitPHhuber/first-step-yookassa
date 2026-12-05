@@ -23,6 +23,7 @@ from refunds import Refunds
 from seller import Scope, seller_router, seller_view
 from service import HERE, Service, Store
 from showroom import Showroom, show_router
+from telegram_buyer import TelegramBuyer
 from telegram_seller import TelegramSeller, TelegramTransport, seller_destinations
 
 
@@ -54,6 +55,12 @@ def app_factory(*, interval: float = 5) -> FastAPI:
 
     tg_token = os.getenv("SELLER_TG_BOT_TOKEN", "").strip()
     tg_ids = env_dict("SELLER_TG_CHAT_IDS", value_type=int)
+    buyer_tg_token = os.getenv("BUYER_TG_BOT_TOKEN", "").strip()
+    if buyer_tg_token and not origin.startswith("https://"):
+        raise ValueError("Для бота покупателя нужен PUBLIC_BASE_URL с HTTPS")
+    if buyer_tg_token and buyer_tg_token == tg_token:
+        raise ValueError("Для покупателя и продавца нужны разные боты Telegram")
+    service.buyer_reserved_tokens = tuple(token for token in (buyer_tg_token, tg_token) if token)
 
     worker = RecoveryWorker(service)
     service.refunds = Refunds(service, worker)
@@ -80,6 +87,32 @@ def app_factory(*, interval: float = 5) -> FastAPI:
             service.initialize()
             showroom.initialize()
             worker.restore_declines()
+            buyer_tasks = {}
+            closing = False
+            loop = asyncio.get_running_loop()
+
+            def run_buyer_bot(shop, token, base):
+                if closing or shop in buyer_tasks:
+                    return
+                bot = TelegramBuyer(app.state.dialog, shop, base, TelegramTransport(token, timeout=30))
+                bot.initialize()
+                buyer_tasks[shop] = asyncio.create_task(bot.run())
+
+            def start_buyer_bot(shop, token, base):
+                loop.call_soon_threadsafe(run_buyer_bot, shop, token, base)
+
+            with store.db() as db:
+                configured_bots = db.execute(
+                    "SELECT b.shop,b.token,b.origin FROM buyer_tg_bots b JOIN merchants m ON m.id=b.shop "
+                    "WHERE m.enabled=1 AND b.origin IS NOT NULL"
+                ).fetchall()
+            configured_tokens = [bot["token"] for bot in configured_bots] + list(service.buyer_reserved_tokens)
+            if len(set(configured_tokens)) != len(configured_tokens):
+                raise ValueError("У каждого магазина и назначения должен быть свой бот Telegram")
+            if buyer_tg_token and "quiet" not in service.shops:
+                raise ValueError("Подключите магазин «Тихий берег» для бота из окружения")
+            service.start_buyer_bot = start_buyer_bot
+
             telegram_task = None
             if tg_token:
                 telegram = TelegramSeller(
@@ -93,9 +126,19 @@ def app_factory(*, interval: float = 5) -> FastAPI:
             stop = asyncio.Event()
             task = asyncio.create_task(run_worker(worker, stop, interval)) if interval > 0 else None
             try:
+                if buyer_tg_token:
+                    run_buyer_bot("quiet", buyer_tg_token, origin)
+                for bot in configured_bots:
+                    run_buyer_bot(bot["shop"], bot["token"], bot["origin"])
                 yield
             finally:
+                closing = True
+                service.start_buyer_bot = None
                 stop.set()
+                for buyer_task in buyer_tasks.values():
+                    buyer_task.cancel()
+                if buyer_tasks:
+                    await asyncio.gather(*buyer_tasks.values(), return_exceptions=True)
                 if telegram_task:
                     telegram_task.cancel()
                     with suppress(asyncio.CancelledError):

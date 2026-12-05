@@ -14,12 +14,17 @@ from model import ModelLimit
 from payments import TOOLS, Gateway, MCPError
 from seller import owner_digest, require_basic, set_seller_cookie
 from service import CARD_DAY, moscow_day, rub
+from telegram_seller import TelegramError, TelegramTransport
 
 TOKEN_BUSY = "Этот токен уже подключён к магазину."
 BAD_TOKEN = "Не удалось проверить токен. Убедитесь, что он выдан для хакатона."
 BAD_TERMS = "Помощник не смог разобрать прайс. Укажите каждую услугу отдельной строкой и повторите."
 BAD_FIELDS = "Проверьте заполненные поля"
 RECEIPT_WARNING = "Проверьте, что для чека указаны система налогообложения и ставка НДС."
+BOT_FIELD = "telegram_bot_token"
+BOT_BUSY = "Этот бот уже подключён."
+BOT_BAD = "Не удалось проверить токен бота Telegram."
+BOT_HTTPS = "Для бота покупателя укажите публичный HTTPS-адрес сервиса."
 FISCAL = {"tax_system_code", "vat_code", "payment_subject"}
 PERCENT_REFUND = re.compile(r"(?:возврат|отмен|удерж)[^.!?\n]{0,100}?\d+\s*(?:%|процент)", re.I)
 TOOL_NAME = re.compile(r"[a-zA-Z0-9_-]{1,100}")
@@ -36,6 +41,9 @@ class Draft(BaseModel):
     require_link_approval: bool = False
     require_auto_approval: bool = False
     large_payment_rub: Annotated[int, Field(strict=True, ge=1, le=1_000_000_000)] = 100_000
+    telegram_bot_token: Annotated[
+        str, StringConstraints(min_length=12, max_length=256, pattern=r"^[0-9]+:[a-zA-Z0-9_-]+$")
+    ] | None = None
     telegram_chat_id: Annotated[str, StringConstraints(pattern=r"^-?[1-9][0-9]{0,15}$")] | None = None
 
 
@@ -58,6 +66,8 @@ def error_fields(errors: list[dict]) -> dict[str, str]:
             fields[name] = "Проверьте данные для чека."
         elif name == "large_payment_rub":
             fields[name] = "Укажите целую сумму от 1 до 1 000 000 000 ₽."
+        elif name == BOT_FIELD:
+            fields[name] = "Вставьте токен бота целиком."
         elif name == "telegram_chat_id":
             fields[name] = "Укажите номер чата Telegram цифрами."
     return fields
@@ -128,7 +138,15 @@ def connect_router(service, model, password, public_origin):
         require_basic(request, password)
         return FileResponse(Path(__file__).with_name("static") / "connect.html", media_type="text/html")
 
-    def prepare(body):
+    def bot_used(db, token, exclude=None):
+        if token in getattr(service, "buyer_reserved_tokens", ()):
+            return True
+        return db.execute(
+            "SELECT 1 FROM buyer_tg_bots b JOIN merchants m ON m.id=b.shop "
+            "WHERE m.enabled=1 AND b.token=? AND b.shop<>?", (token, exclude or ""),
+        ).fetchone() is not None
+
+    def prepare(body, base_origin):
         try:
             form = Draft.model_validate(body)
         except ValidationError as error:
@@ -138,7 +156,7 @@ def connect_router(service, model, password, public_origin):
         with service.store.lock, service.store.db() as db:
             if is_token_used(db, form.token):
                 return JSONResponse({"fields": {"token": TOKEN_BUSY}}, status_code=409)
-        if form.token in form.text:
+        if form.token in form.text or (form.telegram_bot_token and form.telegram_bot_token in form.text):
             return JSONResponse(
                 {"fields": {"terms": "Удалите токен из прайса. Для него есть отдельное поле."}}, status_code=422
             )
@@ -157,14 +175,34 @@ def connect_router(service, model, password, public_origin):
                 "warnings": ["В магазине доступны не все девять инструментов хакатона."],
             }, status_code=201)
 
+        bot_username = None
+        if form.telegram_bot_token:
+            if not base_origin.startswith("https://"):
+                return JSONResponse({"fields": {BOT_FIELD: BOT_HTTPS}}, status_code=422)
+            with service.store.lock, service.store.db() as db:
+                if bot_used(db, form.telegram_bot_token):
+                    return JSONResponse({"fields": {BOT_FIELD: BOT_BUSY}}, status_code=409)
+            try:
+                profile = TelegramTransport(form.telegram_bot_token)("getMe", {})
+                if not isinstance(profile, dict) or profile.get("is_bot") is not True:
+                    raise TelegramError(BOT_BAD)
+                bot_username = profile.get("username")
+                if not isinstance(bot_username, str) or not re.fullmatch(r"[a-zA-Z0-9_]{5,32}", bot_username):
+                    raise TelegramError(BOT_BAD)
+            except TelegramError:
+                return JSONResponse({"fields": {BOT_FIELD: BOT_BAD}}, status_code=422)
+
         id_ = "shop_" + uuid4().hex
-        known = form.model_dump(exclude={"token", "text"}, exclude_none=True)
+        known = form.model_dump(exclude={"token", "text", BOT_FIELD}, exclude_none=True)
         specified = known.keys() & form.model_fields_set
         warnings = [] if FISCAL <= specified else [RECEIPT_WARNING]
 
         def question(value, issues=warnings):
+            value = value.replace(form.token, "[скрыто]")
+            if form.telegram_bot_token:
+                value = value.replace(form.telegram_bot_token, "[скрыто]")
             return JSONResponse({
-                "question": value.replace(form.token, "[скрыто]"), "tools": tools, "warnings": issues,
+                "question": value, "tools": tools, "warnings": issues,
             }, status_code=201)
 
         active_model = getattr(service, "model", model)
@@ -183,7 +221,7 @@ def connect_router(service, model, password, public_origin):
             if not isinstance(value, str) or not 5 <= len(value.strip()) <= 280:
                 return question(BAD_TERMS)
             return question(value.strip())
-        if token_in_rules(raw, form.token):
+        if token_in_rules(raw, form.token) or (form.telegram_bot_token and token_in_rules(raw, form.telegram_bot_token)):
             return question(BAD_TERMS)
 
         rules = raw | known | {"id": id_, "demo_minutes": False}
@@ -205,10 +243,17 @@ def connect_router(service, model, password, public_origin):
         with service.store.lock, service.store.db(write=True) as db:
             if is_token_used(db, form.token):
                 return JSONResponse({"fields": {"token": TOKEN_BUSY}}, status_code=409)
+            if bot_username and bot_used(db, form.telegram_bot_token):
+                return JSONResponse({"fields": {BOT_FIELD: BOT_BUSY}}, status_code=409)
             db.execute(
                 "INSERT INTO merchants (id,settings,token,owner_hash,enabled) VALUES (?,?,?,?,0)",
                 (id_, shop.model_dump_json(), form.token, owner_digest(owner)),
             )
+            if bot_username:
+                db.execute(
+                    "INSERT INTO buyer_tg_bots(shop,token,username,origin) VALUES(?,?,?,?)",
+                    (id_, form.telegram_bot_token, bot_username, base_origin),
+                )
         return JSONResponse({
             "rules": shop.model_dump(mode="json"), "id": id_, "owner": owner, "tools": tools, "warnings": warnings,
         }, status_code=201)
@@ -220,7 +265,11 @@ def connect_router(service, model, password, public_origin):
             body = await request.json()
         except ValueError:
             return JSONResponse({"detail": BAD_FIELDS, "fields": {}}, status_code=422)
-        return await run_in_threadpool(prepare, body)
+        try:
+            origin = public_origin(request)
+        except ValueError:
+            raise HTTPException(400, "Проверьте адрес сервиса") from None
+        return await run_in_threadpool(prepare, body, origin)
 
     @router.post("/api/connect/{id_}/confirm")
     def confirm(id_: str, request: Request):
@@ -245,13 +294,21 @@ def connect_router(service, model, password, public_origin):
                     raise HTTPException(409, "Подготовьте правила ещё раз") from None
                 if not row["enabled"] and min(shop.slots) <= moscow_day(service.now()):
                     raise HTTPException(409, "Свободные даты изменились. Подготовьте правила ещё раз.")
+                bot = db.execute("SELECT * FROM buyer_tg_bots WHERE shop=?", (id_,)).fetchone()
+                if bot and bot_used(db, bot["token"], exclude=id_):
+                    raise HTTPException(409, BOT_BUSY)
                 db.execute("UPDATE merchants SET enabled=1 WHERE id=?", (id_,))
             service.tokens[id_] = row["token"]
             service.shops[id_] = shop
 
         chat_path = f"/?shop={id_}"
         embed_path = f"/embed?shop={id_}"
+        if bot:
+            start_bot = getattr(service, "start_buyer_bot", None)
+            if start_bot:
+                start_bot(id_, bot["token"], bot["origin"])
         response = JSONResponse({
+            **({"telegram_url": f"https://t.me/{bot['username']}"} if bot else {}),
             "chat_path": chat_path, "embed_path": embed_path, "seller_path": "/seller",
             "chat_url": origin + chat_path, "embed_url": origin + embed_path,
         })

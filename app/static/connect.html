@@ -105,6 +105,10 @@
                 <input id="connect-telegram" class="field" name="telegram_chat_id" pattern="-?[0-9]+" maxlength="24" autocomplete="off"
                        aria-describedby="connect-telegram_chat_id-error">
                 <p class="err" id="connect-telegram_chat_id-error" hidden></p>
+                <label class="label" for="connect-bot-token">Токен бота Telegram для покупателей</label>
+                <input id="connect-bot-token" class="field" name="telegram_bot_token" type="password"
+                       maxlength="256" autocomplete="new-password" aria-describedby="connect-telegram_bot_token-error">
+                <p class="err" id="connect-telegram_bot_token-error" hidden></p>
               </div>
             </details>
             <button type="submit" class="btn" id="prepare-rules">Подготовить правила</button>
@@ -137,6 +141,7 @@
               <div>
                 <h3 class="h3">Ссылка на чат</h3>
                 <a class="link" id="ready-chat" href="/"></a>
+                <p><a class="link" id="ready-telegram" hidden>Открыть бот Telegram</a></p>
                 <p class="muted">Отправьте покупателю ссылку или предложите навести камеру на QR-код.</p>
                 <p class="err" id="qr-error" hidden>QR-код не удалось подготовить. Ссылка на чат готова.</p>
               </div>
