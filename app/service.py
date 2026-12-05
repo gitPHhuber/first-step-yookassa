@@ -1,0 +1,216 @@
+import calendar
+import fcntl
+import json
+import os
+import sqlite3
+import time
+from collections import defaultdict
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from threading import RLock
+from zoneinfo import ZoneInfo
+
+from config import Shop, load_shops, shop_rules, shop_tokens
+
+MOSCOW = ZoneInfo("Europe/Moscow")
+DAY = timedelta(days=1)
+CARD_DAY = 350_000
+CARD_MONTH = 700_000
+HERE = Path(__file__).resolve().parent
+
+
+def rub(amount: int) -> str:
+    return f"{amount:,}".replace(",", " ") + " ₽"
+
+
+def iso(stamp: float) -> str:
+    return datetime.fromtimestamp(stamp, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def moscow_day(stamp: float) -> date:
+    return datetime.fromtimestamp(stamp, MOSCOW).date()
+
+
+def at_ten(day: date) -> float:
+    return datetime(day.year, day.month, day.day, 10, tzinfo=MOSCOW).timestamp()
+
+
+def quote(shop: Shop, stage: str, amount: int | None = None) -> dict:
+    selected = next((item for item in shop.stages if item.id == stage), None)
+    if selected is None:
+        return {"allowed": False, "reason": "Этот этап нельзя оплатить отдельно."}
+    paid = selected.minimum if amount is None else amount
+    if type(paid) is not int or not selected.minimum <= paid <= selected.price:
+        return {
+            "allowed": False,
+            "reason": f"За {selected.name.lower()} можно внести от {rub(selected.minimum)} до {rub(selected.price)}.",
+        }
+    parts = [{
+        "name": selected.name, "price": selected.price, "remaining": selected.price - paid,
+        "when": selected.remainder_due,
+    }]
+    parts.extend({
+        "name": part.name, "price": part.price, "remaining": part.price, "months": part.months,
+        "when": f"Через {part.months} мес. после первого этапа",
+    } for part in selected.later)
+    return {
+        "allowed": True, "stage": selected.id, "name": selected.name, "now": paid,
+        "total": sum(p["price"] for p in parts), "remaining": sum(p["remaining"] for p in parts),
+        "minimum": selected.minimum, "parts": parts, "currency": "RUB",
+    }
+
+
+def add_months(day: date, months: int) -> date:
+    year, month = divmod(day.year * 12 + day.month - 1 + months, 12)
+    return date(year, month + 1, min(day.day, calendar.monthrange(year, month + 1)[1]))
+
+
+def schedule(shop: Shop, offer: dict, slot: date, now: float) -> list[dict]:
+    stages = []
+    for index, part in enumerate(offer["parts"]):
+        if part["remaining"]:
+            day = add_months(slot, part.get("months", 0))
+            name = part["name"] if index else f"Остаток за этап «{part['name']}»"
+            stages.append({
+                "stage_index": index, "name": name, "service_day": day.isoformat(),
+                "amount": part["remaining"], "split": False,
+            })
+    if shop.demo_minutes:
+        return [dict(part, seq=i, due=now + 120 * i) for i, part in enumerate(stages, 1)]
+    parts = []
+    occupied = set()
+    months = defaultdict(int)
+    for stage in reversed(stages):
+        day = date.fromisoformat(stage["service_day"]) - timedelta(days=shop.lead_days)
+        remaining = stage["amount"]
+        pieces = []
+        while remaining:
+            month = day.year, day.month
+            available = CARD_MONTH - months[month]
+            if not available:
+                day = day.replace(day=1) - DAY
+                continue
+            if day not in occupied:
+                amount = min(remaining, CARD_DAY, available)
+                occupied.add(day)
+                months[month] += amount
+                remaining -= amount
+                pieces.append(dict(stage, due=at_ten(day), amount=amount))
+            day -= DAY
+        parts.extend(dict(piece, split=len(pieces) > 1) for piece in pieces)
+    return [dict(part, seq=i) for i, part in enumerate(sorted(parts, key=lambda p: p["due"]), 1)]
+
+
+class Store:
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = RLock()
+
+    @contextmanager
+    def ownership(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(f"{self.path}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("Эта база уже открыта другим экземпляром сервиса") from None
+            yield
+        finally:
+            os.close(fd)
+
+    @contextmanager
+    def db(self, *, write=False):
+        conn = sqlite3.connect(self.path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys=ON")
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def initialize(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+        os.close(fd)
+        with self.db() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript((HERE / "schema.sql").read_text())
+        with self.db(write=True) as db:
+            for table, additions in MIGRATIONS.items():
+                existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+                for name, definition in additions.items():
+                    if name not in existing:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+
+MIGRATIONS = {
+    "plans": {"first_mode": "TEXT NOT NULL DEFAULT 'first'", "card_last4": "TEXT", "auto_disabled": "INTEGER NOT NULL DEFAULT 0"},
+    "installments": {"stage_confirmed": "INTEGER NOT NULL DEFAULT 0", "stage_confirmed_at": "REAL",
+                     "stage_index": "INTEGER", "reminded_at": "REAL"},
+    "mandates": {"consent_text": "TEXT"},
+    "refunds": {"calculation": "TEXT"},
+    "handoffs": {"reviewed_at": "REAL", "detail": "TEXT"},
+    "attempts": {"description": "TEXT", "mandate_id": "INTEGER REFERENCES mandates(id)"},
+    "orders": {"approval_needed": "TEXT"},
+    "clock": {"origin": "REAL"},
+    "model_usage": {"created": "REAL", "reserved_microrub": "INTEGER NOT NULL DEFAULT 0",
+                    "cost_usd": "TEXT", "cost_rub": "TEXT"},
+    "demo_operations": {"tenant": "TEXT NOT NULL DEFAULT ''", "card_last4": "TEXT"},
+    "mcp_log": {"repeats": "INTEGER NOT NULL DEFAULT 1", "last_at": "REAL"},
+}
+
+
+class Service:
+    def __init__(self, store: Store, demo: bool, start: str = ""):
+        self.store = store
+        self.demo = demo
+        self.start = start
+        self.tokens = shop_tokens(demo)
+        self.shops = load_shops(HERE / "shops")
+        self.elapsed_since = time.monotonic() - time.time()
+
+    def now(self) -> float:
+        current = time.monotonic() - self.elapsed_since
+        if self.demo:
+            with self.store.db() as db:
+                row = db.execute("SELECT stamp,origin FROM clock WHERE id=1").fetchone()
+            if row:
+                return row["stamp"] + max(0, current - (row["origin"] or current))
+        return current
+
+    def initialize(self):
+        self.store.initialize()
+        if self.demo and self.start:
+            try:
+                stamp = at_ten(date.fromisoformat(self.start))
+            except ValueError:
+                raise ValueError("Укажите дату в DEMO_START_DATE") from None
+            with self.store.db(write=True) as db:
+                db.execute("INSERT OR IGNORE INTO clock(id,stamp,origin) VALUES(1,?,?)", (stamp, time.time()))
+        if self.demo:
+            today = moscow_day(self.now())
+            for shop in self.shops.values():
+                if shop.demo_minutes:
+                    shop.slots = [today + i * DAY for i in range(1, 21)]
+        else:
+            self.shops = {
+                id_: shop for id_, shop in self.shops.items() if id_ in self.tokens and not shop.demo_minutes
+            }
+        with self.store.db() as db:
+            rows = db.execute("SELECT id,settings,token FROM merchants WHERE enabled=1").fetchall()
+        for row in rows:
+            if row["id"] in self.shops or row["token"] in self.tokens.values():
+                raise ValueError("У каждого исходного и подключённого магазина должны быть свои код и MCP-токен")
+            self.shops[row["id"]] = shop_rules(json.loads(row["settings"]))
+            self.tokens[row["id"]] = row["token"]
+
+    def available_slots(self, shop: Shop) -> list[date]:
+        today = moscow_day(self.now())
+        with self.store.db() as db:
+            booked = {row["slot"] for row in db.execute("SELECT slot FROM bookings WHERE shop=?", (shop.id,))}
+        return sorted(day for day in shop.slots if day >= today and day.isoformat() not in booked)

@@ -1,8 +1,36 @@
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from dotenv import load_dotenv
 from fastapi import FastAPI
+
+from service import HERE, Service, Store
 
 
 def app_factory() -> FastAPI:
-    app = FastAPI(title="Первый шаг")
+    load_dotenv(HERE / ".env")
+    password = os.getenv("SELLER_PASSWORD", "").strip()
+    try:
+        limit = int(os.getenv("CHAT_MAX_MESSAGES") or "30")
+    except ValueError:
+        limit = 0
+    if not password or limit <= 0:
+        raise ValueError("Укажите пароль кабинета и положительный лимит реплик")
+    path = Path(os.getenv("DATABASE_PATH") or "data/first-step.sqlite3")
+    store = Store(HERE / path)
+    service = Service(store, os.getenv("YOOKASSA_DEMO") == "1", os.getenv("DEMO_START_DATE", ""))
+
+    @asynccontextmanager
+    async def lifespan(app):
+        with store.ownership():
+            service.initialize()
+            yield
+
+    app = FastAPI(title="Первый шаг", lifespan=lifespan)
+    app.state.service = service
+    app.state.chat_max_messages = limit
+    app.state.seller_password = password
 
     @app.get("/health")
     def health() -> dict[str, bool]:
