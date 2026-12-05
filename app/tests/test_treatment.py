@@ -105,7 +105,7 @@ class TreatmentTests(unittest.TestCase):
                 dialog.followup()
                 dialog.followup()
                 self.assertEqual(len(dialog.get(chat)["messages"]), 2)
-                self.assertIn("Как прошёл визит", dialog.get(chat)["messages"][-1]["text"])
+                self.assertIn("Как прошла консультация", dialog.get(chat)["messages"][-1]["text"])
                 dialog.turn(chat, Turn(text="Пока не готова"))
                 dialog.turn(chat, Turn(text="Дорого для моего бюджета"))
                 with stand.store.db() as db:

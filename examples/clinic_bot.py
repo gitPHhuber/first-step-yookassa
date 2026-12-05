@@ -30,10 +30,12 @@ def handle(update, telegram, service, mini_app):
         return
     chat_id = chat["id"]
 
-    def send(text, markup=None):
+    def send(text, markup=None, entities=None):
         data = {"chat_id": chat_id, "text": text}
         if markup:
             data["reply_markup"] = markup
+        if entities:
+            data["entities"] = entities
         telegram("sendMessage", data)
 
     if query:
@@ -62,6 +64,8 @@ def handle(update, telegram, service, mini_app):
             return
         start = START.fullmatch(text)
         data = {"start": start.group(1)} if start else {"text": text}
+        if start or text == "/start":
+            data["first_name"] = message.get("from", {}).get("first_name")
 
     try:
         response = service.post("/api/bot/turn", json={"chat_id": str(chat_id), **data})
@@ -78,7 +82,7 @@ def handle(update, telegram, service, mini_app):
                           "resize_keyboard": True, "one_time_keyboard": True}
             elif answer.get("remove_keyboard"):
                 markup = {"remove_keyboard": True}
-            send(answer["text"], markup)
+            send(answer["text"], markup, answer.get("entities"))
     except (httpx.HTTPError, ValueError):
         send("Помощник временно недоступен. Попробуйте ещё раз.")
 
@@ -115,7 +119,7 @@ def main():
             print("Бот: @" + profile["username"], flush=True)
             if args.set_menu:
                 telegram("setChatMenuButton", {"menu_button": {
-                    "type": "web_app", "text": "Оплата по частям", "web_app": {"url": mini_app},
+                    "type": "web_app", "text": "Мой план", "web_app": {"url": mini_app},
                 }})
             offset = 0
             while True:

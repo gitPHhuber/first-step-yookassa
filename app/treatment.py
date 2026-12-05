@@ -12,6 +12,9 @@ from model import CARD_NUMBER, function
 from service import MOSCOW, moscow_day, quote, rub
 
 PLAN_CODE = r"^[A-Za-z0-9_-]{32}$"
+DEMO_EMAIL = "demo@example.test"
+EMAIL = r"^[a-zA-Z0-9.!#$%&'*+/=?^_{}|~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$"
+PHONE = r"^\+[1-9][0-9]{6,14}$"
 MONTHS = (
     "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
     "сентября", "октября", "ноября", "декабря",
@@ -33,6 +36,8 @@ class PlanDraft(Rules):
     stages: list[TreatmentStage] = Field(default_factory=list, max_length=7)
     source: str = Field(default="", max_length=1600)
     usage_ref: str | None = Field(default=None, pattern=r"^draft:[A-Za-z0-9_-]{32}$")
+    email: str | None = Field(default=None, max_length=254, pattern=EMAIL, repr=False)
+    phone: str | None = Field(default=None, pattern=PHONE, repr=False)
 
 
 PARSE_PLAN = function("parse_plan", "Разобрать выданный клиникой план.", [], {
@@ -203,10 +208,12 @@ def validate_draft(shop, draft, now):
         raise ValueError(plan["reason"])
 
 
-def issue_plan(service, shop_id, draft, *, code=None, telegram_chat=None):
+def issue_plan(service, shop_id, draft, *, code=None, telegram_chat=None, demo=False):
     shop = service.shops[shop_id]
     now = service.now()
     data = draft.model_dump(mode="json", exclude={"usage_ref"}, exclude_none=True)
+    if demo:
+        data["demo"] = True
     if code is None:
         code = token_urlsafe(24)
     elif not re.fullmatch(PLAN_CODE, code):
@@ -235,6 +242,8 @@ def discounted_total(total, percent):
 
 def plan_view(row, shop, now, *, seller=False, order_offer=None):
     raw = json.loads(row["draft"])
+    raw.pop("phone", None)
+    raw.pop("email", None)
     rule = FollowupOffer.model_validate_json(row["offer_rule"]) if row["offer_rule"] else FollowupOffer()
     active = row["offer_until"] is None or now <= row["offer_until"]
     offer_status = "accepted" if row["accepted"] is not None else "made" if row["offer_sent"] is not None else None

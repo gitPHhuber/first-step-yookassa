@@ -73,6 +73,8 @@ def quote(shop: Shop, stage: str, amount: int | None = None, *, treatment: dict 
             left -= used
         saved_stages = [{k: item[k] for k in ("name", "date")} for item in stages]
         saved = {"total": total, "stages": saved_stages}
+        if treatment.get("demo"):
+            saved["demo"] = True
         if explicit:
             saved["advance"] = minimum
             for index, (item, price) in enumerate(zip(saved_stages, prices, strict=True)):
@@ -264,6 +266,10 @@ class Service:
         return (shop_id == "show-room" and getattr(self, "hackathon_show", False)
                 or shop_id == "quiet" and getattr(showroom, "live", False))
 
+    def public_demo_for(self, shop_id):
+        shop = self.shops.get(shop_id)
+        return bool(shop and shop.public_demo and (self.demo or self.test_show_for(shop_id)))
+
     def now(self) -> float:
         current = time.monotonic() - self.elapsed_since
         clock = CHAT_CLOCK.get()
@@ -336,5 +342,7 @@ class Service:
             return slot in self.available_slots(shop)
         if slot < moscow_day(self.now()) or slot.isoformat() != treatment["stages"][0]["date"]:
             return False
+        if treatment.get("demo"):
+            return self.public_demo_for(shop.id)
         with self.store.db() as db:
             return db.execute("SELECT 1 FROM bookings WHERE shop=? AND slot=?", (shop.id, slot.isoformat())).fetchone() is None

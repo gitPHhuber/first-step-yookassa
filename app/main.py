@@ -191,6 +191,11 @@ def app_factory(*, interval: float = 4) -> FastAPI:
                             bot_names["quiet"] = username
                     except TelegramError:
                         logging.getLogger(__name__).warning("Не удалось получить имя бота Telegram")
+                    if managed_quiet and service.public_demo_for("quiet"):
+                        try:
+                            await asyncio.to_thread(buyer_bots["quiet"].configure_demo_profile)
+                        except TelegramError:
+                            logging.getLogger(__name__).warning("Не удалось настроить профиль учебного бота Telegram")
                 for bot in configured_bots:
                     run_buyer_bot(bot["shop"], bot["token"], bot["origin"] or origin, bot["origin"] is not None)
                 yield
