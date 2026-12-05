@@ -402,12 +402,12 @@
 
   document.title = "Личный кабинет · " + clinics.get(clinic);
   element("brand-name").textContent = clinics.get(clinic);
-  element("public-home").hidden = clinic !== "atlas";
   element("integration-link").href = "/integration?" + new URLSearchParams({ clinic });
   element("clinic-home").href = clinic === "atlas" ? "/" : element("integration-link").href;
-  element("clinic-home").hidden = clinic === "atlas";
+  element("clinic-brand").href = element("clinic-home").href;
+  element("clinic-brand").setAttribute("aria-label", clinics.get(clinic) + (clinic === "atlas" ? " — главная сайта" : " — стенд клиники"));
   if (clinic !== "atlas") {
-    (element("clinic-home").querySelector("span") ?? element("clinic-home")).textContent = "К стенду клиники";
+    element("clinic-home").querySelector("span").textContent = "К стенду клиники";
   }
   element("today").textContent = new Intl.DateTimeFormat("ru-RU", {
     day: "numeric", month: "long", timeZone: "Europe/Moscow",
