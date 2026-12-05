@@ -10,4 +10,4 @@ RUN useradd --system --uid 10001 --no-create-home firststep \
 USER firststep
 ENV PYTHONUNBUFFERED=1 DATABASE_PATH=/data/first-step.sqlite3
 EXPOSE 8000
-CMD ["sh", "-c", "exec uvicorn main:app_factory --factory --host 0.0.0.0 --port \"${PORT:-8000}\" --workers 1"]
+CMD ["sh", "-c", "exec uvicorn main:app_factory --factory --host 0.0.0.0 --port \"${PORT:-8000}\" --workers 1 --no-access-log"]

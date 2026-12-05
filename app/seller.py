@@ -4,7 +4,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timezone
 from decimal import Decimal
 from pathlib import Path
 from secrets import compare_digest
@@ -16,9 +16,9 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
 from agent import journal_story
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 
-from config import Money, Rules, WorkloadMinutes
+from config import Money, Rules, Slug, WorkloadMinutes
 from http_policy import demo_view, public_origin, require_admin
 from model import ModelLimit
 from patient_copy import decline_summary
@@ -26,9 +26,10 @@ from plan_media import MEDIA_ERROR, MEDIA_LIMIT, accepts_plan_media, parse_plan_
 from sales import BLOCKING, REASONS, REVIEWABLE, TOOL_INFO
 from seller_demo import demo_office
 from service import moscow_day, quote
+from telegram_buyer import START as TELEGRAM_START, TelegramDialog, UNAVAILABLE
 from telegram_seller import seller_notifications
 from treatment import (
-    PLAN_CODE, PlanDraft, VisitTime, draft_preview, issue_plan, known_patient, list_plans, parse_plan,
+    PHONE, PLAN_CODE, PlanDraft, VisitTime, draft_preview, issue_plan, known_patient, list_plans, parse_plan,
 )
 from workload import plan_value, save_minutes, workload_report
 
@@ -411,6 +412,62 @@ class ClinicPlan(Rules):
     advance: Money | None = None
     stages: list[ClinicStage] = Field(min_length=1, max_length=7)
     external_id: str | None = Field(default=None, min_length=1, max_length=100)
+    expected_shop: Slug | None = None
+    require_sandbox: Annotated[bool, Field(strict=True)] = False
+    clinic_follow_up_at: AwareDatetime | None = None
+    verified_telegram_chat: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,15}$")] | None = None
+    native_telegram: Annotated[bool, Field(strict=True)] = False
+
+    @model_validator(mode="after")
+    def native_binding(self):
+        if self.native_telegram and self.verified_telegram_chat is None:
+            raise ValueError("Для бота клиники нужен проверенный Telegram ID")
+        return self
+
+    @field_validator("clinic_follow_up_at", mode="before")
+    @classmethod
+    def followup_iso(cls, value):
+        if value is not None and not isinstance(value, str):
+            raise ValueError("Укажите дату ISO с часовым поясом")
+        return value
+
+    @field_validator("clinic_follow_up_at")
+    @classmethod
+    def followup_utc(cls, value):
+        return value.astimezone(timezone.utc) if value is not None else None
+
+
+class ClinicPlanDraft(PlanDraft):
+    # Stored with the draft in issue_plan's transaction, including recovery after a lost response.
+    clinic_follow_up_at: AwareDatetime | None = None
+    clinic_telegram_bound: Literal[True] | None = None
+    clinic_native_telegram: Literal[True] | None = None
+
+
+class ClinicWebChat(Rules):
+    expected_shop: Slug
+    plan_id: Annotated[str, Field(pattern=PLAN_CODE)]
+    verified_telegram_chat: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,15}$")]
+    require_sandbox: Literal[True] = True
+
+
+class ClinicTelegramTurn(Rules):
+    expected_shop: Slug
+    require_sandbox: Literal[True] = True
+    plan_id: Annotated[str, Field(pattern=PLAN_CODE)]
+    telegram_chat: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,15}$")]
+    update_id: Annotated[int, Field(strict=True, ge=0, lt=2**63 - 1)]
+    text: str | None = Field(default=None, min_length=1, max_length=1200)
+    callback: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    phone: str | None = Field(default=None, pattern=PHONE)
+
+    @model_validator(mode="after")
+    def one_action(self):
+        if sum(value is not None for value in (self.text, self.callback, self.phone)) > 1:
+            raise ValueError("Передайте только одно действие")
+        if self.text is not None and TELEGRAM_START.fullmatch(self.text):
+            raise ValueError("Для открытия плана передайте запрос без действия")
+        return self
 
 
 class TreatmentSend(BaseModel):
@@ -504,7 +561,8 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
 
     def treatment_links(plan, request):
         shop = plan["shop"]
-        username = getattr(service, "buyer_username", lambda _: None)(shop)
+        username = (None if plan.get("clinic_native_telegram") else
+                    getattr(service, "buyer_username", lambda _: None)(shop))
         args = urlencode({"shop": shop, "start": plan["code"]})
         expires = plan["expires"]
         active = expires > service.now()
@@ -525,15 +583,149 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             raise HTTPException(401, "Укажите действующий код магазина в X-Seller-Key")
         return service.shops[shop_id]
 
+    def clinic_sandbox(shop):
+        return bool(service.demo or service.test_show_for(shop.id))
+
+    @routes.get("/api/clinic-integration")
+    def clinic_integration(request: Request):
+        shop = clinic_shop(request)
+        return {"shop": shop.id, "sandbox": clinic_sandbox(shop), "clinic_followup": True,
+                "verified_telegram_chat": True, "clinic_web_chat": True, "native_telegram": True}
+
+    def clinic_bound_plan(db, shop, code, telegram):
+        row = db.execute(
+            "SELECT * FROM treatment_plans WHERE code=? AND shop=? AND telegram_chat=? "
+            "AND json_extract(draft,'$.clinic_telegram_bound')=1 AND expires>0",
+            (code, shop.id, telegram),
+        ).fetchone()
+        if row is None or (row["expires"] <= service.now() and not db.execute(
+            "SELECT 1 FROM chats c JOIN orders o ON o.chat_id=c.id AND o.shop=c.shop "
+            "WHERE c.id=? AND c.shop=? AND o.verified_at IS NOT NULL AND o.amount>0",
+            (row["chat_id"], shop.id),
+        ).fetchone()):
+            raise HTTPException(404, "План не найден")
+        return row
+
+    @routes.post("/api/clinic-integration/web-chat")
+    def clinic_web_chat(data: ClinicWebChat, request: Request):
+        shop = clinic_shop(request)
+        if data.expected_shop != shop.id:
+            raise HTTPException(404, "План не найден")
+        if not clinic_sandbox(shop):
+            raise HTTPException(409, "Для интеграции нужен тестовый магазин")
+        with store.lock:
+            with store.db() as db:
+                plan = clinic_bound_plan(db, shop, data.plan_id, data.verified_telegram_chat)
+            view = (service.dialog.get(plan["chat_id"]) if plan["chat_id"] else
+                    service.dialog.open_plan(shop.id, data.plan_id, telegram_chat=data.verified_telegram_chat,
+                                             notify_opening=False))
+        return {"id": view["id"], "shop": shop.id}
+
+    @routes.post("/api/clinic-integration/telegram-turn")
+    def clinic_telegram_turn(data: ClinicTelegramTurn, request: Request):
+        shop = clinic_shop(request)
+        if data.expected_shop != shop.id:
+            raise HTTPException(404, "План не найден")
+        if not clinic_sandbox(shop):
+            raise HTTPException(409, "Для интеграции нужен тестовый магазин")
+        opening = all(value is None for value in (data.text, data.callback, data.phone))
+        telegram = int(data.telegram_chat)
+        digest = hashlib.sha256(data.model_dump_json(exclude={"require_sandbox"}).encode()).hexdigest()
+        receipt_key = f"u{data.update_id}"
+        receipt_path = f"$.clinic_telegram_updates.{receipt_key}"
+        receipt_query = (
+            "SELECT c.id,json_extract(c.state,?) AS receipt FROM treatment_plans p "
+            "JOIN chats c ON c.id=p.chat_id WHERE p.shop=? AND p.telegram_chat=? "
+            "AND json_type(c.state,?) IS NOT NULL"
+        )
+        receipt_args = (receipt_path, shop.id, data.telegram_chat, receipt_path)
+        with store.lock:
+            with store.db() as db:
+                plan = clinic_bound_plan(db, shop, data.plan_id, data.telegram_chat)
+                if not json.loads(plan["draft"]).get("clinic_native_telegram"):
+                    raise HTTPException(404, "План не найден")
+                selected = db.execute("SELECT chat_id FROM buyer_tg_chats WHERE shop=? AND telegram_chat=?",
+                                      (shop.id, telegram)).fetchone()
+                # An update ID belongs to this clinic and Telegram user, even across their different plans.
+                receipts = db.execute(receipt_query, receipt_args).fetchall()
+                if receipts:
+                    receipt = json.loads(receipts[0]["receipt"])
+                    if len(receipts) != 1 or receipt["digest"] != digest:
+                        raise HTTPException(409, "Этот update_id уже относится к другому запросу")
+                    if receipt["status"] != "done":
+                        raise HTTPException(409, "Результат предыдущего хода не подтверждён. Нужна проверка состояния.")
+                    if not selected or selected["chat_id"] != plan["chat_id"]:
+                        raise HTTPException(409, UNAVAILABLE)
+                    return receipt["response"]
+                if not opening and (not selected or selected["chat_id"] != plan["chat_id"]):
+                    raise HTTPException(409, UNAVAILABLE)
+                if data.callback is not None:
+                    action = db.execute(
+                        "SELECT turn FROM buyer_tg_callbacks WHERE code=? AND shop=? AND telegram_chat=? "
+                        "AND chat_id=? AND message_id IS NULL",
+                        (data.callback, shop.id, telegram, plan["chat_id"]),
+                    ).fetchone()
+                    if action is None or json.loads(action["turn"])["op"] in {"demo_plan", "demo_tomorrow", "preview"}:
+                        raise HTTPException(409, UNAVAILABLE)
+            bot = TelegramDialog(service.dialog, shop.id, public_origin(request), native=True)
+            chat_id = plan["chat_id"]
+            if chat_id is None:
+                chat_id = service.dialog.open_plan(shop.id, data.plan_id, telegram_chat=telegram,
+                                                    notify_opening=False)["id"]
+            # Commit the reservation before a model or payment call. An uncertain request is never executed twice.
+            with store.db(write=True) as db:
+                if db.execute(receipt_query, receipt_args).fetchone():
+                    raise HTTPException(409, "Этот update_id уже обрабатывается. Повторите тот же запрос.")
+                state = json.loads(db.execute("SELECT state FROM chats WHERE id=?", (chat_id,)).fetchone()[0])
+                state.setdefault("clinic_telegram_updates", {})[receipt_key] = {"digest": digest, "status": "pending"}
+                if opening:
+                    state["last_patient_at"] = service.now()
+                db.execute("UPDATE chats SET state=? WHERE id=?", (json.dumps(state, ensure_ascii=False), chat_id))
+            if opening:
+                # The authenticated clinic already checked the original owner. Resume this exact chat,
+                # including a paid plan after the initial claim link has expired; never parse /start here.
+                with store.db(write=True) as db:
+                    bot.bind(db, telegram, chat_id)
+                reply = bot._reply(telegram, service.dialog.get(chat_id), None, opening=True)
+            elif data.phone is not None:
+                reply = bot.share_contact(telegram, data.phone)
+            elif data.callback is not None:
+                reply = bot.click(telegram, data.callback)
+            else:
+                reply = bot.respond(telegram, data.text)
+            if reply is None or reply[1] != chat_id:
+                raise HTTPException(409, UNAVAILABLE)
+            response = {"messages": reply[2]}
+            with store.db(write=True) as db:
+                bot.save_reply(db, reply)
+                state = json.loads(db.execute("SELECT state FROM chats WHERE id=?", (chat_id,)).fetchone()[0])
+                state["clinic_telegram_updates"][receipt_key] = {"digest": digest, "status": "done", "response": response}
+                db.execute("UPDATE chats SET state=? WHERE id=?", (json.dumps(state, ensure_ascii=False), chat_id))
+            return response
+
     @routes.post("/api/plan", status_code=201)
     def clinic_issue(data: ClinicPlan, request: Request):
         shop = clinic_shop(request)
-        payload = data.model_dump(mode="json", exclude={"external_id"})
+        if data.expected_shop is not None and data.expected_shop != shop.id:
+            raise HTTPException(409, "Ключ относится к другому магазину")
+        if data.require_sandbox and not clinic_sandbox(shop):
+            raise HTTPException(409, "Для интеграции нужен тестовый магазин")
+        guards = {"expected_shop", "require_sandbox"}
+        payload = data.model_dump(mode="json", exclude=guards | {"external_id", "verified_telegram_chat", "native_telegram"})
+        if data.verified_telegram_chat is not None:
+            payload["clinic_telegram_bound"] = True
+        if data.native_telegram:
+            payload["clinic_native_telegram"] = True
         # The external reference participates in deduplication without exposing the private link.
         # Keep the digest of requests already handled before time became available.
-        omit = {"stages": {index: {"time"} for index, stage in enumerate(data.stages) if stage.time is None}}
+        omit = {name: True for name in guards}
+        omit.update({name: True for name in ("clinic_follow_up_at", "verified_telegram_chat")
+                     if getattr(data, name) is None})
+        if not data.native_telegram:
+            omit["native_telegram"] = True
+        omit["stages"] = {index: {"time"} for index, stage in enumerate(data.stages) if stage.time is None}
         digest = hashlib.sha256(data.model_dump_json(exclude=omit).encode()).hexdigest()
-        draft = PlanDraft.model_validate(payload)
+        draft = ClinicPlanDraft.model_validate(payload)
         if draft.advance is None and all(stage.amount is not None for stage in draft.stages):
             standard = quote(shop, shop.default_stage)
             advance = max(1, (draft.total * standard["minimum"] + standard["total"] // 2) // standard["total"])
@@ -544,15 +736,16 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             draft.stages[0].amount -= advance
         try:
             origin = public_origin(request)
-            plan = issue_plan(service, shop.id, draft, request_digest=digest)
+            plan = issue_plan(service, shop.id, draft, request_digest=digest,
+                              telegram_chat=data.verified_telegram_chat)
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         links = treatment_links(plan, request)
-        url = links["telegram_url"] or links["web_url"]
+        url = links["web_url"] if data.native_telegram else links["telegram_url"] or links["web_url"]
         query = urlencode({"shop": shop.id, "start": plan["code"], "tg": service.buyer_username(shop.id) or ""})
         return {
             "id": plan["code"], "confirmed": True, "url": url,
-            "qr_url": f"{origin}/static/plan-qr.html?{query}" if links["web_url"] else None,
+            "qr_url": f"{origin}/static/plan-qr.html?{query}" if links["web_url"] and not data.native_telegram else None,
             "status_url": f"{origin}/api/plan/{plan['code']}",
         }
 

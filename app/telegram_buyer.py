@@ -34,14 +34,18 @@ def private_chat(chat):
     return None
 
 
-def payment_link(origin, value):
+def payment_link(origin, value, *, local_demo=False):
     if not value or any(char.isspace() or ord(char) < 32 or char == "\\" for char in value):
         return None
-    if re.fullmatch(r"/demo/checkout/[a-f0-9]{32}", value):
+    demo = bool(re.fullmatch(r"/demo/checkout/[a-f0-9]{32}", value))
+    if demo:
         value = origin.rstrip("/") + value
     try:
         url = urlsplit(value)
         if url.scheme == "https" and url.hostname and url.username is None and url.password is None:
+            return value
+        if (demo and local_demo and url.scheme == "http" and url.hostname in {"127.0.0.1", "::1", "localhost"}
+                and url.port and url.username is None and url.password is None):
             return value
     except ValueError:
         pass
@@ -88,11 +92,21 @@ def message_chunks(text):
 
 
 class TelegramDialog:
-    def __init__(self, dialog, shop_id, origin):
+    def __init__(self, dialog, shop_id, origin, *, native=False):
         self.dialog = dialog
         self.store = dialog.store
         self.shop = shop_id
         self.origin = origin
+        self.native = native
+
+    def require_channel(self, *, code=None, chat_id=None):
+        with self.store.db() as db:
+            row = db.execute(
+                "SELECT COALESCE(json_extract(draft,'$.clinic_native_telegram'),0) AS native "
+                "FROM treatment_plans WHERE shop=? AND (code=? OR chat_id=?)", (self.shop, code, chat_id),
+            ).fetchone()
+        if (row is not None and bool(row["native"]) != self.native) or (row is None and self.native):
+            raise HTTPException(404, "Откройте план в боте вашей клиники")
 
     def link_chat(self, chat):
         with self.store.db() as db:
@@ -100,6 +114,7 @@ class TelegramDialog:
                 "SELECT chat_id,email FROM buyer_tg_chats WHERE shop=? AND telegram_chat=?", (self.shop, chat),
             ).fetchone()
         if row:
+            self.require_channel(chat_id=row["chat_id"])
             return row["chat_id"], row["email"]
         chat_id = self.dialog.new(self.shop)["id"]
         with self.store.db(write=True) as db:
@@ -117,6 +132,8 @@ class TelegramDialog:
     def start(self, chat, code=None, *, first_name=None):
         service = self.dialog.service
         demo = code in (None, "demo") and service.public_demo_for(self.shop)
+        if code and not demo:
+            self.require_channel(code=code)
         view = (self.dialog.open_plan(self.shop, code, telegram_chat=chat)
                 if code and not demo else self.dialog.new(self.shop))
         with self.store.db(write=True) as db:
@@ -141,7 +158,7 @@ class TelegramDialog:
             self.bind(db, chat, view["id"], keep_demo=True)
         return self._reply(chat, view, None, opening=True)
 
-    def _reply(self, chat, view, email, *, outgoing=False, opening=False):
+    def _reply(self, chat, view, email, *, outgoing=False, opening=False, repeat_payment=False):
         with self.store.db() as db:
             seen = {row["event"] for row in db.execute(
                 "SELECT event FROM buyer_tg_events WHERE chat_id=?", (view["id"],),
@@ -231,9 +248,9 @@ class TelegramDialog:
                     button(mandate["reconfirm_text"], op="reconfirm", text=mandate["reconfirm_text"],
                            mandate_ids=[mandate["id"]])
             payment = view["payment_url"]
-            if payment and f"payment:{payment}" not in seen:
+            if payment and (f"payment:{payment}" not in seen or self.native and (opening or repeat_payment)):
                 events.append(f"payment:{payment}")
-                url = payment_link(self.origin, payment)
+                url = payment_link(self.origin, payment, local_demo=self.native and self.dialog.service.demo)
                 if url:
                     amount = rub(view["payment_part"]["amount"])
                     next_part = next((p for p in view["schedule"] if p["status"] != "succeeded"), None)
@@ -320,7 +337,8 @@ class TelegramDialog:
         if view["closed"]:
             self._clear_email(chat)
             email = None
-        return self._reply(chat, view, email)
+        check_payment = bool(re.search(r"провер[ьи]|проверь|проверка.*оплат|где.*ссыл|ссылк.*оплат", text, re.I))
+        return self._reply(chat, view, email, repeat_payment=check_payment)
 
     def _clear_email(self, chat):
         with self.store.db(write=True) as db:
@@ -339,6 +357,7 @@ class TelegramDialog:
         data = json.loads(row["turn"])
         email = row["email"]
         chat_id = row["target"]
+        self.require_channel(chat_id=chat_id)
         if data["op"] != "demo_plan" and chat_id != row["chat_id"]:
             with self.store.db(write=True) as db:
                 db.execute("UPDATE buyer_tg_chats SET chat_id=?,email=NULL WHERE shop=? AND telegram_chat=?",
@@ -395,6 +414,7 @@ class TelegramDialog:
         if not row:
             return None
         chat_id, action = row["chat_id"], json.loads(row["turn"])
+        self.require_channel(chat_id=chat_id)
         with self.dialog.service.chat_time(chat_id):
             view = self.dialog.get(chat_id)
             if not view["offer_id"] or view["offer_id"] != action.get("offer_id") or view["closed"]:
@@ -535,11 +555,14 @@ class TelegramBuyer(TelegramDialog):
                 recipients = db.execute(
                     """SELECT telegram_chat,chat_id,email FROM buyer_tg_chats
                        WHERE shop=? AND typeof(telegram_chat)='integer' AND (? IS NULL OR chat_id=?)
+                       AND NOT EXISTS(SELECT 1 FROM treatment_plans p WHERE p.chat_id=buyer_tg_chats.chat_id
+                           AND COALESCE(json_extract(p.draft,'$.clinic_native_telegram'),0))
                        UNION ALL
                        SELECT t.telegram_chat,p.chat_id,NULL FROM treatment_plans p JOIN buyer_tg_chats t
                        ON p.shop=t.shop AND p.telegram_chat=CAST(t.telegram_chat AS TEXT)
                        WHERE p.shop=? AND typeof(t.telegram_chat)='integer' AND p.chat_id<>t.chat_id
                        AND (? IS NULL OR p.chat_id=?) AND NOT COALESCE(json_extract(p.draft,'$.demo'),0)
+                       AND NOT COALESCE(json_extract(p.draft,'$.clinic_native_telegram'),0)
                        AND (p.expires>? OR p.telegram_queued IS NOT NULL OR EXISTS(
                            SELECT 1 FROM orders o WHERE o.chat_id=p.chat_id AND o.verified_at IS NOT NULL
                        ))""",
@@ -567,6 +590,7 @@ class TelegramBuyer(TelegramDialog):
                    JOIN chats c ON c.id=t.chat_id
                    WHERE p.shop=? AND typeof(t.telegram_chat)='integer' AND p.chat_id IS NULL
                    AND p.telegram_queued IS NOT NULL AND p.follow_at<=? AND p.expires>? AND p.stopped=0
+                   AND NOT COALESCE(json_extract(p.draft,'$.clinic_native_telegram'),0)
                    AND NOT COALESCE(json_extract(c.state,'$.contact_opt_out'),0)""",
                 (self.shop, now, now),
             ).fetchall()
@@ -582,6 +606,11 @@ class TelegramBuyer(TelegramDialog):
             self._send_issued_plan(chat, text, url, code)
 
     def _send_issued_plan(self, chat, text, url, code):
+        if code is not None:
+            try:
+                self.require_channel(code=code)
+            except HTTPException as error:
+                raise ValueError(error.detail) from None
         with self.store.db(write=True) as db:
             known = db.execute("SELECT 1 FROM buyer_tg_chats WHERE shop=? AND telegram_chat=?",
                                (self.shop, chat)).fetchone()

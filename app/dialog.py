@@ -266,7 +266,7 @@ class Dialog:
         draft = self.public_demo_draft(patient, example)
         return issue_plan(self.service, shop_id, draft, telegram_chat=telegram_chat, demo=True)
 
-    def open_plan(self, shop_id, code, chat_id=None, *, telegram_chat=None):
+    def open_plan(self, shop_id, code, chat_id=None, *, telegram_chat=None, notify_opening=True):
         shop = self.service.shops.get(shop_id)
         telegram = str(telegram_chat) if telegram_chat is not None else None
         invalid = "Ссылка на план уже открыта в другом чате или истекла. Попросите клинику прислать новую."
@@ -296,10 +296,14 @@ class Dialog:
                     issued = plan_view(row, shop, now)
                     plan = quote(shop, shop.default_stage, treatment=json.loads(row["draft"]))
                     opening = plan_opening(issued, plan, shop, now)
-                    state = {"history": [{"role": "assistant", "text": opening}], "turns": 0, "created": time.time()}
+                    state = {"history": [{"role": "assistant", "text": opening}], "turns": 0,
+                             "created": time.time(), "last_patient_at": now}
                     db.execute("INSERT INTO chats VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state",
                                (current, shop_id, json.dumps(state, ensure_ascii=False)))
                     db.execute("UPDATE treatment_plans SET chat_id=?,telegram_chat=? WHERE code=?", (current, telegram, code))
+                    if not notify_opening:
+                        # Web has already shown the opening. Persist this before the Telegram notifier can see the chat.
+                        db.execute("INSERT OR IGNORE INTO buyer_tg_events VALUES(?, 'history:0')", (current,))
                     if row["usage_ref"]:
                         db.execute("UPDATE model_usage SET chat_id=? WHERE shop=? AND chat_id=? AND operation='parse_plan'",
                                    (current, shop.id, row["usage_ref"]))
@@ -498,14 +502,26 @@ class Dialog:
                 if shop is None:
                     continue
                 state = json.loads(row["state"])
-                if state.get("contact_opt_out"):
+                if (state.get("contact_opt_out") or state.get("patient_checkout")
+                        or (state.get("draft") or {}).get("ready")):
                     continue
                 draft = json.loads(row["draft"])
                 first = row["follow_sent"] is None and row["offer_at"] is None
+                offer_at = row["offer_at"]
                 reminder = state.get("patient_reminder")
                 if state.get("payment_deferred") and reminder is None:
                     continue
-                now = max(current, (row["follow_at"] if first else row["offer_at"]) or current) if preview else current
+                clinic_followup = draft.get("clinic_follow_up_at")
+                if clinic_followup:
+                    # The clinic owns the first question. Its timestamp and patient activity survive restarts.
+                    first = False
+                    quiet_since = max(datetime.fromisoformat(clinic_followup).timestamp(),
+                                      state.get("last_patient_at", row["created"]))
+                    offer_at = max(offer_at or 0, next_day(quiet_since, shop.followup_hour))
+                    if reminder is None and current < offer_at:
+                        continue
+                now = (max(current, (row["follow_at"] if first else offer_at) or current)
+                       if preview and not clinic_followup else current)
                 if reminder is not None:
                     if not force and now < reminder:
                         continue
@@ -519,7 +535,7 @@ class Dialog:
                     message, choices = treatment_followup(plan_view(row, shop, now), now)
                     db.execute("UPDATE treatment_plans SET follow_sent=?,offer_at=? WHERE code=?",
                                (now, next_day(now, shop.followup_hour), row["code"]))
-                elif row["offer_sent"] is None and row["offer_at"] is not None and (force or now >= row["offer_at"]):
+                elif row["offer_sent"] is None and offer_at is not None and (force or now >= offer_at):
                     rule = shop.followup_offer
                     offer_total = discounted_total(draft["total"], rule.percent) if rule.kind == "discount" else draft["total"]
                     offer = quote(shop, shop.default_stage, treatment=dict(draft, total=offer_total))
@@ -531,8 +547,8 @@ class Dialog:
                     choices = [{"text": f"Начать с {rub(offer['now'])}", "value": ACCEPT_OFFER}, *actions(NOT_NOW)]
                     state.pop("pending_reason", None)
                     state.pop("other_reason", None)
-                    db.execute("UPDATE treatment_plans SET offer_sent=?,offer_until=?,offer_rule=? WHERE code=?",
-                               (now, until, rule.model_dump_json(), row["code"]))
+                    db.execute("UPDATE treatment_plans SET offer_sent=?,offer_until=?,offer_rule=?,offer_at=? WHERE code=?",
+                               (now, until, rule.model_dump_json(), offer_at, row["code"]))
                 else:
                     continue
                 state.pop("draft", None)
@@ -573,6 +589,7 @@ class Dialog:
             concurrent = persisted["history"][len(previous):]
             previous.extend(({"role": "user", "text": cleaned, "op": turn.op}, {"role": "assistant", "text": reply}))
             previous.extend(concurrent)
+            state["last_patient_at"] = self.service.now()
             with self.store.db(write=True) as db:
                 db.execute("UPDATE chats SET state=? WHERE id=?", (json.dumps(state, ensure_ascii=False), chat_id))
             return self.get(chat_id)
