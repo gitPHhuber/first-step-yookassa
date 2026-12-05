@@ -242,7 +242,7 @@ class TelegramTests(unittest.TestCase):
 
     def test_registration_callback_retries_once_after_keyboard_is_queued(self):
         self.identities.accounts.clear()
-        self.send(message(1))
+        self.send(message(1, "До свидания"))
         registration = callback(2, self.token())
         self.requests.clear()
         prepare = self.store.prepare

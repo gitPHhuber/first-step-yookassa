@@ -77,7 +77,9 @@ class TelegramGuestClosingTests(unittest.TestCase):
                 reply = self.send(message(update_id, phrase))
                 self.assertIn("Здравствуйте", reply["text"])
                 self.assertNotIn("До свидания", reply["text"])
-                self.assertEqual(list(self.buttons(reply)), ["👋 Начать в Telegram", "👤 У меня уже есть кабинет"])
+                self.assertIn("Начать в Telegram", reply["text"])
+                self.assertIn("У меня уже есть кабинет", reply["text"])
+                self.assertNotIn("inline_keyboard", reply.get("reply_markup", {}))
                 self.assert_guest()
 
     def test_guest_can_link_or_explicitly_register_from_the_goodbye_buttons(self):

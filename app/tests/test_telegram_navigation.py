@@ -96,8 +96,7 @@ class TelegramNavigationTests(unittest.TestCase):
         delivered = [body for method, body in sent if method == "sendMessage"]
         self.assertTrue(delivered)
         self.assertTrue(all(str(body["chat_id"]) == str(sender) for body in delivered))
-        replies = [body for body in delivered if "keyboard" not in body.get("reply_markup", {})]
-        self.assertTrue(replies)
+        replies = [body for body in delivered if "keyboard" not in body.get("reply_markup", {})] or delivered
         if make_update is callback:
             self.assertEqual(sent[-1], ("sendMessage", replies[-1]))
         return {**replies[-1], "text": "".join(body["text"] for body in replies)}
@@ -129,27 +128,27 @@ class TelegramNavigationTests(unittest.TestCase):
             self.assertIs(markup["one_time_keyboard"], False)
             self.assertNotIn("inline_keyboard", markup)
 
-    def test_guest_keyboard_and_inline_welcome_are_delivered_once_per_stage(self):
+    def test_guest_welcome_and_keyboard_are_delivered_together(self):
         welcome = self.write("/start")
-        self.find_button(welcome, r"\bНачать в Telegram\b")
-        self.assertEqual([method for method, _ in self.requests], ["sendMessage", "sendMessage"])
-        self.assertIn("keyboard", self.requests[0][1]["reply_markup"])
-        self.assertIn("inline_keyboard", self.requests[1][1]["reply_markup"])
+        self.assertIn("Начать в Telegram", welcome["text"])
+        self.assertEqual([method for method, _ in self.requests], ["sendMessage"])
+        self.assertIn("keyboard", welcome["reply_markup"])
+        self.assertNotIn("inline_keyboard", welcome["reply_markup"])
         self.assertIsNone(self.identities.lookup_telegram("atlas", "42"))
 
         self.adapter = self.new_adapter()
         self.adapter.handle_update(message(1))
         self.adapter.flush()
-        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(self.requests), 1)
         linking = self.write("У меня уже есть кабинет")
         self.assertIn("Связать Telegram", linking["text"])
         self.assert_persistent_keyboards(42, [GUEST_MENU])
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(len(self.requests), 2)
 
         self.assert_main_menu(self.write("Начать в Telegram"))
         self.assertIsNotNone(self.identities.lookup_telegram("atlas", "42"))
         self.assert_persistent_keyboards(42, [GUEST_MENU, PATIENT_MENU])
-        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(len(self.requests), 4)
         self.assert_main_menu(self.write("В начало"))
         self.assert_persistent_keyboards(42, [GUEST_MENU, PATIENT_MENU])
 
@@ -213,21 +212,22 @@ class TelegramNavigationTests(unittest.TestCase):
             for shortcut in ("Записаться", "Мои записи", "План лечения"):
                 with self.subTest(shortcut=shortcut):
                     welcome = self.write(shortcut)
-                    self.find_button(welcome, r"\bНачать в Telegram\b")
-                    self.find_button(welcome, r"\bУ меня уже есть кабинет\b")
+                    self.assertIn("Начать в Telegram", welcome["text"])
+                    self.assertIn("У меня уже есть кабинет", welcome["text"])
             patient_reply.assert_not_called()
         self.assertIsNone(self.identities.lookup_telegram("atlas", "42"))
         self.assert_persistent_keyboards(42, [GUEST_MENU])
-        self.assertEqual(len(self.requests), 4)
+        self.assertEqual(len(self.requests), 3)
 
     def test_guest_registration_and_booking_navigation(self):
-        welcome = self.write("/start")
+        self.write("/start")
         self.assertIsNone(self.identities.lookup_telegram("atlas", "42"))
-        linking = self.press(welcome, r"\bУ меня уже есть кабинет\b")
+        linking = self.write("👤 У меня уже есть кабинет")
         self.assertIn("Связать Telegram", linking["text"])
         self.assertIsNone(self.identities.lookup_telegram("atlas", "42"))
         welcome = self.press(linking, r"\bНазад\b")
-        menu = self.press(welcome, r"\bНачать в Telegram\b")
+        self.assertIn("Здравствуйте", welcome["text"])
+        menu = self.write("👋 Начать в Telegram")
         patient = self.identities.lookup_telegram("atlas", "42")
         self.assertIsNotNone(patient)
         self.assert_main_menu(menu)
@@ -263,7 +263,7 @@ class TelegramNavigationTests(unittest.TestCase):
         baseline = self.assistant.appointments("atlas", patient)
         link_code = self.identities.link_code("atlas", patient)
 
-        welcome = self.write("/start")
+        welcome = self.write("До свидания")
         linked = self.write(f"/start {link_code}")
         self.assertIn("Елена Волкова", linked["text"])
         self.assertEqual(self.identities.lookup_telegram("atlas", "42"), patient)
@@ -296,7 +296,7 @@ class TelegramNavigationTests(unittest.TestCase):
         self.assert_no_payment(baseline)
 
     def test_another_patient_cannot_use_booking_callback(self):
-        welcome = self.write("/start")
+        welcome = self.write("До свидания")
         self.press(welcome, r"\bНачать в Telegram\b", sender=43)
         self.assertIsNone(self.identities.lookup_telegram("atlas", "43"))
         menu = self.press(welcome, r"\bНачать в Telegram\b")
