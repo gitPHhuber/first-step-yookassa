@@ -248,6 +248,8 @@ class AfterVisit:
                     raise AfterVisitError(409, "Это действие уже обработано или больше неактуально. Откройте план снова.")
                 if response.status_code == 404:
                     raise AfterVisitError(404, "План для обсуждения не найден.")
+            if route == "/api/clinic-integration/notifications" and response.status_code in {404, 409}:
+                raise AfterVisitError(response.status_code, "Уведомления для этого плана больше недоступны.")
             if response.status_code not in {200, 201}:
                 raise AfterVisitError(502, "Платёжный сервис не принял запрос. Клиника проверит подключение и график.")
             body = response.json()
@@ -394,9 +396,73 @@ class AfterVisit:
                            f"Врач {plan['doctor']} подготовил план «{plan['title']}». Что решили? "
                            "Можно обсудить этапы и задать вопрос помощнику.")
             result.append({**self._receipt(row), **self._links(config, row), "native_telegram": native,
+                "native_opened": native and bool(row["native_opened"] or row["web_chat"]),
                 "notify": not expired, "plan_title": plan["title"], "visit_starts_at": plan["visit_starts_at"],
                 "message": message})
         return result
+
+    def telegram_notifications(self, clinic: str, owner: str, visit_id: str, version: int,
+                               telegram_id: str) -> list[dict]:
+        """Read scoped delivery events without opening a conversation.
+
+        Before the first open this may return the clinic's approved offer.
+        Existing paid conversations can continue receiving their receipts after
+        the initial link expires. The service validates that remote state.
+        """
+        if not isinstance(telegram_id, str) or not re.fullmatch(r"[1-9][0-9]{0,15}", telegram_id):
+            raise AfterVisitError(422, "Проверьте идентификатор Telegram.")
+        if not self.enabled(clinic) or not Path(self.state_path).exists():
+            return []
+        self._current(clinic, owner, visit_id, version)
+        if telegram_id != self._telegram_chat(clinic, owner):
+            raise AfterVisitError(404, "План для уведомлений не найден.")
+        config = self.configs[clinic]
+        target = _json({"base_url": config["base_url"], "shop": config["shop"]})
+        now = self.clock().timestamp()
+        with self._state() as db:
+            row = db.execute("""SELECT e.* FROM after_visit_events e
+                LEFT JOIN after_visit_openings o ON o.event_id=e.id
+                WHERE clinic=? AND patient_id=? AND visit_id=? AND version=?
+                AND remote_code IS NOT NULL AND target=? AND follow_up_at<=?
+                AND (web_chat IS NOT NULL OR o.event_id IS NOT NULL OR created_at>?)""",
+                (clinic, owner, visit_id, version, target, now, now - PLAN_LIFETIME)).fetchone()
+        if row is None:
+            raise AfterVisitError(404, "План для уведомлений не найден.")
+        payload = json.loads(row["payload"])
+        if (payload.get("expected_shop") != config["shop"] or payload.get("require_sandbox") is not True
+                or "clinic_follow_up_at" not in payload
+                or payload.get("verified_telegram_chat") != telegram_id
+                or payload.get("native_telegram") is not True):
+            raise AfterVisitError(409, "Уведомления для этого плана доступны в личном кабинете.")
+        capabilities = self._capabilities(config)
+        if capabilities.get("native_notifications") is not True:
+            return []
+        if capabilities.get("native_telegram") is not True or capabilities.get("verified_telegram_chat") is not True:
+            raise AfterVisitError(409, "Клиника должна обновить подключение уведомлений Telegram.")
+        self._current(clinic, owner, visit_id, version)
+        if telegram_id != self._telegram_chat(clinic, owner):
+            raise AfterVisitError(404, "План для уведомлений не найден.")
+        body = self._request(config, "POST", "/api/clinic-integration/notifications", {
+            "expected_shop": config["shop"], "require_sandbox": True,
+            "plan_id": row["remote_code"], "telegram_chat": telegram_id,
+        }, seller=True)
+        events = body.get("events")
+        if not isinstance(events, list):
+            raise AfterVisitError(502, "Помощник вернул некорректные уведомления. Повторите запрос позже.")
+        seen = set()
+        for event in events:
+            if (not isinstance(event, dict) or set(event) != {"id", "kind", "text"}
+                    or not isinstance(event["id"], str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,128}", event["id"])
+                    or event["id"] in seen or not isinstance(event["kind"], str)
+                    or event["kind"] not in {"receipt", "offer"}
+                    or not isinstance(event["text"], str) or not 1 <= len(event["text"]) <= 2000
+                    or not event["text"].strip()):
+                raise AfterVisitError(502, "Помощник вернул некорректные уведомления. Повторите запрос позже.")
+            seen.add(event["id"])
+        self._current(clinic, owner, visit_id, version)
+        if telegram_id != self._telegram_chat(clinic, owner):
+            raise AfterVisitError(404, "План для уведомлений не найден.")
+        return events
 
     def _verify_paid_history(self, config: dict, code: str):
         self._capabilities(config)
@@ -495,11 +561,14 @@ class AfterVisit:
 
     def telegram_turn(self, clinic: str, owner: str, visit_id: str, version: int,
                       telegram_id: str, update_id: int, *, text: str | None = None,
-                      callback: str | None = None, phone: str | None = None) -> list[dict]:
-        """Relay one native clinic-bot update without claiming another plan.
+                      callback: str | None = None, phone: str | None = None,
+                      select_plan: bool = False) -> list[dict]:
+        """Relay one native clinic-bot update for an authenticated plan.
 
         Remote update idempotency owns model/money side effects. An unchanged
         retry uses the same Telegram update_id; never generate a replacement.
+        Only an explicit plan-choice callback may set select_plan when forwarding
+        the patient's saved question.
         """
         if (not isinstance(telegram_id, str) or not re.fullmatch(r"[1-9][0-9]{0,15}", telegram_id)
                 or type(update_id) is not int or not 0 <= update_id < 2**63 - 1):
@@ -510,6 +579,10 @@ class AfterVisit:
                 or callback is not None and (not isinstance(callback, str) or not re.fullmatch(r"[a-f0-9]{32}", callback))
                 or phone is not None and (not isinstance(phone, str) or not re.fullmatch(r"\+[1-9][0-9]{6,14}", phone))):
             raise AfterVisitError(422, "Передайте одно действие: текст, кнопку или контакт пациента.")
+        if type(select_plan) is not bool or select_plan and (not isinstance(text, str) or not text.strip()):
+            raise AfterVisitError(422, "Выберите план для сохранённого вопроса пациента.")
+        if select_plan:
+            actions["select_plan"] = True
         if not self.enabled(clinic) or not Path(self.state_path).exists():
             raise AfterVisitError(404, "План для обсуждения не найден.")
         self._current(clinic, owner, visit_id, version)
