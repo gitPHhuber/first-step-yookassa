@@ -17,7 +17,7 @@ from connect import connect_router
 from demo import Demo, router
 from demo_admin import demo_admin_router
 from dialog import Dialog, chat_router
-from http_policy import public_origin, validate_origin
+from http_policy import DEMO_READ_ONLY, demo_view, public_origin, validate_origin
 from model import Model
 from order_dialog import OrderDialog
 from recovery import RecoveryWorker
@@ -250,6 +250,8 @@ def app_factory(*, interval: float = 4) -> FastAPI:
 
     @app.middleware("http")
     async def restrict_origin(request: Request, call_next):
+        if demo_view(request) and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            return JSONResponse({"detail": DEMO_READ_ONLY}, status_code=403)
         origin_header = request.headers.get("origin")
         if request.method == "POST" and request.url.path.startswith("/api/") and origin_header is not None:
             try:
@@ -297,6 +299,10 @@ def app_factory(*, interval: float = 4) -> FastAPI:
     @app.get("/", include_in_schema=False)
     @app.get("/embed", include_in_schema=False)
     def buyer_page(request: Request):
+        if request.url.path == "/" and not ({"shop", "start", "chat", "presentation"} & request.query_params.keys()):
+            username = service.buyer_username("quiet") or "stom_clinic_demo_bot"
+            page = (HERE / "static" / "home.html").read_text(encoding="utf-8")
+            return HTMLResponse(page.replace("__TELEGRAM_URL__", f"https://t.me/{username}?start=demo", 1))
         if request.url.path == "/" and (username := buyer_username(request.query_params.get("shop", "quiet"))):
             page = (HERE / "static" / "index.html").read_text(encoding="utf-8")
             link = f'<a class="link small" href="https://t.me/{username}">Открыть в Telegram</a>'

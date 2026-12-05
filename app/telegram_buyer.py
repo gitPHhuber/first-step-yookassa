@@ -293,10 +293,8 @@ class TelegramDialog:
                         title = "Весь план" if view["payment_part"]["amount"] == issued["total"] else "Первый шаг"
                         text = (f"{title}: {amount}. После оплаты закреплю {stage} "
                                 f"на {date_label(view['slot'])} и пришлю чек")
-                        if issued.get("demo"):
-                            card = "5555 5555 5555 4642" if self.dialog.service.demo else "5555 5555 5555 4444"
-                            text += ("\nУчебная оплата, деньги не списываются: карта "
-                                     f"{card}, срок любой будущий, код 123")
+                        if view.get("payment_note"):
+                            text += "\n" + view["payment_note"]
                         texts.append(text)
                     elif not texts:
                         texts.append(f"Готова ссылка на {rub(view['payment_part']['amount'])}.")

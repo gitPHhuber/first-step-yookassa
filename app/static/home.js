@@ -1,0 +1,6 @@
+"use strict";
+
+const telegram = document.getElementById("demo-bot");
+const qr = document.getElementById("qr");
+qr.prepend(shareQr(telegram.href, "QR-код учебного плана в Telegram"));
+qr.hidden = false;

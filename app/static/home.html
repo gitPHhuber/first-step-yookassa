@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Помощник по оплате лечения в Telegram-боте клиники">
+  <title>Первый шаг · Помощник по оплате лечения</title>
+  <link rel="stylesheet" href="/static/home.css">
+  <script defer src="/static/qrcodegen.js"></script>
+  <script defer src="/static/telegram-integration.js"></script>
+  <script defer src="/static/home.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="brand">Первый шаг</p>
+      <h1>«Дорого, я подумаю» превращается в оплаченный план лечения</h1>
+      <p class="intro">Помощник в Telegram-боте клиники. После консультации врача сам возвращается к пациенту, берёт посильный первый платёж через ЮKassa и ведёт оплату по этапам до конца</p>
+      <div class="entry">
+        <a class="button primary" id="demo-bot" href="__TELEGRAM_URL__">Открыть бот клиники как пациент</a>
+        <figure id="qr" hidden>
+          <figcaption>Или наведите камеру телефона</figcaption>
+        </figure>
+        <a class="site-link" href="/?shop=quiet&amp;demo=1">Нет Telegram? Тот же путь на сайте</a>
+      </div>
+    </header>
+    <section aria-labelledby="patient">
+      <h2 id="patient">Что вы увидите за две минуты</h2>
+      <ol>
+        <li>План лечения на 340 000 ₽ по шагам: 20 000 ₽ сейчас, остальное перед этапами</li>
+        <li>Ответьте своими словами: дорого, я подумаю</li>
+        <li>Оплатите первый шаг тестовой картой, чек придёт в чат</li>
+        <li>Спросите «я платил, а мне опять пишут»: помощник сам проверит в ЮKassa</li>
+      </ol>
+    </section>
+    <section aria-labelledby="clinic">
+      <h2 id="clinic">Что видит клиника</h2>
+      <div class="clinic-links">
+        <a class="button" href="/seller?demo=1">Кабинет клиники</a>
+        <a class="button" href="/show?demo=1">Разговор и ЮKassa рядом</a>
+      </div>
+      <p>Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату</p>
+      <p>Подходит клиникам, где лечение идёт по плану: стоматология и ортодонтия, лазерная коррекция зрения, косметология, пластическая хирургия, ЭКО, реабилитация</p>
+    </section>
+    <footer>Учебный стенд хакатона ЮKassa, деньги не списываются <span aria-hidden="true">·</span>
+      <a href="https://github.com/gitPHhuber/first-step-yookassa">Код на GitHub</a>
+    </footer>
+  </main>
+</body>
+</html>

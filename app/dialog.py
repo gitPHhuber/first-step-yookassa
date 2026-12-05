@@ -12,8 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from agent import SELLER_AUDIT_PREFIX, Agent, journal_story, unsafe_money_request
 from service import add_months, iso, moscow_day, quote, rub, schedule
 from treatment import (
-    DEMO_EMAIL, EMAIL, PHONE, PLAN_CODE, PlanDraft, discounted_total, issue_plan, next_day, offer_message, plan_view,
-    treatment_quote,
+    DEMO_EMAIL, EMAIL, PHONE, PLAN_CODE, PlanDraft, demo_payment_note, discounted_total, issue_plan, next_day,
+    offer_message, plan_view, treatment_quote,
 )
 
 MONTH_NAMES = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
@@ -158,6 +158,7 @@ def intent_of(shop, text):
 class ChatOpen(BaseModel):
     shop: str = Field(min_length=1, max_length=80)
     start: str | None = Field(default=None, pattern=PLAN_CODE)
+    public_demo: bool = False
 
 
 class Turn(BaseModel):
@@ -420,6 +421,8 @@ class Dialog:
             quoted = view["plan"] if effective_order else None
             info = plan_view(treatment, shop, self.service.now(), order_offer=quoted)
             view["issued_plan"] = info
+            if info.get("demo") and view["payment_url"]:
+                view["payment_note"] = demo_payment_note(self.service.demo)
             stale = not quoted and view["plan"] and view["plan"]["total"] != info["total"]
             if stale:
                 view.update(offer_id=None, consent=None, schedule=[])
@@ -906,6 +909,9 @@ def chat_router(dialog, showroom=None, password=''):
 
     @routes.post("/chats", status_code=201)
     def create(data: ChatOpen):
+        if data.public_demo and not data.start:
+            plan = dialog.public_demo_plan(data.shop)
+            return dialog.open_plan(data.shop, plan["code"])
         return dialog.new(data.shop, data.start)
 
     @routes.get("/chats/{id_}")

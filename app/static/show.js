@@ -6,7 +6,9 @@ const panel = $("panel");
 const panelFrame = $("panel-frame");
 const nextButton = $("next");
 const more = $("more");
-const follow = new URLSearchParams(location.search).get("follow") === "tg";
+const query = new URLSearchParams(location.search);
+const preview = query.get("demo") === "1";
+const follow = !preview && query.get("follow") === "tg";
 const PH = {vw: 390, vh: 859, m: "matrix3d(0.882051,0,0,0,0,0.882421,0,0,0,0,1,0,141,58,0,1)", out: [500, 418]};
 const SVG = "http://www.w3.org/2000/svg";
 const screen = $("screen");
@@ -87,7 +89,7 @@ function setError(text = "") {
 async function request(action) {
   let response;
   try {
-    response = await fetch("/api/show" + (follow ? "?follow=tg" : ""), {
+    response = await fetch("/api/show" + (preview ? "?demo=1" : follow ? "?follow=tg" : ""), {
       cache: "no-store",
       signal: AbortSignal.timeout(15000),
       ...(action ? {
@@ -150,14 +152,14 @@ function renderControls() {
     if (action === "drop" || action === "decline") button.setAttribute("aria-pressed", String(Boolean(scene?.[action])));
   }
   $("open-payments").disabled = !active || !scene.payments?.length;
-  $("open-seller").disabled = !active;
-  $("open-feed").disabled = !active;
-  $("action-feed").disabled = !active;
+  $("open-seller").disabled = !active && !preview;
+  $("open-feed").disabled = !active && !preview;
+  $("action-feed").disabled = !active && !preview;
 }
 
 function renderMirror(data) {
   const username = data.telegram_username;
-  $("mirror-title").textContent = username ? "Telegram · @" + username : "Telegram";
+  $("mirror-title").textContent = preview ? "Разговор с пациентом" : username ? "Telegram · @" + username : "Telegram";
   const qr = $("telegram-qr");
   const url = data.telegram_url || (username ? "https://t.me/" + username : "");
   if (url && (!qr.firstChild || qr.href !== url)) {
@@ -194,8 +196,8 @@ function render(data) {
   document.querySelector(".show-environment").textContent = data.live ? "Тестовый магазин ЮKassa" : "Учебный стенд";
   $("today").dateTime = data.date;
   $("today").textContent = formatDay(data.date, calendar);
-  $("telegram-mirror").hidden = !follow;
-  buyer.hidden = follow || Boolean(data.opening);
+  $("telegram-mirror").hidden = !follow && (!preview || Boolean(data.opening));
+  buyer.hidden = follow || preview || Boolean(data.opening);
   renderOpening(data.opening);
   if (switched) {
     if (panel.open) closePanel();
@@ -203,11 +205,11 @@ function render(data) {
     cancelAnimationFrame(pointAnimation);
     previousPaid = null;
     $("events").replaceChildren();
-    if (data.chat_id && !follow) {
+    if (data.chat_id && !follow && !preview) {
       buyer.src = "/embed?" + new URLSearchParams({chat: data.chat_id, shop: "show-room", presentation: "1"});
     }
   }
-  if (follow) {
+  if (follow || preview) {
     view = data.view;
     renderMirror(data);
   }
@@ -240,7 +242,7 @@ async function command(action) {
 }
 
 function update() {
-  if (document.hidden || busy || reading || !follow && !scene?.chat_id) return;
+  if (document.hidden || busy || reading || !follow && !preview && !scene?.chat_id) return;
   reading = request().then(render).catch(() => {}).finally(() => { reading = null; });
 }
 
@@ -484,7 +486,7 @@ function closePanel() {
 }
 
 window.addEventListener("message", async event => {
-  if (follow || event.origin !== location.origin) return;
+  if (follow || preview || event.origin !== location.origin) return;
   if (event.source === buyer.contentWindow && event.data?.chat === scene?.chat_id) {
     if (event.data.type === "buyer:update" && event.data.state?.id === scene.chat_id) {
       view = event.data.state;
@@ -510,6 +512,10 @@ $("panel-close").addEventListener("click", closePanel);
 
 function openSeller() {
   if ($("open-seller").disabled) return;
+  if (preview) {
+    window.open("/seller?demo=1", "_blank", "noopener");
+    return;
+  }
   if (follow) {
     window.open("/seller?shop=quiet", "_blank", "noopener");
     return;
@@ -563,6 +569,7 @@ document.addEventListener("pointerdown", event => {
 });
 nextButton.addEventListener("click", advance);
 $("follow-telegram").setAttribute("aria-pressed", String(follow));
+$("follow-telegram").hidden = preview;
 $("follow-telegram").addEventListener("click", () => {
   const url = new URL(location.href);
   if (follow) url.searchParams.delete("follow");
@@ -579,7 +586,7 @@ async function initialize() {
   let starting = false;
   try {
     scene = await request();
-    if (!scene.chat_id && !follow) {
+    if (!scene.chat_id && !follow && !preview) {
       starting = true;
       render(await request("reset"));
     } else {
@@ -588,6 +595,7 @@ async function initialize() {
       render(current);
     }
     $("stage").hidden = false;
+    if (preview) setError("В учебном входе действия выключены");
     setInterval(update, 1700);
     document.addEventListener("visibilitychange", update);
   } catch (error) {

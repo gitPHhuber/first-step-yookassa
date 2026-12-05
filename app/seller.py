@@ -16,7 +16,7 @@ from agent import journal_story
 from pydantic import BaseModel, Field
 
 from config import Money, Rules, WorkloadMinutes
-from http_policy import public_origin, require_admin
+from http_policy import demo_view, public_origin, require_admin
 from model import ModelLimit
 from plan_media import MEDIA_ERROR, MEDIA_LIMIT, accepts_plan_media, parse_plan_media
 from sales import REASONS, REVIEWABLE, TOOL_INFO
@@ -332,7 +332,10 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
 
     @routes.get("/seller")
     def seller_page(request: Request):
-        authorize(request, password, service)
+        if demo_view(request):
+            service.showroom.require_preview()
+        else:
+            authorize(request, password, service)
         return FileResponse(SELLER_PAGE, media_type="text/html")
 
     @routes.get("/seller/login")
@@ -359,6 +362,12 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
 
     @routes.get("/api/seller")
     def seller(request: Request):
+        if demo_view(request):
+            scene = service.showroom
+            scene.require_preview()
+            with store.lock:
+                scope = Scope(SHOW, scene.chat_id or "preview")
+                return seller_view(scene.scene_service, scene.worker, model, scope)
         scope = authorize(request, password, service)
         if scope.chat:
             with store.lock:

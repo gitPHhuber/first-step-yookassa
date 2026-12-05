@@ -21,6 +21,11 @@ MONTHS = (
 )
 
 
+def demo_payment_note(local: bool):
+    card = "5555 5555 5555 4642" if local else "5555 5555 5555 4444"
+    return f"Учебная оплата, деньги не списываются: карта {card}, срок любой будущий, код 123"
+
+
 class TreatmentStage(Rules):
     name: str = Field(default="", max_length=100)
     date: Date | None = None

@@ -263,7 +263,7 @@ function install(data, shop, {newConversation = false, rememberHistory = false, 
     confirmationKey = "";
     consent.checked = false;
     message.value = "";
-    email.value = presentation ? "show@example.com" : "";
+    email.value = data.issued_plan?.demo ? "demo@example.test" : presentation ? "show@example.com" : "";
     viewedMandates = "";
     for (const row of messageRows.splice(0)) row.node.remove();
   }
@@ -312,7 +312,8 @@ async function boot({newChat = false} = {}) {
     if (start) {
       data = await request("/api/chats", {shop: shop.id, start});
     } else if (!data) {
-      data = await (newChat ? request("/api/chats", {shop: shop.id}) : savedOrNew(shop.id));
+      const demo = params.get("demo") === "1" && !embedded;
+      data = await (demo || newChat ? request("/api/chats", {shop: shop.id, public_demo: demo}) : savedOrNew(shop.id));
     }
     if (revision !== generation) return;
     install(data, shop, {explicitShop: desired});
@@ -508,7 +509,7 @@ function paymentLink() {
     const local = url.origin === location.origin && /^\/demo\/checkout\/[a-f0-9]{32}$/.test(url.pathname);
     if (!local && (url.protocol !== "https:" || !/^https:\/\//i.test(view.payment_url))) return null;
     if (local && framed) url.searchParams.set("surface", "embed");
-    if (local && presentation) url.searchParams.set("presentation", "1");
+    if (local && (presentation || view.issued_plan?.demo)) url.searchParams.set("presentation", "1");
     return {url};
   } catch {
     return null;
@@ -608,7 +609,7 @@ function renderHistory() {
   replaceWhenChanged(payment, [link?.url.href, view.payment_part, view.schedule?.find(part => part.status === "pending"), view.plan?.name, view.plan?.now],
     () => {
       if (!link) return [];
-      const note = node("p", "muted small payment-note", paymentNote);
+      const note = node("p", "muted small payment-note", view.payment_note || paymentNote);
       note.id = "payment-note";
       return [paymentRow(link), note];
     });
@@ -706,9 +707,9 @@ function renderQuick() {
           buttons.push(chip(label, () => openConfirmation(value), {command: false}));
         }
       }
-      if (presentation && view.consent?.auto) {
+      if ((presentation || view.issued_plan?.demo) && view.consent?.auto) {
         buttons.unshift(chip("Согласен с условиями, получить ссылку", () => run({
-          op: "confirm", email: "show@example.com", mode: "auto", offer_id: view.offer_id,
+          op: "confirm", email: email.value.trim(), mode: "auto", offer_id: view.offer_id,
         })));
       }
     } else if (view.actions?.length) {
@@ -787,7 +788,7 @@ function renderConfirmation() {
   }
   const options = Object.keys(modeLabel).filter(value => view.consent?.[value]);
   if (!confirmationKey.startsWith(view.offer_id + "|") || !options.includes(mode)) {
-    const preferred = presentation ? "auto" : view.invoice_requested ? "invoice" : "link";
+    const preferred = presentation || view.issued_plan?.demo ? "auto" : view.invoice_requested ? "invoice" : "link";
     mode = options.includes(preferred) ? preferred : options[0];
   }
   const next = view.offer_id + "|" + mode + "|" + (view.consent?.[mode] || "");
