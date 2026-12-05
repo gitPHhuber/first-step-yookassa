@@ -18,7 +18,7 @@ class HomeTests(unittest.TestCase):
             assert "https://t.me/configured_clinic_bot?start=demo" in page.text
             assert "Тот же путь на сайте" in page.text
             assert stand.service.shops["quiet"].name in page.text
-            assert "Операция, 15 марта" in page.text and "Коронки, 15 июня" in page.text
+            assert "Перед операцией, до 12 марта" in page.text and "Перед коронками, до 12 июня" in page.text
             assert "100 000 ₽" in page.text and "220 000 ₽" in page.text
             with stand.store.db() as db:
                 assert db.execute("SELECT COUNT(*) FROM treatment_plans").fetchone()[0] == 0

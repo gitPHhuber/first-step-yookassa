@@ -26,9 +26,9 @@ from recovery import RecoveryWorker
 from refunds import Refunds
 from seller import Scope, seller_router, seller_view
 from seller_assistant import SellerAssistant
-from service import HERE, Service, Store, rub
+from service import HERE, Service, Store, moscow_day, quote, rub, schedule
 from showroom import Showroom, show_router
-from telegram_buyer import TelegramBuyer
+from telegram_buyer import TelegramBuyer, stage_words
 from telegram_seller import TelegramError, TelegramSeller, TelegramTransport, seller_destinations
 
 
@@ -306,17 +306,19 @@ def app_factory(*, interval: float = 4) -> FastAPI:
             draft = app.state.dialog.public_demo_draft()
             shop = service.shops.get("quiet")
             clinic = shop.name if shop else "Учебная клиника"
-            rows = "".join(
-                f'<div><span>{escape(stage.name)}, {date_label(stage.date)}</span>'
-                f'<b class="money">{rub(stage.amount)}</b></div>'
-                for stage in draft.stages
-            )
+            rows = []
+            if shop:
+                offer = quote(shop, shop.default_stage, treatment=draft.model_dump(mode="json"))
+                for part in schedule(shop, offer, draft.stages[0].date, service.now()):
+                    stage = draft.stages[part["stage_index"]]
+                    label = f"Перед {stage_words(stage.name)[1]}, до {date_label(moscow_day(part['due']))}"
+                    rows.append(f'<div><span>{escape(label)}</span><b class="money">{rub(part["amount"])}</b></div>')
             page = Template((HERE / "static" / "home.html").read_text(encoding="utf-8"))
             return HTMLResponse(page.substitute(
                 telegram_url=f"https://t.me/{escape(username)}?start=demo",
                 clinic=escape(clinic), initial=escape(clinic[:1]), patient=escape(draft.patient),
                 doctor=escape(draft.doctor), treatment=escape(draft.service),
-                total=rub(draft.total), advance=rub(draft.advance), stage_rows=rows,
+                total=rub(draft.total), advance=rub(draft.advance), stage_rows="".join(rows),
             ))
         if request.url.path == "/" and (username := buyer_username(request.query_params.get("shop", "quiet"))):
             page = (HERE / "static" / "index.html").read_text(encoding="utf-8")
