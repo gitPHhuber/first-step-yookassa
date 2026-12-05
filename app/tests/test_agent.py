@@ -369,6 +369,154 @@ class AgentTests(unittest.TestCase):
                 self.assertNotIn("20 000 ₽", reply)
                 self.assertNotIn("Уточните", reply)
 
+    def test_two_plan_payments_explain_both_receipts_and_the_confirmed_balance(self):
+        root = self.pay()
+        part = self.pay_next_part(root)
+        numbers = {row["order_id"]: row["number"] for row in self.rows(
+            "SELECT order_id,number FROM receipts WHERE refund_id IS NULL AND status='succeeded'",
+        )}
+        # A fresh response must find each receipt by its own payment, not depend on cached receipts.
+        with self.stand.store.db(write=True) as db:
+            db.execute("DELETE FROM receipts")
+        calls = self.enterContext(patch.object(self.sales, "mcp", wraps=self.sales.mcp))
+        questions = (
+            ("За что у меня два платежа?", {"intent": "paid_dispute"}),
+            ("У меня два чека. Это двойное списание?", {"intent": "paid_dispute", "topic": "duplicate"}),
+            ("Деньги списали два раза?", {"intent": "paid_dispute", "topic": "duplicate"}),
+            ("Где оба чека за два платежа?", {"intent": "receipt"}),
+            ("За что у меня два платежа?", {"intent": "paid_dispute"}),
+        )
+        for text, args in questions:
+            with self.subTest(text=text):
+                reply, view = self.read(text, ("finish", args))
+                self.assertIn("две оплаты разных частей", reply)
+                self.assertRegex(reply, rf"20 000 ₽[^\n]*аванс[^\n]*операцию[^\n]*Чек № {numbers[root['id']]}\.")
+                self.assertRegex(reply, rf"100 000 ₽[^\n]*оставшаяся оплата[^\n]*операцию[^\n]*Чек № {numbers[part['id']]}\.")
+                self.assertIn("имплантация", reply)
+                self.assertIn("осталось 220 000 ₽", reply)
+                self.assertNotIn("Уточните", reply)
+                self.assertIsNone(FORBIDDEN.search(reply))
+                self.assertLessEqual(len(reply.splitlines()), 4)
+                self.assertIsNone(view["offer_id"])
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 2)
+        self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind IN ('invoice','refund')"), [])
+        self.assertEqual(self.rows("SELECT id FROM refunds"), [])
+        self.assertEqual(self.rows("SELECT id FROM handoffs"), [])
+        checked = {call.args[4].get("payment_id") for call in calls.call_args_list
+                   if call.args[3] == "get_receipts"}
+        self.assertEqual(checked, {root["payment_id"], part["payment_id"]})
+        self.assertFalse(any(call.args[3].startswith("create_") for call in calls.call_args_list))
+
+    def test_two_payments_do_not_copy_the_first_receipt_to_the_second(self):
+        root = self.pay()
+        part = self.pay_next_part(root)
+        number = self.rows("SELECT number FROM receipts WHERE order_id=?", root["id"])[0]["number"]
+        real_gateway = self.service.gateway
+
+        def gateway(shop):
+            actual = real_gateway(shop)
+            real_call = actual.call
+            def wrapped(tool, args=None):
+                if tool == "get_receipts" and args.get("payment_id") == part["payment_id"]:
+                    return Page([], None)
+                return real_call(tool, args)
+            actual.call = wrapped
+            return actual
+
+        with patch.object(self.service, "gateway", side_effect=gateway):
+            reply, _ = self.read("Где оба чека?", ("finish", {"intent": "receipt"}))
+        self.assertRegex(reply, rf"20 000 ₽[^\n]*Чек № {number}\.")
+        self.assertRegex(reply, r"100 000 ₽[^\n]*Чек пока не найден")
+        self.assertEqual(reply.count("Чек №"), 1)
+        self.assertIn("осталось 220 000 ₽", reply)
+
+    def test_offline_two_payments_explain_saved_receipts_without_a_gateway(self):
+        root = self.pay()
+        part = self.pay_next_part(root)
+        numbers = {row["order_id"]: row["number"] for row in self.rows(
+            "SELECT order_id,number FROM receipts WHERE refund_id IS NULL AND status='succeeded'",
+        )}
+        with patch.object(self.model, "configured", False), patch.object(
+            self.service, "gateway", side_effect=AssertionError("Offline reply must not call MCP"),
+        ):
+            for _ in range(2):
+                reply, _ = self.read("За что у меня два платежа?")
+                self.assertIn("По сохранённой проверке", reply)
+                self.assertRegex(reply, rf"20 000 ₽[^\n]*аванс[^\n]*операцию[^\n]*Чек № {numbers[root['id']]}\.")
+                self.assertRegex(reply, rf"100 000 ₽[^\n]*оставшаяся оплата[^\n]*операцию[^\n]*Чек № {numbers[part['id']]}\.")
+                self.assertIn("осталось 220 000 ₽", reply)
+                self.assertIn("Текущий статус в ЮKassa требует отдельной сверки", reply)
+                self.assertNotIn("Уточните", reply)
+                self.assertIsNone(FORBIDDEN.search(reply))
+                self.assertLessEqual(len(reply.splitlines()), 4)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations")), 2)
+        self.assertEqual(self.rows("SELECT id FROM refunds"), [])
+        self.assertEqual(self.rows("SELECT id FROM handoffs"), [])
+
+    def test_explicit_refund_of_both_payments_is_not_replaced_by_a_breakdown(self):
+        self.pay_next_part(self.pay())
+        reply, _ = self.read("Хочу отменить лечение и вернуть оба платежа",
+                             ("finish", {"intent": "refund"}))
+        self.assertIn("возврат", reply.lower())
+        self.assertNotIn("две оплаты разных частей", reply)
+        self.assertTrue(self.rows("SELECT id FROM refunds WHERE status='proposed'"))
+        self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='refund'"), [])
+
+    def test_incomplete_two_payment_evidence_keeps_duplicate_review(self):
+        root = self.pay()
+        self.pay_next_part(root)
+        real_gateway = self.service.gateway
+
+        for unfinished in ("get_payments_list", "get_receipts"):
+            with self.subTest(unfinished=unfinished):
+                def gateway(shop):
+                    actual = real_gateway(shop)
+                    real_call = actual.call
+                    def wrapped(tool, args=None):
+                        result = real_call(tool, args)
+                        if tool == unfinished and (tool != "get_receipts" or args.get("payment_id") == root["payment_id"]):
+                            return Page(result.items, "more-results")
+                        return result
+                    actual.call = wrapped
+                    return actual
+
+                with patch.object(self.service, "gateway", side_effect=gateway):
+                    reply, _ = self.read("У меня два чека. Это двойное списание?",
+                                         ("finish", {"intent": "paid_dispute", "topic": "duplicate"}))
+                self.assertIn("передал сотруднику", reply)
+                self.assertNotIn("две оплаты разных частей", reply)
+                self.assertNotIn("осталось 220 000 ₽", reply)
+        self.assertEqual(self.rows("SELECT id FROM refunds"), [])
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations")), 2)
+
+    def test_two_payments_without_consistent_terms_keep_duplicate_review(self):
+        root = self.pay()
+        self.pay_next_part(root)
+        with self.stand.store.db(write=True) as db:
+            db.execute("UPDATE orders SET amount=amount+1 WHERE id IN "
+                       "(SELECT id FROM installments WHERE plan_id=?) AND verified_at IS NULL", (root["id"],))
+        reply, _ = self.read("У меня два чека. Это двойное списание?",
+                             ("finish", {"intent": "paid_dispute", "topic": "duplicate"}))
+        self.assertIn("передал сотруднику", reply)
+        self.assertNotIn("осталось", reply)
+        self.assertEqual(self.rows("SELECT id FROM refunds"), [])
+
+    def test_two_payments_for_one_part_still_require_a_refund_confirmation(self):
+        root = self.pay()
+        operation = self.service.gateway("quiet").call("create_payment", payment_args(
+            root["amount"], self.sales.attempt(root["id"])["description"],
+        ))
+        self.assertEqual(self.stand.client.post(operation.url, data={"card": "4444"}).status_code, 303)
+        for _ in range(2):
+            reply, _ = self.read("За что у меня два платежа?",
+                                 ("finish", {"intent": "paid_dispute", "topic": "duplicate"}))
+            self.assertIn("две оплаты одной части", reply)
+            self.assertIn("подтвердит клиника", reply)
+            self.assertNotIn("две оплаты разных частей", reply)
+            self.assertNotIn("осталось", reply)
+        self.assertEqual(self.rows("SELECT amount,status FROM refunds"), [{"amount": 2000000, "status": "proposed"}])
+        self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='refund'"), [])
+
     def test_equal_payment_amounts_still_require_clarification(self):
         draft = DRAFT | {"advance": 20000, "stages": [
             DRAFT["stages"][0] | {"amount": 20000}, DRAFT["stages"][1] | {"amount": 300000},

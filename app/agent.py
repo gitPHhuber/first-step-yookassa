@@ -137,9 +137,22 @@ def payment_amount(text):
     return value * 1000 if match[3].lower().startswith("тыс") else value
 
 
+def multiple_payment_question(text):
+    if re.search(r"\b(?:верн\w*|возврат\w*|отмен\w*)", text, re.I):
+        return False
+    return bool(re.search(
+        r"\b(?:два|двух|оба|обоих|несколько|2)\s+(?:плат[её]ж|чек|списан)|"
+        r"\bдвойн\w*\s+(?:списан|оплат|плат[её]ж)|"
+        r"\b(?:списа|снял|оплати|заплати)\w*.{0,30}\b(?:дважды|два\s+раза)\b|"
+        r"\b(?:дважды|два\s+раза)\s+(?:списа|снял|оплати|заплати)", text, re.I,
+    ))
+
+
 def local_payment_answer(service, sales, shop, chat_id, root, treatment, text):
     """Explain recorded charges without triggering a model, gateway or payment reconciliation."""
-    if not re.search(r"\bза\s+что\b.{0,80}\b(?:списа\w*|снял\w*|оплати\w*|заплати\w*)", text, re.I):
+    if not multiple_payment_question(text) and not re.search(
+        r"\bза\s+что\b.{0,80}\b(?:списа\w*|снял\w*|оплати\w*|заплати\w*)", text, re.I,
+    ):
         return None
     return BuyerTools(service, sales, shop, chat_id, root, treatment).saved_payment_answer(text)
 
@@ -640,7 +653,7 @@ class BuyerTools:
         elif not possible_duplicate and self.proposal == "create_refund" and rule_intent == "refund":
             choice.intent, topic = "refund", None
         if choice.intent in {"check", "refund", "dispute"}:
-            answer = self.duplicate_answer(review=topic == "duplicate")
+            answer = self.duplicate_answer(review=topic == "duplicate", text=text)
             if answer is not None:
                 choice.intent = "check"
                 choice.answer = answer
@@ -691,17 +704,19 @@ class BuyerTools:
     def patient_check(self, choice, topic, text, state):
         state.pop("draft", None)
         receipt = choice.intent == "receipt"
+        multiple = multiple_payment_question(text)
         reason = "receipt" if receipt else "dispute"
         try:
             if self.root is not None:
-                if not receipt and "get_payments_list" not in self.findings:
+                if (not receipt or multiple) and "get_payments_list" not in self.findings:
                     self.read("get_payments_list", {}, source="program")
                 if "get_payment" not in self.findings:
                     self.read("get_payment", {"id": "first"}, source="program")
                 paid = self.first_observed_payment()
                 if paid and paid.status == "succeeded" and "get_receipts" not in self.findings:
                     self.read("get_receipts", {"payment_id": paid.id}, source="program")
-                choice.answer = self.duplicate_answer(review=topic == "duplicate") if not receipt else None
+                choice.answer = (self.duplicate_answer(review=topic == "duplicate", text=text)
+                                 if not receipt or multiple else None)
                 if choice.answer:
                     return "duplicate"
                 if topic != "duplicate":
@@ -802,12 +817,85 @@ class BuyerTools:
                 check = f"Чек № {receipt['number']}." if receipt else "Чек в кабинете пока не найден."
                 lines.append(f"Оплата {rub(order['amount'])} была подтверждена. "
                              f"{self.order_purpose(order, order['amount'])} {check}")
+        if multiple_payment_question(text) and len(paid) == 2:
+            remaining = self.two_part_balance()
+            if remaining is not None:
+                lines.append(f"По согласованному графику осталось {rub(remaining)}. "
+                             "Текущий статус в ЮKassa требует отдельной сверки.")
+                return "\n".join(lines)
         if len(paid) > 1:
             lines.append("Уточните дату списания." if requested is not None else "Уточните сумму или дату списания.")
         lines.append("Текущий статус в ЮKassa требует отдельной сверки.")
         return "\n".join(lines)
 
-    def duplicate_answer(self, *, review):
+    def two_part_balance(self):
+        """Return the accepted schedule's balance only for two locally verified, distinct parts."""
+        if self.treatment is None or self.root is None:
+            return None
+        paid = [order for order in self.orders.values() if order["verified_at"] is not None]
+        if len(paid) != 2 or self.root_id not in {order["id"] for order in paid}:
+            return None
+        plan = self.sales._plan(self.root_id)
+        offer = json.loads(self.root["offer"])
+        parts = self.sales.parts(self.root_id)
+        expected = [part["remaining"] for part in offer.get("parts", []) if part.get("remaining", 0) > 0]
+        if (plan is None or plan["status"] != "active" or plan["agreed"] is None
+                or not self.sales.terms_match(plan, self.shop)
+                or [part["amount"] for part in parts] != expected
+                or self.root["amount"] + sum(expected) != offer.get("total")):
+            return None
+        with self.service.store.db() as db:
+            if db.execute(
+                "SELECT 1 FROM refunds r LEFT JOIN installments i ON i.id=r.order_id "
+                "WHERE r.order_id=? OR i.plan_id=? LIMIT 1", (self.root_id, self.root_id),
+            ).fetchone():
+                return None
+        remaining = sum(part["amount"] for part in parts if part["verified_at"] is None)
+        return remaining if remaining == offer["total"] - sum(order["amount"] for order in paid) else None
+
+    def two_payment_answer(self, text):
+        # A complete, scoped list can distinguish two agreed parts from two charges for one part.
+        # Do not infer this from the number of receipts, the model's label, or a partial page.
+        if (not multiple_payment_question(text) or self.human or "get_payments_list" not in self.findings
+                or "get_payments_list" in self.incomplete
+                or any(self.findings.get(tool) for tool in ("get_refund", "get_refunds_list"))
+                or "get_refunds_list" in self.incomplete):
+            return None
+        remaining = self.two_part_balance()
+        if remaining is None:
+            return None
+        paid = [item for item in self.findings["get_payments_list"].values() if item.status == "succeeded"]
+        by_order = {self.payments[item.id]["id"]: item for item in paid}
+        verified = {order["id"] for order in self.orders.values() if order["verified_at"] is not None}
+        if (len(paid) != 2 or len(by_order) != 2 or set(by_order) != verified
+                or any(self.orders[order_id]["payment_id"] != item.id for order_id, item in by_order.items())
+                or any(item.id in {payment.id for payment in paid} and item.status != "succeeded"
+                       for item in self.findings.get("get_payment", {}).values())):
+            return None
+        # Read each payment's own receipt once. A complete second query must not conceal
+        # an unfinished first query in the shared findings.
+        for item in paid:
+            if not any(tool == "get_receipts" and dict(filters).get("payment_id") == item.id
+                       for tool, filters in self.cursors):
+                self.read("get_receipts", {"payment_id": item.id}, source="program")
+        if any(cursor for (tool, _), cursor in self.cursors.items() if tool == "get_receipts"):
+            return None
+        lines = ["ЮKassa подтвердила две оплаты разных частей плана:"]
+        for order_id in self.orders:
+            if order_id not in by_order:
+                continue
+            item = by_order[order_id]
+            receipts = [receipt for receipt in self.findings.get("get_receipts", {}).values()
+                        if receipt.type == "payment" and receipt.payment_id == item.id]
+            numbers = sorted({receipt.number for receipt in receipts if receipt.status == "succeeded" and receipt.number})
+            check = ("Чек № " + ", ".join(numbers) + "." if numbers else "Чек ещё регистрируется."
+                     if any(receipt.status == "pending" for receipt in receipts) else "Чек пока не найден.")
+            purpose = self.payment_purpose(item).removeprefix("Назначение: ")
+            lines.append(f"{rub(item.amount)}: {purpose} {check}")
+        lines.append(f"По согласованному графику осталось {rub(remaining)}.")
+        return "\n".join(lines)
+
+    def duplicate_answer(self, *, review, text=""):
         values = self.findings.get("get_payments_list", {})
         for order_id, order in self.orders.items():
             pair = [item for item in values.values() if item.status == "succeeded"
@@ -822,6 +910,9 @@ class BuyerTools:
                     self.human = True
                     return f"Нашёл две оплаты одной части. Возврат лишних {rub(Decimal(amount) / 100)} подтвердит клиника."
             review = True
+        breakdown = self.two_payment_answer(text)
+        if breakdown is not None:
+            return breakdown
         if review and len([item for item in values.values() if item.status == "succeeded"]) > 1:
             self.sales.handoff(self.chat_id, self.root_id, "refund_review")
             self.human = True
