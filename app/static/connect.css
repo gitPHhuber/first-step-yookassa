@@ -7,12 +7,12 @@
 }
 .connect-fields {
   display: grid;
-  gap: 16px;
+  gap: 15px;
   min-width: 0;
   padding: 0;
   border: 0;
 }
-.connect-group, .connect-payment { padding: 16px 24px 20px; }
+.connect-group, .connect-payment { padding: 16px 24px; }
 .connect-group .label { margin: 12px 0 6px; }
 .connect-group .field, .connect-attachment .btn { border-color: #c6d0cc; }
 .connect-group .field[aria-invalid="true"] { border-color: var(--red); }
@@ -97,12 +97,12 @@
 .connect-setting label:not(:first-child) { margin-top: 10px; }
 .connect-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .connect-options { display: grid; gap: 8px; }
-.connect-actions { margin-top: 20px; }
+.connect-actions { margin-top: 15px; }
 .connect-actions .go { width: 100%; min-height: 54px; height: auto; padding-block: 12px; font-size: 18px; white-space: normal; }
 #connect-error { margin-top: 12px; }
-.connect-aside { display: flex; flex-direction: column; min-width: 0; }
+.connect-aside { display: flex; flex-direction: column; min-width: 0; align-self: start; }
 .connect-aside > .cap { margin-bottom: 8px; }
-#connect-preview { flex: 1; min-height: 440px; overflow-wrap: anywhere; }
+#connect-preview { min-height: clamp(440px, calc(100dvh - 205px), 780px); overflow-wrap: anywhere; }
 #preview-conversation { display: flex; flex-direction: column; }
 #preview-greeting { align-self: flex-start; max-width: 90%; }
 .connect-preview-plan { margin-top: 8px; }
