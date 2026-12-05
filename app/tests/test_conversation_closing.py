@@ -312,7 +312,7 @@ class ConversationClosingTests(unittest.TestCase):
                 reply = outgoing[-1]
                 keyboard = reply.get("reply_markup", {}).get("inline_keyboard", [])
                 labels = {button["text"] for row in keyboard for button in row}
-                self.assertTrue(labels & {"В начало", "Мои записи", "Записаться"})
+                self.assertTrue(labels & {"🏠 В начало", "📋 Мои записи", "📅 Записаться"})
                 self.assertRegex(reply["text"].casefold(), CLOSING_TEXT)
                 self.assertEqual(self.state(), ([], ([], [])))
 

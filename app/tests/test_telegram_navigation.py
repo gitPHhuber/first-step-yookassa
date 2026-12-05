@@ -18,8 +18,8 @@ from telegram_navigation import navigation_reply
 from tests.test_telegram_bot import callback, message
 
 
-GUEST_MENU = [["Начать в Telegram"], ["У меня уже есть кабинет"]]
-PATIENT_MENU = [["Записаться", "Мои записи"], ["План лечения", "В начало"]]
+GUEST_MENU = [["👋 Начать в Telegram"], ["👤 У меня уже есть кабинет"]]
+PATIENT_MENU = [["📅 Записаться", "📋 Мои записи"], ["📝 План лечения", "🏠 В начало"]]
 
 
 class PlanBackNavigationTests(unittest.TestCase):
@@ -153,6 +153,38 @@ class TelegramNavigationTests(unittest.TestCase):
         self.assert_main_menu(self.write("В начало"))
         self.assert_persistent_keyboards(42, [GUEST_MENU, PATIENT_MENU])
 
+    def test_existing_guest_keyboard_is_replaced_and_new_labels_work(self):
+        self.adapter.store.prepare(
+            "keyboard:v1:42:0", "42", None,
+            {"text": "Старые кнопки", "reply_keyboard": {"keyboard": [[{"text": "Начать в Telegram"}]]}},
+        )
+        self.adapter.flush()
+        self.requests.clear()
+        linking = self.write("👤 У меня уже есть кабинет")
+        self.assertIn("Связать Telegram", linking["text"])
+        self.assert_persistent_keyboards(42, [GUEST_MENU])
+        self.assert_main_menu(self.write("👋 Начать в Telegram"))
+        self.assert_persistent_keyboards(42, [GUEST_MENU, PATIENT_MENU])
+        self.assert_main_menu(self.write("🏠 В начало"))
+        self.assert_persistent_keyboards(42, [GUEST_MENU, PATIENT_MENU])
+
+    def test_text_back_uses_a_legacy_inline_button(self):
+        patient = self.identities.telegram_patient("atlas", "42")
+        doctors = self.write("📅 Записаться")
+        slots = self.press(doctors, "Елена Волкова")
+        self.find_button(slots, r"^⬅️ Назад$")
+        with self.adapter.store.connection() as connection:
+            row = connection.execute(
+                "SELECT requests FROM telegram_deliveries WHERE event_id = ?",
+                (f"update:{self.update_id}",),
+            ).fetchone()
+            requests = row["requests"].replace("⬅️ Назад", "Назад")
+            connection.execute(
+                "UPDATE telegram_deliveries SET requests = ? WHERE event_id = ? AND patient = ?",
+                (requests, f"update:{self.update_id}", patient),
+            )
+        self.assertEqual(self.write("Назад")["text"], doctors["text"])
+
     def test_existing_patient_gets_native_buttons_on_first_private_update(self):
         self.identities.telegram_patient("atlas", "42")
         self.adapter.handle_update(message(0, "/start", chat_type="group"))
@@ -165,9 +197,9 @@ class TelegramNavigationTests(unittest.TestCase):
         self.assertEqual(len(self.requests), 2)
 
         self.adapter = self.new_adapter()
-        self.assertIn("запис", self.write("Мои записи")["text"].casefold())
-        self.assertIn("план", self.write("План лечения")["text"].casefold())
-        self.assert_main_menu(self.write("В начало"))
+        self.assertIn("запис", self.write("📋 Мои записи")["text"].casefold())
+        self.assertIn("план", self.write("📝 План лечения")["text"].casefold())
+        self.assert_main_menu(self.write("🏠 В начало"))
         self.assert_persistent_keyboards(42, [PATIENT_MENU])
         self.assertEqual(len(self.requests), 5)
 

@@ -57,6 +57,7 @@ class FakeAssistant:
 class FakeIdentities:
     def __init__(self):
         self.accounts = {}
+        self.login_requests = []
 
     def telegram_patient(self, clinic, telegram_id):
         return self.accounts.setdefault(telegram_id, f"patient-{telegram_id}")
@@ -72,6 +73,10 @@ class FakeIdentities:
 
     def telegram_accounts(self, clinic):
         return list(self.accounts.items())
+
+    def telegram_login_code(self, clinic, telegram_id):
+        self.login_requests.append((clinic, telegram_id))
+        return "123456"
 
 
 class TelegramTests(unittest.TestCase):
@@ -131,6 +136,84 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(len(self.assistant.calls), 1)
         self.assertNotIn("43", self.identities.accounts)
         self.assertIn("Ссылка привязки", self.requests[-1][1]["text"])
+
+    def test_login_code_only_for_registered_private_sender(self):
+        self.send(message(1, "/login", chat_type="group"))
+        self.assertEqual(self.requests, [])
+        self.send(message(2, "/login", sender=43))
+        self.assertIn("сначала создайте профиль", self.requests[-1][1]["text"])
+        self.assertEqual(self.identities.accounts, {"42": "patient-42"})
+        self.assertEqual(self.identities.login_requests, [])
+
+        update = message(3, "/login@atlas_test_bot")
+        self.adapter.handle_update(update)
+        self.adapter.handle_update(update)
+        self.assertEqual(self.identities.login_requests, [])
+        self.adapter.flush()
+        payload = self.requests[-1][1]
+        self.assertEqual(payload["chat_id"], "42")
+        self.assertEqual(payload["text"].splitlines()[-1], "123456")
+        self.assertIn("Войти через Telegram", payload["text"])
+        self.assertNotIn("parse_mode", payload)
+        request_count = len(self.requests)
+        self.adapter.store = TelegramStore(self.path, "123:atlas")
+        self.send(update)
+        self.assertEqual(len(self.requests), request_count)
+        self.assertEqual(self.identities.login_requests, [("atlas", "42")])
+        self.assertEqual(self.assistant.calls, [])
+        with sqlite3.connect(self.path) as db:
+            requests, status = db.execute(
+                "SELECT requests, status FROM telegram_deliveries WHERE event_id = 'update:3'"
+            ).fetchone()
+        self.assertNotIn("123456", requests)
+        self.assertEqual(status, "sent")
+
+    def test_login_transport_retry_keeps_only_instruction_in_outbox(self):
+        self.send(message(1))
+        self.responses.append(httpx.ReadTimeout("response lost"))
+        update = message(2, "/login")
+        with self.assertRaises(TelegramError):
+            self.send(update)
+        (pending,) = self.store.pending()
+        self.assertEqual(pending["event_id"], "update:2")
+        self.assertNotIn("123456", pending["requests"])
+        self.adapter.store = TelegramStore(self.path, "123:atlas")
+        self.send(update)
+        self.assertEqual(self.identities.login_requests, [("atlas", "42"), ("atlas", "42")])
+        self.assertEqual(self.requests[-1][1]["text"].splitlines()[-1], "123456")
+        self.assertEqual(self.store.pending(), [])
+
+    def test_site_login_button_issues_code_only_to_its_owner(self):
+        self.send(message(1))
+        buttons = self.requests[-1][1]["reply_markup"]["inline_keyboard"]
+        (login,) = [button for row in buttons for button in row if button["text"] == "👤 Войти на сайт"]
+        self.send(callback(2, login["callback_data"], sender=43))
+        self.assertEqual(self.identities.login_requests, [])
+        self.assertNotIn("43", self.identities.accounts)
+        self.send(callback(3, login["callback_data"]))
+        self.send(callback(3, login["callback_data"]))
+        self.assertEqual(self.identities.login_requests, [("atlas", "42")])
+        self.assertEqual(self.requests[-1][1]["text"].splitlines()[-1], "123456")
+        self.assertEqual(len(self.assistant.calls), 1)
+
+    def test_sent_login_code_restores_same_patient_and_can_only_be_used_once(self):
+        from identity import IdentityStore
+
+        identities = IdentityStore(self.path)
+        patient = identities.telegram_patient("atlas", "42")
+        self.adapter = TelegramAdapter("atlas", self.assistant, identities, self.store, self.api)
+        self.send(message(1, "/login"))
+        code = self.requests[-1][1]["text"].splitlines()[-1]
+        with sqlite3.connect(self.path) as db:
+            requests, = db.execute(
+                "SELECT requests FROM telegram_deliveries WHERE event_id = 'update:1'"
+            ).fetchone()
+        self.assertNotIn(code, requests)
+        browser_session = identities.new_session("atlas")
+        patient_session = identities.redeem_telegram_login("atlas", browser_session, code)
+        self.assertEqual(identities.web_patient("atlas", patient_session), patient)
+        with self.assertRaises(ValueError):
+            identities.redeem_telegram_login("atlas", identities.new_session("atlas"), code)
 
     def test_start_then_code_preserves_website_identity(self):
         self.identities.accounts.clear()
@@ -314,8 +397,8 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual((method, payload["chat_id"], payload["text"]), ("sendMessage", "42", scheduled["text"]))
         self.assertNotIn("keyboard", payload["reply_markup"])
         buttons = [button["text"] for row in payload["reply_markup"]["inline_keyboard"] for button in row]
-        self.assertEqual(buttons[:2], ["Да", "Нет"])
-        self.assertIn("В начало", buttons)
+        self.assertEqual(buttons[:2], ["✅ Да", "❌ Нет"])
+        self.assertIn("🏠 В начало", buttons)
         self.assertEqual(self.store.pending(), [])
 
     def test_reminders_for_two_visits_retry_independently_across_restarts(self):

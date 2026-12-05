@@ -35,6 +35,10 @@ class PhoneCode(BaseModel):
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 
+class TelegramLoginCode(BaseModel):
+    code: str = Field(min_length=1, max_length=128)
+
+
 def widget_embed_origins(raw: str) -> dict[str, list[str]]:
     error = "WIDGET_EMBED_ORIGINS must map clinic IDs to lists of exact HTTPS origins (HTTP only for localhost/127.0.0.1)"
     try:
@@ -135,13 +139,19 @@ def app_factory(database: Path | None = None) -> FastAPI:
         response.headers["Cache-Control"] = "no-store"
         return {"token": identities.new_session(clinic)}
 
+    @app.delete("/api/clinics/{clinic}/sessions/current", status_code=204)
+    def end_session(clinic: str, owner: str = Depends(patient),
+                    auth: HTTPAuthorizationCredentials = Depends(bearer)):
+        identities.revoke_session(clinic, auth.credentials)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/clinics/{clinic}/cabinet")
     def patient_cabinet(clinic: str, response: Response, owner: str = Depends(patient)):
         response.headers["Cache-Control"] = "no-store"
         phone_connected = phones.connected(clinic, owner)
         telegram_connected = identities.telegram_connected(clinic, owner)
         visit_fields = ("id", "revision", "service_name", "doctor", "starts_at", "amount", "visit_status", "payment_status")
-        return {
+        result = {
             "visits": [
                 {field: visit[field] for field in visit_fields}
                 for visit in assistant.appointments(clinic, owner)
@@ -150,6 +160,9 @@ def app_factory(database: Path | None = None) -> FastAPI:
             "telegram_connected": telegram_connected,
             "verified": phone_connected or telegram_connected,
         }
+        if result["verified"]:
+            result["account"] = {"label": phones.account_label(clinic, owner)}
+        return result
 
     @app.get("/api/clinics/{clinic}/plans")
     def patient_plans(clinic: str, response: Response, owner: str = Depends(verified_patient)):
@@ -209,14 +222,28 @@ def app_factory(database: Path | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(400, "Проверьте команду и повторите запрос") from exc
 
+    @app.post("/api/clinics/{clinic}/telegram/login")
+    def telegram_login(clinic: str, proof: TelegramLoginCode, response: Response,
+                       owner: str = Depends(patient), auth: HTTPAuthorizationCredentials = Depends(bearer)):
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return {"token": identities.redeem_telegram_login(clinic, auth.credentials, proof.code)}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc), headers={"Cache-Control": "no-store"}) from exc
+
     @app.get("/api/clinics/{clinic}/reminder")
     def reminder(clinic: str, response: Response, owner: str = Depends(patient)):
         response.headers["Cache-Control"] = "no-store"
         return {"reminder": assistant.due(clinic, owner)}
 
     @app.post("/api/clinics/{clinic}/link")
-    def link_telegram(clinic: str, response: Response, owner: str = Depends(patient)):
-        code = identities.link_code(clinic, owner)
+    def link_telegram(clinic: str, response: Response, owner: str = Depends(patient),
+                      auth: HTTPAuthorizationCredentials = Depends(bearer)):
+        try:
+            code = identities.link_code(clinic, owner, session_token=auth.credentials)
+        except ValueError as exc:
+            raise HTTPException(401, str(exc),
+                                headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"}) from exc
         username = os.environ.get("TELEGRAM_BOT_USERNAME", "").removeprefix("@")
         bot_clinic = os.environ.get("CLINIC_ID", "atlas")
         url = None

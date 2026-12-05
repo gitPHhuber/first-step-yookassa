@@ -29,7 +29,18 @@ import httpx
 
 from clinic_assistant import CHAT_COMMANDS
 from patient_text import closing_intent
-from telegram_navigation import GUEST_ACTIONS, TEXT_NAVIGATION, keyboard_reply, navigation_reply, welcome_reply
+from telegram_navigation import (
+    GUEST_ACTIONS, TEXT_NAVIGATION, button_label, keyboard_reply, navigation_reply,
+    normalize_button_text, welcome_reply,
+)
+
+
+KEYBOARD_VERSION = 2
+LOGIN_DELIVERY = "telegramLogin"
+LOGIN_UNAVAILABLE = (
+    "Для входа через Telegram сначала создайте профиль кнопкой «Начать в Telegram» "
+    "или свяжите Telegram в личном кабинете на сайте клиники."
+)
 
 
 class Assistant(Protocol):
@@ -48,6 +59,8 @@ class Identities(Protocol):
     def redeem_link(self, clinic: str, telegram_id: str, code: str) -> str: ...
 
     def telegram_accounts(self, clinic: str) -> list[tuple[str, str]]: ...
+
+    def telegram_login_code(self, clinic: str, telegram_id: str) -> str: ...
 
 
 class TelegramError(Exception):
@@ -156,7 +169,7 @@ class TelegramStore:
                 """SELECT 1 FROM telegram_deliveries
                    WHERE scope = ? AND patient IS ? AND event_id LIKE ?
                      AND status IN ('pending', 'sent') LIMIT 1""",
-                (self.scope, patient, f"keyboard:v1:{telegram_id}:%"),
+                (self.scope, patient, f"keyboard:v{KEYBOARD_VERSION}:{telegram_id}:%"),
             ).fetchone() is not None
 
     def action(self, token: str, telegram_id: str, patient: str | None) -> str | None:
@@ -183,7 +196,7 @@ class TelegramStore:
                     continue
                 for buttons in payload.get("reply_markup", {}).get("inline_keyboard", []):
                     for button in buttons:
-                        if button["text"] == "Назад":
+                        if normalize_button_text(button["text"]) == "назад":
                             return self.action(button["callback_data"], telegram_id, patient) or "start"
         return "start"
 
@@ -208,7 +221,9 @@ class TelegramStore:
             requests = []
             if callback_id:
                 requests.append(["answerCallbackQuery", {"callback_query_id": callback_id}])
-            if reply is not None and telegram_id is not None:
+            if reply is not None and telegram_id is not None and reply.get("telegram_login"):
+                requests.append([LOGIN_DELIVERY, {"chat_id": telegram_id}])
+            elif reply is not None and telegram_id is not None:
                 text = str(reply["text"])
                 if not text:
                     raise ValueError("Assistant reply must contain text")
@@ -225,7 +240,7 @@ class TelegramStore:
                         "INSERT INTO telegram_actions VALUES (?, ?, ?, ?, ?)",
                         (self.scope, token, telegram_id, patient or "", action["value"]),
                     )
-                    button = {"text": action["label"], "callback_data": token}
+                    button = {"text": button_label(action["label"], action["value"]), "callback_data": token}
                     row = action.get("row")
                     if row and row == previous_row and len(keyboard[-1]) < 2:
                         keyboard[-1].append(button)
@@ -318,13 +333,15 @@ class TelegramAdapter:
                 self.clinic, patient, command,
                 request_id=f"telegram:{self.api.bot_id}:{update_id}",
             )
-        if patient is not None:
+        if patient is not None and not reply.get("telegram_login"):
             reply = navigation_reply(reply, command)
+            if command == "start":
+                reply["actions"].append({"label": "Войти на сайт", "value": "site_login"})
         # A separate durable message preserves both the always-visible menu and
         # the context-specific inline actions. Only foreground private updates
         # can install it; background reminders never open or replace keyboards.
         keyboard_patient = patient or self.identities.lookup_telegram(self.clinic, telegram_id)
-        keyboard_event = f"keyboard:v1:{telegram_id}:{update_id}"
+        keyboard_event = f"keyboard:v{KEYBOARD_VERSION}:{telegram_id}:{update_id}"
         text = message.get("text", "")
         parts = text.strip().split(maxsplit=1) if isinstance(text, str) else []
         explicit_restore = (
@@ -364,6 +381,12 @@ class TelegramAdapter:
                 }
             return patient, "resume", None
         patient = self.identities.lookup_telegram(self.clinic, telegram_id)
+        if callback is None and command == "/login" and len(parts) == 1:
+            if patient is None:
+                reply = welcome_reply()
+                reply["text"] = LOGIN_UNAVAILABLE
+                return None, "", reply
+            return patient, "", {"telegram_login": True}
         if isinstance(callback, dict):
             token = callback.get("data")
             action = self.store.action(token, telegram_id, patient) if isinstance(token, str) else None
@@ -378,6 +401,8 @@ class TelegramAdapter:
                 if patient is not None:
                     return patient, "start", None
                 return None, "", welcome_reply(linking=action == "telegram:link")
+            if patient is not None and action == "site_login":
+                return patient, "", {"telegram_login": True}
             if patient is not None and action is not None:
                 return patient, action, None
             if patient is not None:
@@ -386,6 +411,7 @@ class TelegramAdapter:
                     "actions": [{"label": "Мои записи", "value": "visits"}],
                 }
             return None, "", welcome_reply()
+        normalized = normalize_button_text(text)
         if patient is None:
             closing = closing_intent(text)
             if closing is not None:
@@ -395,11 +421,10 @@ class TelegramAdapter:
                     if closing == "defer" else "До свидания! Всего доброго."
                 )
                 return None, "", reply
-            if text.strip().casefold() in {"начать", "начать в telegram"} or (command == "/register" and len(parts) == 1):
+            if normalized in {"начать", "начать в telegram"} or (command == "/register" and len(parts) == 1):
                 patient = self.identities.telegram_patient(self.clinic, telegram_id)
                 return patient, "start", None
-            return None, "", welcome_reply(linking=text.strip().casefold() == "у меня уже есть кабинет")
-        normalized = text.strip().casefold()
+            return None, "", welcome_reply(linking=normalized == "у меня уже есть кабинет")
         if normalized in TEXT_NAVIGATION:
             return patient, TEXT_NAVIGATION[normalized], None
         if command == "/menu" and len(parts) == 1:
@@ -441,6 +466,9 @@ class TelegramAdapter:
             requests = json.loads(delivery["requests"])
             for position in range(delivery["position"], len(requests)):
                 method, payload = requests[position]
+                if method == LOGIN_DELIVERY:
+                    method = "sendMessage"
+                    payload = self._login_message(payload["chat_id"], delivery["patient"])
                 try:
                     self.api.call(method, payload)
                 except TelegramError as error:
@@ -454,6 +482,23 @@ class TelegramAdapter:
                         raise
                 status = "sent" if position + 1 == len(requests) else "pending"
                 self.store.progress(event_id, position + 1, status)
+
+    def _login_message(self, telegram_id: str, patient: str) -> dict[str, str]:
+        # Generate the code at delivery time so the outbox never holds a credential.
+        text = LOGIN_UNAVAILABLE
+        if self.identities.lookup_telegram(self.clinic, telegram_id) == patient:
+            try:
+                code = self.identities.telegram_login_code(self.clinic, telegram_id)
+            except ValueError:
+                pass
+            else:
+                text = (
+                    "Откройте личный кабинет на сайте клиники и выберите вкладку «Telegram». "
+                    "Вставьте одноразовый код и нажмите «Войти через Telegram». "
+                    "Никому не сообщайте код.\n\n"
+                    f"{code}"
+                )
+        return {"chat_id": telegram_id, "text": text}
 
     def poll_once(self) -> None:
         self.flush()
@@ -479,19 +524,19 @@ def rehearse(assistant_type: Any, profiles: Path, clinic: str) -> None:
         command = "start"
         print("Локальная репетиция Telegram. Выберите номер кнопки или напишите сообщение. /exit завершает.")
         while True:
-            command = TEXT_NAVIGATION.get(command.casefold(), CHAT_COMMANDS.get(command, command))
+            command = TEXT_NAVIGATION.get(normalize_button_text(command), CHAT_COMMANDS.get(command, command))
             reply = navigation_reply(assistant.reply(clinic, patient, command), command)
             print(reply["text"])
             actions = reply.get("actions", [])
             for number, action in enumerate(actions, 1):
-                print(f"{number}. {action['label']}")
+                print(f"{number}. {button_label(action['label'], action['value'])}")
             try:
                 command = input("> ").strip()
             except EOFError:
                 break
             if command == "/exit":
                 break
-            if command.casefold() == "назад":
+            if normalize_button_text(command) == "назад":
                 command = next((action["value"] for action in actions if action["label"] == "Назад"), "start")
             if re.fullmatch(r"[0-9]{1,3}", command) and 1 <= int(command) <= len(actions):
                 command = actions[int(command) - 1]["value"]

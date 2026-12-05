@@ -27,6 +27,7 @@
   let activeRequest = null;
   let refreshTimer;
   let actionPending = false;
+  let logoutPending = false;
   let assistantScript = null;
   let assistantReady = null;
   const visitActions = window.AtlasVisitActions?.({
@@ -147,7 +148,14 @@
     const verified = cabinet?.verified === true;
     const next = upcomingVisit();
     document.body.dataset.patient = verified ? "registered" : "guest";
-    element("account-state").textContent = verified ? "Вы вошли" : "Гостевой доступ";
+    element("account-label").textContent = verified ? cabinet.account?.label || "Пациент клиники" : "Гостевой доступ";
+    element("account-channel").textContent = verified
+      ? cabinet.phone_connected && cabinet.telegram_connected ? "Вы вошли · Телефон и Telegram"
+        : cabinet.telegram_connected ? "Вы вошли через Telegram" : "Вы вошли по телефону"
+      : "Вход по телефону или через Telegram";
+    element("account-login").hidden = verified;
+    element("account-logout").hidden = !verified;
+    element("account-logout").disabled = logoutPending;
     element("phone-label").textContent = cabinet?.phone_connected ? "Телефон подключён" : "Вход по телефону";
     element("telegram-label").textContent = cabinet?.telegram_connected ? "Telegram подключён" : "Связать Telegram";
     element("assistant-nav").hidden = !verified || !assistantEnabled;
@@ -265,7 +273,6 @@
         else button.removeAttribute("aria-current");
       });
     }
-    if (element("page-title")) element("page-title").textContent = ({ visits: "Мои визиты", plans: "План лечения" })[view] ?? "Личный кабинет";
     const navigation = document.querySelector(".portal-nav");
     const selected = navigation?.querySelector('[aria-current="page"]');
     if (selected && navigation.scrollWidth > navigation.clientWidth) {
@@ -305,7 +312,7 @@
   }
 
   async function access(intent, channel, paymentVisit, planToken) {
-    if (actionPending) return;
+    if (actionPending || logoutPending) return;
     actionPending = true;
     const trigger = document.activeElement;
     trigger?.setAttribute("aria-busy", "true");
@@ -333,12 +340,16 @@
       }
       const verified = cabinet?.verified === true;
       if (channel || !verified) {
-        const accepted = channel ? await patient.manage(clinic, channel) : await patient.signIn(clinic);
+        const accepted = channel ? await patient.manage(clinic, channel, verified) : await patient.signIn(clinic);
         if (!accepted) return;
         await refreshCabinet();
         // A focus or identity event can request fresher data while this load runs.
         while (activeRequest) await activeRequest;
         if (!cabinet?.verified) return;
+      }
+      if (intent === "account") {
+        element("account-logout").focus({ preventScroll: true });
+        return;
       }
       if (intent === "plans") {
         showView("plans", true);
@@ -359,6 +370,33 @@
     } finally {
       trigger?.removeAttribute("aria-busy");
       actionPending = false;
+    }
+  }
+
+  async function logout() {
+    if (logoutPending || actionPending) return;
+    const departingToken = syncSession();
+    if (!departingToken) return;
+    logoutPending = true;
+    const logoutButton = element("account-logout");
+    logoutButton.disabled = true;
+    logoutButton.textContent = "Выходим…";
+    try {
+      await patient.signOut(clinic);
+      if (!syncSession()) {
+        element("account-login").focus({ preventScroll: true });
+      }
+    } catch {
+      await refreshCabinet();
+      if (syncSession() === departingToken) {
+        feedback("Не удалось выйти из кабинета. Проверьте соединение и нажмите «Выйти» ещё раз.");
+      } else if (!token) {
+        element("account-login").focus({ preventScroll: true });
+      }
+    } finally {
+      logoutPending = false;
+      logoutButton.disabled = false;
+      logoutButton.textContent = "Выйти";
     }
   }
 
@@ -404,6 +442,8 @@
     }
   });
   element("assistant-nav").addEventListener("click", () => access("chat"));
+  element("account-login").addEventListener("click", () => access("account"));
+  element("account-logout").addEventListener("click", logout);
   element("phone-access").addEventListener("click", () => access("chat", "phone"));
   element("telegram-access").addEventListener("click", () => access("chat", "telegram"));
   element("retry-load").addEventListener("click", refreshCabinet);
@@ -411,6 +451,7 @@
     window.addEventListener(eventName, (event) => { if (event.detail?.clinic === clinic) scheduleRefresh(); });
   }
   window.addEventListener("focus", scheduleRefresh);
+  window.addEventListener("pageshow", (event) => { if (event.persisted) scheduleRefresh(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) scheduleRefresh(); });
   mountAssistant();
   const loaded = refreshCabinet();

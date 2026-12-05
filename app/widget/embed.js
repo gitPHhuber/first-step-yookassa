@@ -97,6 +97,11 @@
             setReminder(false);
             pendingIntent = null;
             close(false, false);
+            if (sameOrigin && frame) {
+                frame.remove();
+                frame = null;
+                frameReady = false;
+            }
         }
     }
 
@@ -245,6 +250,15 @@
         if (event.key === "Escape" && opened) { event.preventDefault(); close(); }
     });
     if (sameOrigin) {
+        window.addEventListener("pagehide", (event) => {
+            if (!event.persisted) return;
+            authVersion++;
+            authPromise = null;
+            setAvailability(false);
+        });
+        window.addEventListener("pageshow", (event) => {
+            if (event.persisted) void refreshRegistration();
+        });
         // These commands are local DOM events, never accepted through window.postMessage.
         window.addEventListener("atlas:open-chat", (event) => {
             if (event.detail?.clinic === clinic && acceptsIntent(event.detail.intent)) void open(event.detail.intent);

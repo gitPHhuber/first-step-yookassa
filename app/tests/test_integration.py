@@ -366,7 +366,9 @@ class EmbeddedAssistantTests(unittest.TestCase):
         self.identity.redeem_link("demo-clinic", "123", foreign_code)
         self.assertFalse(self.client.get(path, headers=headers).json()["telegram_connected"])
         self.identity.redeem_link("atlas", "123", code)
-        self.assertEqual(self.client.get(path, headers=headers).json(), {
+        profile = self.client.get(path, headers=headers).json()
+        self.assertRegex(profile.pop("account")["label"], r"^Пациент № .+$")
+        self.assertEqual(profile, {
             "visits": [], "phone_connected": False, "telegram_connected": True, "verified": True,
         })
         other = {"Authorization": f"Bearer {self.session()}"}
@@ -392,7 +394,10 @@ class EmbeddedAssistantTests(unittest.TestCase):
         with patch("phone_auth.time.time", return_value=started):
             headers = verify(patient, "+7 (999) 000-00-01")
         self.assertTrue(self.client.get(prefix + "/phone", headers=headers).json()["connected"])
-        self.assertEqual(self.client.get(prefix + "/cabinet", headers=headers).json(), {
+        profile = self.client.get(prefix + "/cabinet", headers=headers).json()
+        account = profile.pop("account")
+        self.assertRegex(account["label"], r"^Пациент № .+$")
+        self.assertEqual(profile, {
             "visits": [], "phone_connected": True, "telegram_connected": False, "verified": True,
         })
         slots = self.chat("service:surgeon", headers)["actions"]
@@ -400,6 +405,7 @@ class EmbeddedAssistantTests(unittest.TestCase):
         self.client.post(prefix + "/chat", headers=headers, json={"text": pick}).raise_for_status()
         with patch("phone_auth.time.time", return_value=started + 120):
             returned = verify(self.session(), "89990000001")
+        self.assertEqual(self.client.get(prefix + "/cabinet", headers=returned).json()["account"], account)
         visit = self.client.post(prefix + "/chat", headers=returned, json={"text": "visits"}).json()
         self.assertIn("2 500", visit["text"])
         self.assertIn("Марк Орлов", visit["text"])

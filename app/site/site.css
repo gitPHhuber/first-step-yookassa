@@ -36,6 +36,7 @@ section[id] { scroll-margin-block-start: 18px; }
 .site-nav a:hover, .footer-inner nav a:hover, .text-link:hover { text-decoration: underline; text-underline-offset: .3em; }
 .account-link { display: inline-flex; gap: 13px; align-items: center; justify-content: center; padding: 10px 19px; min-height: 44px; border: 1px solid #9aada2; border-radius: 100px; color: var(--pine); font-size: .84rem; text-decoration: none; }
 .account-link:hover, .button.secondary:hover { background: var(--sage); }
+.account-link[data-signed-in] { background: var(--sage); border-color: #9aada2; }
 .arrow { display: inline-block; position: relative; flex: 0 0 14px; width: 14px; height: 12px; color: inherit; }
 .arrow::before, .arrow::after { content: ""; position: absolute; }
 .arrow::before { top: 5.5px; left: 0; width: 13px; height: 1.5px; background: currentColor; }

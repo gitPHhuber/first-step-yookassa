@@ -9,24 +9,61 @@ from typing import Any
 GUEST_ACTIONS = {
     "telegram:register", "telegram:link", "telegram:welcome",
 }
+BUTTON_ICONS = {
+    "Начать в Telegram": "👋",
+    "У меня уже есть кабинет": "👤",
+    "Назад": "⬅️",
+    "В начало": "🏠",
+    "Выбрать время": "🕒",
+}
+ACTION_ICONS = {
+    "book": "📅", "doctors": "🦷", "service": "🦷", "b": "🕒", "s": "🕒", "reslot": "🕒",
+    "prices": "💰", "pricecat": "💰", "help": "ℹ️",
+    "visit": "📋", "visits": "📋", "history": "📋",
+    "plans": "📝", "plan": "📝", "plan_stage": "📝",
+    "pay": "💳", "agree": "💳", "plan_payment": "💳", "demo": "💳", "payment_status": "💳",
+    "confirm": "✅", "decline": "❌", "cancel": "❌", "move": "🔄", "site_login": "👤",
+}
 TEXT_NAVIGATION = {
     "начать": "start", "начать в telegram": "start", "в начало": "start", "главное меню": "start",
     "у меня уже есть кабинет": "start",
     "меню": "start", "/menu": "start", "записаться": "book",
     "мои записи": "visits", "цены": "prices", "план лечения": "plans",
 }
+GUEST_KEYBOARD_ROWS = (
+    (("Начать в Telegram", "telegram:register"),),
+    (("У меня уже есть кабинет", "telegram:link"),),
+)
+PATIENT_KEYBOARD_ROWS = (
+    (("Записаться", "book"), ("Мои записи", "visits")),
+    (("План лечения", "plans"), ("В начало", "start")),
+)
+
+
+def button_label(label: str, action: str) -> str:
+    icon = BUTTON_ICONS.get(label) or ACTION_ICONS.get(action.partition(":")[0])
+    return f"{icon} {label}" if icon else label
+
+
+DECORATED_LABELS = {
+    button_label(label, action).casefold(): label.casefold()
+    for row in (*GUEST_KEYBOARD_ROWS, *PATIENT_KEYBOARD_ROWS) for label, action in row
+}
+DECORATED_LABELS[button_label("Назад", "").casefold()] = "назад"
+
+
+def normalize_button_text(text: str) -> str:
+    normalized = text.strip().casefold()
+    return DECORATED_LABELS.get(normalized, normalized)
 
 
 def keyboard_reply(*, authenticated: bool) -> dict[str, Any]:
     """The native keyboard lives below the input, separately from inline actions."""
-    labels = (
-        [["Записаться", "Мои записи"], ["План лечения", "В начало"]]
-        if authenticated else [["Начать в Telegram"], ["У меня уже есть кабинет"]]
-    )
+    rows = PATIENT_KEYBOARD_ROWS if authenticated else GUEST_KEYBOARD_ROWS
     return {
         "text": "Можно писать своими словами. Быстрые действия — под строкой сообщения.",
         "reply_keyboard": {
-            "keyboard": [[{"text": label} for label in row] for row in labels],
+            "keyboard": [[{"text": button_label(label, action)} for label, action in row] for row in rows],
             "is_persistent": True,
             "resize_keyboard": True,
             "one_time_keyboard": False,

@@ -87,6 +87,13 @@ class PhoneAuth:
                 "SELECT 1 FROM phone_accounts WHERE clinic=? AND patient=?", (clinic, patient)
             ).fetchone() is not None
 
+    def account_label(self, clinic: str, patient: str) -> str:
+        """Stable display pseudonym, domain-separated from phone fingerprints."""
+        fingerprint = hmac.new(
+            self._key, f"cabinet-label\0{clinic}\0{patient}".encode(), hashlib.sha256,
+        ).hexdigest()[:12].upper()
+        return f"Пациент № {fingerprint}"
+
     def challenge(self, clinic: str, patient: str, phone: str) -> dict:
         normalized = normalize_phone(phone)
         fingerprint = hmac.new(self._key, f"{clinic}\0{normalized}".encode(), hashlib.sha256).hexdigest()

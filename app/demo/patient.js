@@ -67,7 +67,7 @@
       const detail = typeof body?.detail === "string" && response.status < 500 ? body.detail : null;
       throw new Error(detail || "Не удалось выполнить запрос. Попробуйте ещё раз.");
     }
-    return response.json();
+    return response.status === 204 ? null : response.json();
   }
 
   async function getCabinet(clinic) {
@@ -105,6 +105,17 @@
     if (getToken(clinic) !== token) throw new Error("Вход изменился в другой вкладке. Повторите действие.");
   }
 
+  async function signOut(clinic) {
+    const token = getToken(clinic);
+    if (!token) return;
+    try {
+      await request(clinic, "/sessions/current", { method: "DELETE", token });
+    } catch (error) {
+      if (error.status !== 401 && getToken(clinic) === token) throw error;
+    }
+    if (getToken(clinic) === token) saveToken(clinic, null);
+  }
+
   async function visitAction(clinic, text, requestId) {
     const token = getToken(clinic);
     if (!token) throw new Error("Войдите в кабинет, чтобы изменить запись.");
@@ -125,7 +136,7 @@
     }
   }
 
-  function openAccess(clinic, preferredChannel = "phone") {
+  function openAccess(clinic, preferredChannel = "phone", verified = false) {
     validClinic(clinic);
     if (activeDialog?.clinic === clinic) return activeDialog.promise;
     if (activeDialog) activeDialog.close(false);
@@ -165,11 +176,19 @@
         </form>
       </section>
       <section data-panel="telegram" hidden>
-        <p class="patient-telegram-note">Telegram подключается к профилю на этом устройстве; при первом входе создаётся новый. Для доступа к существующему кабинету с другого устройства войдите по ранее привязанному телефону.</p>
-        <button class="patient-primary" data-telegram type="button">Продолжить в Telegram</button>
-        <a class="patient-primary" data-telegram-link target="_blank" rel="noopener noreferrer" hidden>Открыть Telegram</a>
-        <button class="patient-text-button" data-telegram-check type="button" hidden>Я подключил Telegram</button>
-        <button class="patient-text-button" data-use-phone type="button" hidden>Войти по телефону</button>
+        <form class="patient-form" data-form="telegram-login">
+          <label for="patient-telegram-code">Код из Telegram</label>
+          <p class="patient-hint" id="patient-telegram-code-hint">В меню бота нажмите «👤 Войти на сайт» или отправьте <code>/login</code>. Вставьте сюда одноразовый код из личного чата.</p>
+          <input id="patient-telegram-code" name="code" type="text" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="24" aria-describedby="patient-telegram-code-hint" required>
+          <button class="patient-primary" type="submit">Войти через Telegram</button>
+        </form>
+        <div class="patient-telegram-linking">
+          <p class="patient-hint" data-telegram-note></p>
+          <button class="patient-text-button" data-telegram type="button">Подключить Telegram</button>
+          <a class="patient-primary" data-telegram-link target="_blank" rel="noopener noreferrer" hidden>Открыть Telegram</a>
+          <button class="patient-text-button" data-telegram-check type="button" hidden>Я подключил Telegram</button>
+          <button class="patient-text-button" data-use-phone type="button" hidden>Войти по телефону</button>
+        </div>
       </section>
       <p class="patient-feedback" role="status" aria-live="polite"></p>
       <p class="patient-storage-note" hidden>В этом браузере вход сохранится до обновления страницы.</p>`;
@@ -178,8 +197,10 @@
     const feedback = query(".patient-feedback");
     const phoneForm = query('[data-form="phone"]');
     const codeForm = query('[data-form="code"]');
+    const telegramForm = query('[data-form="telegram-login"]');
     const phoneInput = query("#patient-number");
     const codeInput = query("#patient-code");
+    const telegramCode = query("#patient-telegram-code");
     const challengeInput = query("#patient-challenge");
     const telegramLink = query("[data-telegram-link]");
     const telegramStart = query("[data-telegram]");
@@ -188,8 +209,13 @@
     let busy = false;
     let channel = preferredChannel;
     let challenge = null;
-    let telegramExpires = 0;
+    let telegramLinkRequest = null;
     let checking = false;
+    telegramForm.hidden = verified;
+    query("[data-telegram-note]").textContent = verified
+      ? "Подключите Telegram к своему кабинету, чтобы продолжить общение в боте клиники."
+      : "Для первого входа можно создать кабинет через Telegram.";
+    if (!verified) telegramStart.textContent = "Создать кабинет через Telegram";
 
     function message(text, isError = false) {
       feedback.textContent = text;
@@ -203,6 +229,14 @@
       phoneForm.hidden = false;
     }
 
+    function resetTelegramLink() {
+      telegramLinkRequest = null;
+      telegramLink.removeAttribute("href");
+      telegramLink.hidden = true;
+      telegramCheck.hidden = true;
+      telegramStart.hidden = false;
+    }
+
     function chooseMethod(method) {
       channel = method;
       dialog.querySelectorAll("[data-method]").forEach((button) => {
@@ -211,7 +245,8 @@
       dialog.querySelectorAll("[data-panel]").forEach((panel) => { panel.hidden = panel.dataset.panel !== method; });
       message("");
       if (method === "phone") (challenge ? codeInput : phoneInput).focus();
-      else (telegramLink.hidden ? telegramStart : telegramLink).focus();
+      else if (!telegramLink.hidden) telegramLink.focus();
+      else (telegramForm.hidden ? telegramStart : telegramCode).focus();
     }
 
     function close(success) {
@@ -221,6 +256,10 @@
       window.removeEventListener("focus", checkTelegram);
       document.removeEventListener("visibilitychange", checkTelegram);
       window.removeEventListener("atlas:session-changed", sessionChanged);
+      phoneForm.reset();
+      codeForm.reset();
+      telegramForm.reset();
+      resetTelegramLink();
       dialog.close();
       dialog.remove();
       if (activeDialog?.promise === promise) activeDialog = null;
@@ -253,19 +292,18 @@
     }
 
     async function checkTelegram() {
-      if (closed || document.hidden || channel !== "telegram" || !telegramExpires || checking || busy) return;
-      if (Date.now() >= telegramExpires) {
-        telegramExpires = 0;
-        telegramLink.hidden = true;
-        telegramCheck.hidden = true;
-        telegramStart.hidden = false;
+      if (closed || document.hidden || channel !== "telegram" || !telegramLinkRequest || checking || busy) return;
+      const currentLink = telegramLinkRequest;
+      if (Date.now() >= currentLink.expires) {
+        resetTelegramLink();
         message("Ссылка истекла. Получите новую для подключения.");
         return;
       }
       checking = true;
       try {
         const cabinet = await getCabinet(clinic);
-        if (closed || channel !== "telegram") return;
+        if (closed || busy || channel !== "telegram" || currentLink !== telegramLinkRequest
+          || currentLink.token !== getToken(clinic)) return;
         if (cabinet?.telegram_connected) completed();
         else message("Ожидаем подключения в Telegram. После перехода нажмите «Начать» в боте.");
       } catch (error) {
@@ -281,6 +319,7 @@
         resetCode();
         message("Вход изменился в другой вкладке. При необходимости запросите новый код.");
       }
+      if (telegramLinkRequest && telegramLinkRequest.token !== getToken(clinic)) resetTelegramLink();
       void checkTelegram();
     }
 
@@ -288,7 +327,9 @@
       event.preventDefault();
       await perform(async () => {
         const token = await ensureSession(clinic);
+        if (closed) return;
         const result = await request(clinic, "/phone/challenge", { method: "POST", token, data: { phone: phoneInput.value.trim() } });
+        if (closed) return;
         requireCurrentSession(clinic, token);
         challenge = { id: result.challenge_id, token };
         challengeInput.value = result.challenge_id;
@@ -314,6 +355,7 @@
         const result = await request(clinic, "/phone/verify", {
           method: "POST", token, data: { challenge_id: challenge.id, code: codeInput.value.trim() },
         });
+        if (closed) return;
         requireCurrentSession(clinic, token);
         saveToken(clinic, result.token);
         completed();
@@ -321,13 +363,45 @@
       if (!closed) { codeInput.value = ""; (challenge ? codeInput : phoneInput).focus(); }
     });
 
+    telegramForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const code = telegramCode.value.trim();
+      if (!/^[A-Za-z0-9_-]{24}$/.test(code)) {
+        message("Вставьте код из сообщения бота целиком.", true);
+        telegramCode.focus();
+        return;
+      }
+      await perform(async () => {
+        const token = await ensureSession(clinic);
+        if (closed) return;
+        const cabinet = await request(clinic, "/cabinet", { token });
+        if (closed) return;
+        requireCurrentSession(clinic, token);
+        if (cabinet?.verified) {
+          throw new Error("В браузере уже открыт кабинет. Сначала выйдите из него.");
+        }
+        const result = await request(clinic, "/telegram/login", { method: "POST", token, data: { code } });
+        if (closed) return;
+        requireCurrentSession(clinic, token);
+        saveToken(clinic, result.token);
+        completed();
+      }, "Подтверждаем вход через Telegram…");
+      if (!closed) {
+        telegramCode.value = "";
+        telegramCode.focus();
+      }
+    });
+
     telegramStart.addEventListener("click", () => {
       void perform(async () => {
-        await ensureSession(clinic);
-        const cabinet = await getCabinet(clinic);
-        if (cabinet?.telegram_connected) { completed(); return; }
         const token = await ensureSession(clinic);
+        if (closed) return;
+        const cabinet = await request(clinic, "/cabinet", { token });
+        if (closed) return;
+        requireCurrentSession(clinic, token);
+        if (cabinet?.telegram_connected) { completed(); return; }
         const result = await request(clinic, "/link", { method: "POST", token });
+        if (closed) return;
         requireCurrentSession(clinic, token);
         const url = telegramAddress(result.telegram_url);
         if (!url) {
@@ -339,7 +413,7 @@
         telegramLink.hidden = false;
         telegramStart.hidden = true;
         telegramCheck.hidden = false;
-        telegramExpires = Date.now() + result.expires_in * 1000;
+        telegramLinkRequest = { token, expires: Date.now() + result.expires_in * 1000 };
         message("Перейдите по ссылке и нажмите «Начать». Кабинет откроется после привязки.");
         telegramLink.focus();
       }, "Готовим подключение…");
@@ -374,6 +448,7 @@
 
   window.addEventListener("storage", (event) => {
     if (event.key === null) {
+      activeDialog?.close(false);
       const clinics = [...memory.keys()];
       memory.clear();
       temporary.clear();
@@ -381,6 +456,7 @@
     } else if (event.key.startsWith(sessionPrefix)) {
       const clinic = event.key.slice(sessionPrefix.length);
       if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(clinic)) return;
+      if (event.newValue === null && activeDialog?.clinic === clinic) activeDialog.close(false);
       memory.set(clinic, event.newValue);
       temporary.delete(clinic);
       announce(clinic);
@@ -391,7 +467,8 @@
     getToken,
     getCabinet,
     visitAction,
+    signOut,
     signIn: (clinic) => openAccess(clinic),
-    manage: (clinic, channel) => openAccess(clinic, channel === "telegram" ? "telegram" : "phone"),
+    manage: (clinic, channel, verified) => openAccess(clinic, channel === "telegram" ? "telegram" : "phone", verified),
   });
 })();

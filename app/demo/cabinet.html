@@ -30,10 +30,21 @@
     <main id="main" class="workspace" tabindex="-1">
       <header class="workspace-head">
         <div class="workspace-heading">
-          <a class="home-link" id="public-home" href="/" hidden><span aria-hidden="true">←</span> На главную сайта</a>
+          <div class="workspace-meta">
+            <a class="home-link" id="public-home" href="/" hidden><span aria-hidden="true">←</span> На главную сайта</a>
+            <div class="today"><svg aria-hidden="true"><use href="/demo/icons.svg#calendar"/></svg><span id="today"></span></div>
+          </div>
           <h1 id="page-title">Личный кабинет</h1>
         </div>
-        <div class="today"><svg aria-hidden="true"><use href="/demo/icons.svg#calendar"/></svg><span id="today"></span></div>
+        <div class="account-banner">
+          <span class="account-symbol" aria-hidden="true"><svg><use href="/demo/icons.svg#patient"/></svg></span>
+          <div class="account-identity" aria-live="polite">
+            <p id="account-label">Гостевой доступ</p>
+            <p id="account-channel">Вход по телефону или через Telegram</p>
+          </div>
+          <button type="button" class="visit-control visit-control-primary account-action" id="account-login">Войти</button>
+          <button type="button" class="visit-control account-action" id="account-logout" hidden>Выйти</button>
+        </div>
       </header>
       <div id="portal-feedback" role="status" aria-live="polite"></div>
       <button class="text-action" id="retry-load" type="button" hidden>Попробовать снова</button>
@@ -58,13 +69,14 @@
             </div>
           </section>
           <section class="info-card profile-card" aria-labelledby="profile-title">
-            <div class="profile-heading"><h2 id="profile-title">Профиль пациента</h2><span id="account-state"></span></div>
+            <h2 class="profile-heading" id="profile-title">Профиль пациента</h2>
             <button type="button" class="channel-row" id="phone-access"><svg aria-hidden="true"><use href="/demo/icons.svg#phone"/></svg><span id="phone-label">Вход по телефону</span><svg class="chevron" aria-hidden="true"><use href="/demo/icons.svg#next"/></svg></button>
             <button type="button" class="channel-row" id="telegram-access"><svg aria-hidden="true"><use href="/demo/icons.svg#telegram"/></svg><span id="telegram-label">Связать Telegram</span><svg class="chevron" aria-hidden="true"><use href="/demo/icons.svg#next"/></svg></button>
           </section>
         </div>
       </section>
       <section id="panel-visits" aria-label="Мои визиты" hidden>
+        <h2 class="section-title">Мои визиты</h2>
         <p id="visits-note"></p>
         <div id="visit-list">
           <section class="visits-group" id="upcoming-group" aria-labelledby="upcoming-title" hidden>
@@ -79,6 +91,7 @@
         <button class="primary-action visit-action" id="visits-book" type="button">Записаться на приём</button>
       </section>
       <section id="panel-plans" aria-label="План лечения" hidden>
+        <h2 class="section-title">План лечения</h2>
         <p class="plans-intro" id="plans-intro">Этапы, которые утвердил ваш врач, и их стоимость. Вы можете вернуться к плану в любое время и обсудить каждый шаг с ассистентом.</p>
         <div class="plans-state" id="plans-state">
           <div class="plans-state-symbol" aria-hidden="true"><svg><use href="/demo/icons.svg#visits"/></svg></div>

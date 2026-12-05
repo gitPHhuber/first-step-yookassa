@@ -63,7 +63,7 @@ class TelegramGuestClosingTests(unittest.TestCase):
                 reply = self.send(message(update_id, phrase))
                 self.assertIn("До свидания", reply["text"])
                 self.assertNotIn("Здравствуйте", reply["text"])
-                self.assertEqual(list(self.buttons(reply)), ["Начать в Telegram", "У меня уже есть кабинет"])
+                self.assertEqual(list(self.buttons(reply)), ["👋 Начать в Telegram", "👤 У меня уже есть кабинет"])
                 self.assert_guest()
         native = [body for method, body in self.requests
                   if method == "sendMessage" and "keyboard" in body.get("reply_markup", {})]
@@ -77,17 +77,17 @@ class TelegramGuestClosingTests(unittest.TestCase):
                 reply = self.send(message(update_id, phrase))
                 self.assertIn("Здравствуйте", reply["text"])
                 self.assertNotIn("До свидания", reply["text"])
-                self.assertEqual(list(self.buttons(reply)), ["Начать в Telegram", "У меня уже есть кабинет"])
+                self.assertEqual(list(self.buttons(reply)), ["👋 Начать в Telegram", "👤 У меня уже есть кабинет"])
                 self.assert_guest()
 
     def test_guest_can_link_or_explicitly_register_from_the_goodbye_buttons(self):
         goodbye = self.send(message(1, "До встречи"))
         buttons = self.buttons(goodbye)
-        linking = self.send(callback(2, buttons["У меня уже есть кабинет"]))
+        linking = self.send(callback(2, buttons["👤 У меня уже есть кабинет"]))
         self.assertIn("Связать Telegram", linking["text"])
         self.assert_guest()
 
-        start = callback(3, buttons["Начать в Telegram"])
+        start = callback(3, buttons["👋 Начать в Telegram"])
         self.send(start)
         patient = self.identities.lookup_telegram("atlas", "42")
         self.assertIsNotNone(patient)
