@@ -2,9 +2,14 @@
   if (window.AtlasPatient) return;
 
   const sessionPrefix = "first-step.demo-session.";
+  const logoutPrefix = "first-step.demo-logout.";
+  const rotationPrefix = "first-step.demo-rotation.";
+  const rotationLifetime = 15000; // Longer than the request timeout; abandoned tabs cannot block forever.
   const memory = new Map();
   const temporary = new Set();
   const pendingSessions = new Map();
+  const pendingRotations = new Map();
+  const logoutVersions = new Map();
   let activeDialog = null;
 
   function validClinic(clinic) {
@@ -43,7 +48,49 @@
     announce(clinic);
   }
 
-  async function request(clinic, path, { method = "GET", data, token = getToken(clinic) } = {}) {
+  function logoutVersion(clinic) {
+    let shared = null;
+    try { shared = localStorage.getItem(logoutPrefix + clinic); } catch {}
+    return (logoutVersions.get(clinic) || 0) + ":" + (shared || "");
+  }
+
+  async function withSessionLock(clinic, task) {
+    // The storage markers below also coordinate tabs without Web Locks (for example plain HTTP).
+    if (navigator.locks?.request) return navigator.locks.request(sessionPrefix + clinic, task);
+    return task();
+  }
+
+  function markRotation(clinic) {
+    const key = rotationPrefix + clinic + "." + Date.now() + "." + Math.random();
+    try { localStorage.setItem(key, String(Date.now() + rotationLifetime)); } catch {}
+    return () => { try { localStorage.removeItem(key); } catch {} };
+  }
+
+  function hasStoredRotation(clinic) {
+    let pending = false;
+    try {
+      const now = Date.now();
+      for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+        const key = localStorage.key(index);
+        if (!key?.startsWith(rotationPrefix + clinic + ".")) continue;
+        const expires = Number(localStorage.getItem(key));
+        if (expires > now && expires <= now + rotationLifetime) pending = true;
+        else localStorage.removeItem(key);
+      }
+    } catch {}
+    return pending;
+  }
+
+  async function clearExpiredSession(clinic, token) {
+    await withSessionLock(clinic, async () => {
+      while (getToken(clinic) === token && hasStoredRotation(clinic)) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (getToken(clinic) === token) saveToken(clinic, null);
+    });
+  }
+
+  async function request(clinic, path, { method = "GET", data, token = getToken(clinic), rotating = false } = {}) {
     const headers = { Accept: "application/json" };
     if (token) headers.Authorization = "Bearer " + token;
     if (data) headers["Content-Type"] = "application/json";
@@ -57,7 +104,11 @@
       throw new Error("Не удалось связаться с клиникой. Проверьте соединение и повторите попытку.");
     }
     if (response.status === 401) {
-      if (getToken(clinic) === token) saveToken(clinic, null);
+      if (!rotating) {
+        const rotation = pendingRotations.get(clinic);
+        if (rotation?.token === token) await rotation.done;
+        await clearExpiredSession(clinic, token);
+      }
       const error = new Error("Сессия истекла. Запросите новый код для входа.");
       error.status = 401;
       throw error;
@@ -107,6 +158,10 @@
 
   async function signOut(clinic) {
     const token = getToken(clinic);
+    // Cancel an in-flight login before awaiting DELETE, without losing logout retries on network errors.
+    logoutVersions.set(clinic, (logoutVersions.get(clinic) || 0) + 1);
+    try { localStorage.setItem(logoutPrefix + clinic, Date.now() + ":" + Math.random()); } catch {}
+    if (activeDialog?.clinic === clinic) activeDialog.close(false);
     if (!token) return;
     try {
       await request(clinic, "/sessions/current", { method: "DELETE", token });
@@ -272,6 +327,44 @@
       close(true);
     }
 
+    async function rotateSession(token, path, data) {
+      if (pendingRotations.has(clinic)) throw new Error("Вход уже подтверждается. Дождитесь завершения.");
+      const version = logoutVersion(clinic);
+      let finish;
+      const rotation = { token, done: new Promise((resolve) => { finish = resolve; }) };
+      pendingRotations.set(clinic, rotation);
+      try {
+        await withSessionLock(clinic, async () => {
+          if (closed) return;
+          requireCurrentSession(clinic, token);
+          if (logoutVersion(clinic) !== version) throw new Error("Вход отменён. Повторите действие.");
+          const unmark = markRotation(clinic);
+          try {
+            const result = await request(clinic, path, { method: "POST", token, data, rotating: true });
+            // The server has revoked token. Never restore a closed dialog or an explicit logout.
+            if (closed || logoutVersion(clinic) !== version) {
+              if (getToken(clinic) === token) saveToken(clinic, null);
+              // The old bearer may already be revoked. Discarding the response alone leaves its replacement alive.
+              try { await request(clinic, "/sessions/current", { method: "DELETE", token: result.token, rotating: true }); } catch {}
+              return;
+            }
+            requireCurrentSession(clinic, token);
+            saveToken(clinic, result.token);
+            completed();
+          } finally {
+            unmark();
+          }
+        });
+      } catch (error) {
+        // Release our marker/lock before waiting for another tab's successful rotation.
+        if (error.status === 401) await clearExpiredSession(clinic, token);
+        throw error;
+      } finally {
+        pendingRotations.delete(clinic);
+        finish();
+      }
+    }
+
     async function perform(task, pendingMessage) {
       if (busy || closed) return;
       busy = true;
@@ -281,13 +374,16 @@
       try {
         await task();
       } catch (error) {
+        if (closed) return;
         if (error.status === 401 || (challenge && challenge.token !== getToken(clinic))) resetCode();
         message(error.message, true);
       } finally {
         busy = false;
-        dialog.removeAttribute("aria-busy");
-        dialog.querySelectorAll("button, input").forEach((element) => { element.disabled = false; });
-        query(".patient-storage-note").hidden = !temporary.has(clinic);
+        if (!closed) {
+          dialog.removeAttribute("aria-busy");
+          dialog.querySelectorAll("button, input").forEach((element) => { element.disabled = false; });
+          query(".patient-storage-note").hidden = !temporary.has(clinic);
+        }
       }
     }
 
@@ -314,7 +410,7 @@
     }
 
     function sessionChanged(event) {
-      if (event.detail?.clinic !== clinic || closed || busy) return;
+      if (event.detail?.clinic !== clinic || closed) return;
       if (challenge && challenge.token !== getToken(clinic)) {
         resetCode();
         message("Вход изменился в другой вкладке. При необходимости запросите новый код.");
@@ -325,6 +421,7 @@
 
     phoneForm.addEventListener("submit", async (event) => {
       event.preventDefault();
+      if (closed || busy) return;
       await perform(async () => {
         const token = await ensureSession(clinic);
         if (closed) return;
@@ -344,7 +441,7 @@
 
     codeForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (!challenge || busy) return;
+      if (!challenge || closed || busy) return;
       if (challenge.token !== getToken(clinic)) {
         resetCode();
         message("Вход изменился. Запросите новый код.", true);
@@ -352,19 +449,14 @@
       }
       await perform(async () => {
         const token = challenge.token;
-        const result = await request(clinic, "/phone/verify", {
-          method: "POST", token, data: { challenge_id: challenge.id, code: codeInput.value.trim() },
-        });
-        if (closed) return;
-        requireCurrentSession(clinic, token);
-        saveToken(clinic, result.token);
-        completed();
+        await rotateSession(token, "/phone/verify", { challenge_id: challenge.id, code: codeInput.value.trim() });
       }, "Подтверждаем вход…");
       if (!closed) { codeInput.value = ""; (challenge ? codeInput : phoneInput).focus(); }
     });
 
     telegramForm.addEventListener("submit", async (event) => {
       event.preventDefault();
+      if (closed || busy) return;
       const code = telegramCode.value.trim();
       if (!/^[A-Za-z0-9_-]{24}$/.test(code)) {
         message("Вставьте код из сообщения бота целиком.", true);
@@ -380,11 +472,7 @@
         if (cabinet?.verified) {
           throw new Error("В браузере уже открыт кабинет. Сначала выйдите из него.");
         }
-        const result = await request(clinic, "/telegram/login", { method: "POST", token, data: { code } });
-        if (closed) return;
-        requireCurrentSession(clinic, token);
-        saveToken(clinic, result.token);
-        completed();
+        await rotateSession(token, "/telegram/login", { code });
       }, "Подтверждаем вход через Telegram…");
       if (!closed) {
         telegramCode.value = "";
@@ -453,6 +541,9 @@
       memory.clear();
       temporary.clear();
       clinics.forEach(announce);
+    } else if (event.key.startsWith(logoutPrefix)) {
+      const clinic = event.key.slice(logoutPrefix.length);
+      if (activeDialog?.clinic === clinic) activeDialog.close(false);
     } else if (event.key.startsWith(sessionPrefix)) {
       const clinic = event.key.slice(sessionPrefix.length);
       if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(clinic)) return;
