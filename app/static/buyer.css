@@ -65,3 +65,94 @@ dialog.sheet::backdrop{background:rgb(2 12 16 / 38%)}
 .checkout-app footer{padding-top:18px;border-top:1px solid var(--line)}
 .checkout-app .check-line{min-height:44px}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+
+.patient-chat .app{grid-template-columns:minmax(0,1fr)}
+.patient-chat .bar{width:100%;padding:10px 12px;gap:8px;border-bottom:1px solid var(--line)}
+.patient-chat .bar .brand{white-space:nowrap}
+.patient-chat .bar nav{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:6px 12px}
+.patient-chat .shop{
+  min-height:60px;display:grid;grid-template-columns:40px minmax(0,1fr) 40px;
+  align-items:center;gap:0;padding:0 12px;
+}
+.patient-chat .shop-identity{display:contents}
+.patient-chat .shop-name{grid-column:2;text-align:center;line-height:1.2}
+.patient-chat .shop-name .h2{font-size:16px;font-weight:700;letter-spacing:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.patient-chat .shop-name p{margin:2px 0 0;font-weight:500;line-height:1.2}
+.patient-chat .shop-mark,.shop-close,.patient-chat #open-plan{
+  width:40px;height:40px;display:grid;place-items:center;
+  padding:0;background:transparent;color:var(--ink);border:0;box-shadow:none;
+}
+.patient-chat .shop-mark{grid-column:1}
+.shop-close .ico{width:24px;height:24px;stroke-width:1.8}
+.patient-chat #open-plan{grid-column:3;color:var(--ink-2)}
+.patient-chat #open-plan svg{display:none}
+.patient-chat #open-plan-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.patient-chat #open-plan::after{content:"";width:3px;height:3px;border-radius:50%;background:currentColor;box-shadow:0 -6px currentColor,0 6px currentColor}
+
+.patient-chat .chat{
+  padding:16px;gap:12px;background:var(--surface);border:0;border-radius:0;
+  mask-image:none;-webkit-mask-image:none;
+}
+.patient-chat .chat-history{gap:12px}
+.patient-chat .msg{
+  width:fit-content;max-width:100%;margin:0;padding:12px 14px;
+  background:var(--soft,#f4f6f5);border-radius:16px 16px 16px 4px;box-shadow:none;
+}
+.patient-chat .msg.me{max-width:86%;background:var(--petrol);border-radius:16px 16px 4px 16px}
+.message-author{display:block;color:var(--teal-ink);font-size:14px;font-weight:700;margin-bottom:2px}
+.patient-chat .buyer-row{margin:0}
+.patient-chat .buyer-row .rowi{grid-template-columns:22px minmax(0,1fr) auto}
+.patient-chat #history-receipts .rowi{padding:0 2px;gap:10px;border:0}
+.patient-chat #history-receipts .rowi svg{color:var(--ink-2)}
+.patient-chat #history-receipts .rowi.bad svg{color:var(--stop)}
+
+.patient-plan{border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.patient-plan .pline li{
+  grid-template-columns:minmax(0,1fr) auto;
+  padding:12px 14px;align-items:center;column-gap:12px;border-bottom:1px solid var(--line);
+}
+.patient-plan .pline li::before,.patient-plan .pline li::after{content:none}
+.patient-plan .pline .next:first-child{padding:14px;border-radius:11px 11px 0 0;box-shadow:inset 0 0 0 2px var(--ink)}
+.patient-plan .pl-what{grid-column:1;grid-row:1;font-weight:600}
+.patient-plan .pl-when{grid-column:1;font-weight:500}
+.patient-plan .pl-sum{
+  grid-column:2;grid-row:1 / span 3;font:700 20px/1.2 var(--text);
+  font-variant-numeric:tabular-nums;letter-spacing:0;
+}
+.patient-plan .next:first-child .pl-sum{font-size:clamp(23px,7.7vw,30px)}
+.patient-plan .paid .pl-sum{color:var(--teal-ink)}
+.patient-plan .pl-state{
+  grid-column:1;justify-self:start;margin-top:4px;border-radius:7px;
+  white-space:normal;min-height:28px;height:auto;
+}
+.patient-plan .pl-state.ok::before{
+  content:"";width:11px;height:7px;margin:0 2px 2px 0;transform:rotate(-45deg);
+  border:solid currentColor;border-width:0 0 2px 2px;
+}
+.plan-total{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:12px 14px;font-weight:600}
+.plan-total .money{font-weight:700;font-variant-numeric:tabular-nums}
+
+.patient-chat .quick{padding:0}
+.patient-chat .quick .chip{
+  min-height:48px;flex:1 1 auto;padding:9px 10px;
+  border-radius:12px;font-size:16px;font-weight:600;
+}
+.patient-chat .quick:has(.pay-start){display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.patient-chat .quick:has(.pay-start) .chip:not(.pay-start){padding-inline:6px}
+.patient-chat .quick .pay-start{
+  grid-column:1/-1;min-height:54px;background:var(--petrol);border-color:var(--petrol);color:#fff;font-size:17px;
+  font-variant-numeric:tabular-nums;
+}
+.patient-chat .quick.consent-card{display:grid;grid-template-columns:minmax(0,1fr);padding:16px;border-radius:12px;background:var(--soft,#f4f6f5)}
+.consent-card p{margin:0 0 4px}
+.patient-chat .consent-card .chip{min-height:50px;background:var(--surface)}
+
+.patient-chat .app>footer{border-top:1px solid var(--line)}
+.patient-chat .composer{
+  grid-template-columns:minmax(0,1fr) 46px;gap:8px;align-items:center;
+  padding:12px 12px calc(16px + env(safe-area-inset-bottom));
+}
+.patient-chat .composer .field{min-width:0;height:46px;border-radius:23px}
+.patient-chat .send{width:46px;height:46px;border:1px solid var(--petrol)}
+.patient-chat .send:disabled{background:var(--surface);border-color:var(--line)}
+.patient-chat .sheet-foot{background:var(--surface)}

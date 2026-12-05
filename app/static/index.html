@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>Первый шаг · Чат по оплате</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/light.css" id="light-theme">
   <link rel="stylesheet" href="/static/buyer.css">
   <script src="/static/buyer.js" defer></script>
 </head>
-<body>
+<body class="patient-chat">
   <div class="app">
     <header>
       <div class="bar" id="site-nav" hidden>
@@ -30,6 +31,9 @@
       </div>
       <div class="shop">
         <div class="shop-identity">
+          <a class="shop-close" id="close-chat" href="/" aria-label="Закрыть чат" hidden>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons.svg#close"/></svg>
+          </a>
           <span class="shop-mark" id="shop-mark" aria-hidden="true">
             <svg class="ico" viewBox="0 0 24 24"><use href="/static/icons.svg#shop"/></svg>
           </span>
@@ -60,7 +64,7 @@
       <p class="composer-note err" id="message-error" role="alert" hidden></p>
       <form class="composer" id="composer" hidden>
         <input class="field" id="message" aria-label="Сообщение помощнику" aria-describedby="message-error"
-               placeholder="Напишите сообщение" autocomplete="off">
+               placeholder="Напишите вопрос" autocomplete="off">
         <button class="send" id="send" type="submit" aria-label="Отправить сообщение" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons.svg#arrow"/></svg>
         </button>

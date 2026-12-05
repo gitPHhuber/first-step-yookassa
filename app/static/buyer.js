@@ -54,7 +54,14 @@ let paymentCheckUntil = 0;
 
 document.body.classList.toggle("is-embed", embedded);
 document.body.classList.toggle("is-presentation", presentation);
+document.body.classList.toggle("patient-chat", !presentation);
 $("site-nav").hidden = embedded;
+if (presentation) {
+  $("light-theme").disabled = true;
+  message.placeholder = "Напишите сообщение";
+} else {
+  chat.insertBefore($("quick"), $("boot-error"));
+}
 
 function node(tag, className = "", text = "") {
   const element = document.createElement(tag);
@@ -198,7 +205,8 @@ function setBusy(next) {
     status.textContent = !view ? "Открываем чат"
       : view.plan_status === "cancel_requested" ? "Возврат проверяет клиника"
       : view.confirmed_service ? "Этап подтверждён"
-      : view.booking ? "Ваше время закреплено" : "Помощник по оплате";
+      : view.booking ? "Ваше время закреплено"
+      : !presentation && planTitle() === "План лечения" ? "бот клиники" : "Помощник по оплате";
   }
 }
 
@@ -240,7 +248,8 @@ function setMerchant(shop) {
   document.title = shop.name + " · Первый шаг";
   const selectShop = !embedded && !new URLSearchParams(location.search).has("shop") && shops.length > 1;
   $("open-shops").hidden = !selectShop;
-  $("shop-mark").hidden = selectShop || presentation;
+  $("close-chat").hidden = selectShop || presentation || (embedded && !miniApp);
+  $("shop-mark").hidden = selectShop || presentation || !$("close-chat").hidden;
 }
 
 function planTitle() {
@@ -434,6 +443,11 @@ function firstPaid() {
   return view.payment_status === "succeeded";
 }
 
+function showConsentCard() {
+  return Boolean(!presentation && !view.closed && view.issued_plan && firstPaid() &&
+    view.mandates?.some(item => item.status === "pending"));
+}
+
 function currentAmount() {
   if (["cancel_requested", "canceled"].includes(view.plan_status)) return 0;
   if (view.payment_url && view.payment_part) return view.payment_part.amount;
@@ -457,7 +471,7 @@ function paymentMoment(part, service) {
   return labels[service.toLowerCase()] || (part.when && !part.due ? part.when : generic);
 }
 
-function planLine() {
+function planLine({compact = false} = {}) {
   const plan = view.plan;
   const parts = view.schedule?.length ? view.schedule
     : (plan.parts || []).map((part, stage_index) => ({
@@ -465,7 +479,8 @@ function planLine() {
     })).filter(part => part.amount);
   const first = {
     name: parts.length ? "Первый платёж" : plan.name, amount: plan.now, status: view.payment_status,
-    when: firstPaid() ? "Оплата при оформлении" : "При подтверждении",
+    when: firstPaid() ? "Оплата при оформлении"
+      : !presentation && view.issued_plan && view.payment_status === "none" ? "Закрепляет дату" : "При подтверждении",
   };
   const list = node("ol", "pline");
   let nextSet = false;
@@ -480,15 +495,30 @@ function planLine() {
     nextSet ||= next;
     const title = index === 0 ? part.name : paymentMoment(part, service);
     row.append(node("span", "pl-what", title), node("span", "pl-sum", money(part.amount)));
-    const date = termLabel(part);
-    const dateAndService = appointment && index > 0
-      ? [date, service.toLowerCase() + " " + dateLabel(appointment)].filter(Boolean).join(", ")
-      : date;
-    const info = [dateAndService, partStatus(part)].filter(Boolean).join(" · ");
+    const date = compact && part.due ? dateLabel(part.due) : termLabel(part);
+    const due = !presentation && part.due ? "до " + date : date;
+    const dateAndService = appointment && index > 0 && !(compact && part.due && firstPaid())
+      ? [due, (presentation ? service.toLowerCase() : service) + " " + dateLabel(appointment)].filter(Boolean).join(", ")
+      : due;
+    const status = compact && part.status === "scheduled" ? "" : partStatus(part);
+    const badge = !presentation && status && (good || bad);
+    const info = [badge && index === 0 ? "" : dateAndService, badge ? "" : status].filter(Boolean).join(" · ");
     if (info) row.append(node("span", "pl-when", info));
+    if (badge) row.append(node("span", "tag pl-state " + (bad ? "bad" : "ok"), status));
     list.append(row);
   }
   return list;
+}
+
+function planCard({compact = false} = {}) {
+  const section = node("section", "patient-plan");
+  section.setAttribute("aria-label", planTitle());
+  const hasBalance = firstPaid() && !["cancel_requested", "canceled"].includes(view.plan_status);
+  const total = node("div", "plan-total");
+  total.append(node("span", "", hasBalance ? "Осталось" : "Всего"),
+    node("strong", "money", money(hasBalance ? Math.max(0, view.plan.total - (view.received || 0)) : view.plan.total)));
+  section.append(planLine({compact}), total);
+  return section;
 }
 
 function rowWithIcon(element, name, title, detail, next = false) {
@@ -553,7 +583,13 @@ function renderHistory() {
   for (const item of messages.slice(messageRows.length)) {
     const buyer = ["user", "buyer"].includes(item.role);
     const row = node("li", buyer ? "msg me" : "msg");
-    row.append(node("span", "sr-only", buyer ? "Вы. " : "Помощник. "), document.createTextNode(item.text));
+    if (presentation || buyer) {
+      row.append(node("span", "sr-only", buyer ? "Вы. " : "Помощник. "));
+    } else {
+      row.append(node("span", "message-author",
+        planTitle() === "План лечения" ? "Помощник клиники" : "Помощник по оплате"));
+    }
+    row.append(document.createTextNode(item.text));
     list.append(row);
     messageRows.push({...item, node: row});
   }
@@ -562,7 +598,9 @@ function renderHistory() {
   const calc = historyBlock("history-plan");
   calc.hidden = !showPlan;
   if (showPlan) {
-    replaceWhenChanged(calc, [view.plan, view.schedule, view.payment_status, view.received, currentAmount()], () => {
+    replaceWhenChanged(calc, [view.plan, view.slot, view.schedule, view.payment_status, view.plan_status,
+      view.received, currentAmount()], () => {
+      if (!presentation) return [planCard({compact: true})];
       const section = node("section", "calc");
       section.setAttribute("aria-label", planTitle());
       const received = Boolean(view.received);
@@ -582,13 +620,14 @@ function renderHistory() {
     const title = receipt.refund_id ? "Чек возврата" : "Чек об оплате";
     const detail = receipt.number ? "№ " + receipt.number
       : receipt.status === "canceled" ? "Чек не зарегистрирован" : "Чек готовится";
-    rowWithIcon(row, "receipt", title, detail);
+    if (!presentation && receipt.number) rowWithIcon(row, "receipt", title + " " + detail, "");
+    else rowWithIcon(row, "receipt", title, detail);
     return row;
   }));
 
   const mandates = view.mandates || [];
   const permissions = historyBlock("history-mandates");
-  permissions.hidden = !mandates.length;
+  permissions.hidden = !mandates.length || showConsentCard();
   const nextPart = (view.schedule || []).find(part => !["succeeded", "stopped"].includes(part.status))?.id;
   replaceWhenChanged(permissions, [mandates, nextPart], () => {
     if (!mandates.length) return [];
@@ -597,7 +636,9 @@ function renderHistory() {
       mandates.find(item => item.part === nextPart && item.status === "paused") || mandates[0];
     const button = chip("", () => openSheet("mandates-title"), {command: false});
     button.className = "rowi";
-    rowWithIcon(button, "mandate", mandates.length > 1 ? "Полномочия" : "Полномочие №" + key.id,
+    const title = presentation ? (mandates.length > 1 ? "Полномочия" : "Полномочие №" + key.id)
+      : "Разрешения на списание";
+    rowWithIcon(button, "mandate", title,
       [mandateLabel[key.status], key.amount ? money(key.amount) : ""].filter(Boolean).join(" · "), true);
     return [button];
   });
@@ -686,20 +727,29 @@ function renderQuick() {
   const control = $("quick");
   const reminder = items.find(item => item.status === "active");
   const movable = canMove();
+  const card = showConsentCard();
+  control.classList.toggle("consent-card", card);
   replaceWhenChanged(control, [view.id, view.closed, items, view.offer_id, view.consent,
     view.invoice_requested, view.suggest_stages, view.suggest_dates, view.slot, free, view.order_id,
     view.messages?.length === 1, view.payment_status, Boolean(view.payment_url), view.handoffs,
-    view.actions, view.issued_plan, merchant?.consultation_required, movable], () => {
+    view.actions, view.issued_plan, merchant?.consultation_required, movable, card], () => {
     if (view.closed) return telegramLinked ? [] : [chip("Начать заново", () => restart())];
     const buttons = [];
-    if (items.length) {
+    if (card) {
+      buttons.push(
+        node("p", "", "Списывать следующие платежи с этой карты по плану? Напомним за день до списания."),
+        chip("Проверить и согласиться", () => openSheet("mandates-title"), {command: false}),
+        chip("Отключить списания и завершить чат", stopPayments),
+      );
+    } else if (items.length) {
       if (reminder) {
         const text = reminder.reconfirm_text ||
           "Да, списать " + money(reminder.amount) + " " + dateLabel(reminder.due);
         buttons.push(chip(text, () => run({op: "reconfirm", mandate_ids: [reminder.id], text})));
         if (movable) buttons.push(chip("Перенести списание", () => sendAction("Перенесите списание")));
       }
-      buttons.push(chip("Проверить полномочие", () => openSheet("mandates-title"), {command: false}));
+      buttons.push(chip(presentation ? "Проверить полномочие" : "Проверить условия списания",
+        () => openSheet("mandates-title"), {command: false}));
     } else if (view.offer_id) {
       for (const [value, label] of Object.entries(modeLabel)) {
         if (view.consent?.[value] && (value !== "invoice" || view.invoice_requested)) {
@@ -712,7 +762,11 @@ function renderQuick() {
         })));
       }
     } else if (view.actions?.length) {
-      buttons.push(...view.actions.map(({text, value}) => chip(text, () => sendAction(value))));
+      for (const {text, value} of view.actions) {
+        const button = chip(text, () => sendAction(value));
+        if (!presentation && value.startsWith("Начать с ")) button.classList.add("pay-start");
+        buttons.push(button);
+      }
     } else if (!view.issued_plan && (!merchant.consultation_required || view.plan)) {
       if (view.suggest_stages && !view.order_id) {
         buttons.push(...stageChips());
@@ -742,9 +796,12 @@ function bookingText() {
 }
 
 function renderTotal() {
-  replaceWhenChanged($("plan-total"), [view.plan, currentAmount(), view.schedule, view.payment_status, bookingText()], () => {
-    const booking = node("p", "muted small", bookingText());
+  const details = bookingText();
+  replaceWhenChanged($("plan-total"), [view.plan, view.slot, currentAmount(), view.schedule, view.payment_status,
+    view.plan_status, view.received, details], () => {
+    const booking = node("p", "muted small", details);
     if (!view.plan) return [booking];
+    if (!presentation) return [planCard(), booking];
     const totals = node("dl", "pair");
     for (const [label, amount] of [["Сейчас", currentAmount()], ["Весь план", view.plan.total]]) {
       const pair = node("div");
@@ -809,7 +866,7 @@ function mandateDocument(item) {
   const section = node("article", "mandate-doc");
   const label = node("span", item.status === "active" || item.status === "used" ? "state ok"
     : item.status === "paused" ? "state bad" : "state", mandateLabel[item.status]);
-  section.append(node("h4", "h3", "Полномочие №" + item.id), label);
+  section.append(node("h4", "h3", (presentation ? "Полномочие №" : "Разрешение № ") + item.id), label);
   if (item.name && item.due) {
     const fields = node("dl", "small");
     for (const [title, value] of [
@@ -823,6 +880,10 @@ function mandateDocument(item) {
     section.append(node("p", "muted small", "После напоминания подтвердите списание словом «да»."));
   }
   return section;
+}
+
+async function stopPayments() {
+  if (await sendAction("стоп") && sheet.open) sheet.close();
 }
 
 function renderMandates() {
@@ -839,14 +900,12 @@ function renderMandates() {
       const hadDecline = mandates.some(item => item.status === "paused");
       const label = first.status === "active" ? "Подтвердить списание"
         : hadDecline ? "Разрешить списания с сохранённой карты на " +
-          money(first.amount) + " " + dateLabel(first.due) : "Согласен на списания";
+          money(first.amount) + " " + dateLabel(first.due) : presentation ? "Согласен на списания" : "Да, списывайте по плану";
       buttons.push(chip(label, async () => {
         if (await sendAction("да", pending) && sheet.open) sheet.close();
       }));
     }
-    if (canStop) buttons.push(chip("Отключить списания", async () => {
-      if (await sendAction("стоп") && sheet.open) sheet.close();
-    }));
+    if (canStop) buttons.push(chip("Отключить списания", stopPayments));
     return buttons;
   });
 }
@@ -987,6 +1046,10 @@ window.addEventListener("message", event => {
   if (presentation && event.source === parent && event.origin === location.origin && event.data?.type === "buyer:refresh") refresh();
 });
 if (telegram) {
+  $("close-chat").addEventListener("click", event => {
+    event.preventDefault();
+    telegram.close();
+  });
   const paper = getComputedStyle(document.documentElement).getPropertyValue("--paper").trim();
   if (telegram.isVersionAtLeast?.("6.9") !== false) telegram.setHeaderColor(paper);
   telegram.setBackgroundColor(paper);
