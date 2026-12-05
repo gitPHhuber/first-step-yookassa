@@ -13,26 +13,30 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Callable, Iterator
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from patient_text import choice_number, doctor_services, is_payment_status, is_schedule, normalize, refers_to_consultation, slot_criteria
+from plan_conversation import PLAN_MENU, is_plan_context, plan_reply
+
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 DEFAULT_SLOT_TIMES = ("10:00", "12:00", "15:00", "17:00")
-MENU = [("Записаться", "book"), ("Услуги и цены", "prices"), ("Мои записи", "visits"), ("Помощь", "help")]
+MENU = [("Записаться", "book"), ("Услуги и цены", "prices"), ("Мои записи", "visits"), PLAN_MENU, ("Помощь", "help")]
 CHAT_COMMANDS = {
     "/start": "start", "/register": "start", "/help": "help", "/book": "book",
     "/visits": "visits", "/prices": "prices", "/doctors": "doctors",
     "/firstvisit": "first_visit", "/payment": "payment_help", "/history": "history",
-    "/cancel": "cancel_visit", "/move": "move_visit",
+    "/cancel": "cancel_visit", "/move": "move_visit", "/plan": "plans", "/plans": "plans",
 }
 PRICE_STOPWORDS = {
     "сколько", "стоит", "стоят", "стоимость", "цена", "цены", "цену", "прайс", "какая",
     "какие", "какой", "пожалуйста", "подскажите", "узнать", "хочу", "услуга", "услуги",
     "услуг", "это", "мне", "вас", "есть", "зуб", "зуба", "зубы", "зубов", "рта", "полости",
+    "сегодня", "завтра", "послезавтра",
 }
 PRICE_WORDS = {
     "гигиен": ("гигиен", "чистк"),
@@ -550,13 +554,20 @@ class ClinicAssistant:
                 and datetime.fromisoformat(visit["starts_at"]) <= now + timedelta(hours=24)
             ]
 
-    def reply(self, clinic: str, patient: str, text: str, request_id: str | None = None) -> dict:
+    def reply(self, clinic: str, patient: str, text: str, request_id: str | None = None, *, channel: str | None = None, reply_to: str | None = None) -> dict:
         self._patient(patient)
         if not isinstance(text, str) or not text.strip() or len(text) > 2000:
             raise ValueError("The message must contain between 1 and 2000 characters")
         if request_id is not None and (not isinstance(request_id, str) or not request_id or len(request_id) > 200):
             raise ValueError("Invalid request id")
-        fingerprint = hashlib.sha256(text.encode()).hexdigest()
+        if channel is not None and channel not in {"web", "telegram"}:
+            raise ValueError("Invalid conversation channel")
+        if reply_to is not None and (not isinstance(reply_to, str) or not reply_to or len(reply_to) > 200):
+            raise ValueError("Invalid previous response id")
+        # Preserve old idempotency keys while binding new typed choices to the
+        # actual response that the patient's browser displayed.
+        request_content = text if reply_to is None else json.dumps([text, reply_to], ensure_ascii=False)
+        fingerprint = hashlib.sha256(request_content.encode()).hexdigest()
         with self._transaction() as db:
             profile = self._profile(db, clinic)
             if request_id is not None:
@@ -568,16 +579,251 @@ class ClinicAssistant:
                 if cached is not None:
                     if cached["input_hash"] != fingerprint:
                         raise ValueError("Request id was already used for a different message")
-                    return json.loads(cached["response_json"])
-            response = self._reply(db, profile, patient, text.strip(), self._now())
-            if request_id is not None:
-                db.execute(
-                    "INSERT INTO clinic_request_receipts VALUES (?, ?, ?, ?, ?)",
-                    (clinic, patient, request_id, fingerprint, json.dumps(response, ensure_ascii=False)),
-                )
+                    saved = json.loads(cached["response_json"])
+                    if is_plan_context(saved):
+                        # Replayed deliveries may outlive the version the doctor approved.
+                        current = self._plan_turn(db, clinic, patient, text, saved)
+                        if current is not None:
+                            return {key: current[key] for key in ("text", "actions")}
+                    return {key: saved[key] for key in ("text", "actions")}
+            latest = db.execute(
+                """SELECT request_id, response_json FROM clinic_request_receipts
+                   WHERE clinic_id = ? AND patient_id = ? ORDER BY rowid DESC LIMIT 1""",
+                (clinic, patient),
+            ).fetchone()
+            previous = json.loads(latest["response_json"]) if latest else {}
+            channel = channel or ("telegram" if request_id and request_id.startswith("telegram:") else "web")
+            now = self._now()
+            command = normalize(text)
+            criteria = slot_criteria(command, now)
+            typed_choice = "?" not in text and (
+                choice_number(command) is not None or bool(criteria and criteria["explicit"])
+            )
+            stale_choice = reply_to is not None and typed_choice and (latest is None or latest["request_id"] != reply_to)
+            if stale_choice:
+                # Another tab may show a different doctor/day under the same
+                # number. Refresh read-only; the patient's next explicit choice
+                # will reference this new receipt. Immutable callback tokens do
+                # not enter this branch and still validate their original offer.
+                response = self._reply(db, profile, patient, "resume", now, channel)
+                response["text"] = "Обсуждение изменилось в другом окне или канале. Проверьте актуальные данные ниже и выберите нужное действие ещё раз.\n" + response["text"]
+            else:
+                response = self._reply(db, profile, patient, text.strip(), now, channel)
+            context = self._conversation_context(db, profile, patient, text, response, previous)
+            # Context and effects share the existing receipt transaction. A lost
+            # transport response cannot advance the conversation twice on retry.
+            # Internal metadata is never part of the HTTP/Telegram response.
+            saved = {**response, "_conversation": context, "_channel": channel}
+            db.execute(
+                "INSERT INTO clinic_request_receipts VALUES (?, ?, ?, ?, ?)",
+                (clinic, patient, request_id or f"local:{uuid4().hex}", fingerprint, json.dumps(saved, ensure_ascii=False)),
+            )
             return response
 
-    def _reply(self, db: sqlite3.Connection, profile: dict, patient: str, text: str, now: datetime) -> dict:
+    @staticmethod
+    def _last_turn(db: sqlite3.Connection, clinic: str, patient: str) -> dict:
+        row = db.execute(
+            """SELECT response_json FROM clinic_request_receipts
+               WHERE clinic_id = ? AND patient_id = ? ORDER BY rowid DESC LIMIT 1""",
+            (clinic, patient),
+        ).fetchone()
+        return json.loads(row["response_json"]) if row else {}
+
+    def _conversation_context(self, db: sqlite3.Connection, profile: dict, patient: str,
+                              text: str, response: dict, previous: dict) -> dict:
+        if is_plan_context(response):
+            return response.pop("_conversation")
+        command = CHAT_COMMANDS.get(normalize(text), normalize(text))
+        reset = is_plan_context(previous) or command.startswith("pricecat:") or command in {
+            "start", "menu", "меню", "начать", "в начало", "book", "doctors", "prices", "visits", "help", "history",
+            "записаться", "врачи", "выбрать врача", "какие врачи", "цены", "прайс", "мои записи", "мои визиты", "история", "помощь",
+        }
+        context = {} if reset else dict(previous.get("_conversation", {}))
+        if "_conversation" in response:
+            context = response.pop("_conversation")
+        services, visits = set(), set()
+        for action in response["actions"]:
+            parts = action["value"].split(":")
+            if len(parts) < 2:
+                continue
+            if parts[0] == "b":
+                offer = db.execute(
+                    "SELECT service_id FROM clinic_booking_offers WHERE id = ? AND clinic_id = ? AND patient_id = ?",
+                    (parts[1], profile["id"], patient),
+                ).fetchone()
+                if offer:
+                    services.add(offer["service_id"])
+            elif parts[0] == "service":
+                services.add(parts[1])
+            elif parts[0] in {"visit", "payment_status", "confirm", "decline", "cancel", "move", "reslot", "pay", "explain", "budget", "wait"}:
+                visit = self._owned_visit(db, profile["id"], patient, parts[1])
+                if visit is not None:
+                    visits.add(visit["id"])
+                    services.add(visit["service_id"])
+        if len(services) > 1 or len(visits) > 1:
+            return {}
+        if services:
+            selected = next(iter(services))
+            if selected != context.get("service_id"):
+                context = {}
+            context["service_id"] = selected
+        if visits:
+            context["visit_id"] = next(iter(visits))
+            context.pop("price_service_ids", None)
+        elif any(action["value"].startswith(("b:", "service:")) for action in response["actions"]):
+            context.pop("visit_id", None)
+        return context
+
+    def _consultation_info(self, profile: dict, service: dict, *, explain: bool = False) -> dict:
+        doctor = self._doctor(profile, service["id"])
+        text = f"{service['name']}. Врач — {doctor['name']}.\nСтоимость консультации по демонстрационному прайсу — {rubles(service['price'] * 100)}."
+        if explain:
+            text += "\n" + (doctor.get("description") or "Состав консультации уточните у администратора клиники.")
+        text += "\nДополнительные обследования и лечение обсуждаются с врачом и оплачиваются отдельно."
+        return answer(text, [("Выбрать время", f"service:{service['id']}"), ("Другой врач", "doctors"), ("Все услуги и цены", "prices")])
+
+    def _text_slots(self, db: sqlite3.Connection, profile: dict, patient: str, previous: dict,
+                    text: str, now: datetime, channel: str) -> dict | None:
+        command = normalize(text)
+        number = choice_number(command)
+        criteria = slot_criteria(command, now)
+        if number is None and criteria is None:
+            return None
+        # Numeric replies only select the numbered slots shown in the immediately
+        # preceding answer. They never select payment, cancellation or visit actions.
+        offered = []
+        details = ""
+        for action in previous.get("actions", []):
+            parts = action["value"].split(":")
+            if len(parts) == 2 and parts[0] == "b":
+                row = db.execute(
+                    """SELECT s.starts_at, o.service_id, o.doctor, o.amount_kopecks FROM clinic_booking_offers o
+                       JOIN clinic_slots s ON s.clinic_id = o.clinic_id AND s.id = o.slot_id
+                       WHERE o.id = ? AND o.clinic_id = ? AND o.patient_id = ?""",
+                    (parts[1], profile["id"], patient),
+                ).fetchone()
+                if row:
+                    offered.append((action, datetime.fromisoformat(row["starts_at"])))
+                    service_name = next((service["name"] for service in profile["services"] if service["id"] == row["service_id"]), "Консультация")
+                    details = f"{service_name}. Врач — {row['doctor']}.\nСтоимость по предложению — {rubles(row['amount_kopecks'])}.\n"
+        if not offered:
+            return answer("Сначала выберите врача и откройте его свободное время. Тогда можно написать номер варианта или точные дату и время.", [("Выбрать врача", "doctors"), ("Мои записи", "visits")])
+        if number is not None:
+            matching = offered[number - 1:number] if number <= len(offered) else []
+            explicit = "?" not in text
+        else:
+            matching = [] if criteria["invalid"] else [
+                (action, starts) for action, starts in offered
+                if (criteria["time"] is None or starts.strftime("%H:%M") == criteria["time"])
+                and (criteria["date"] is None or starts.date() == criteria["date"])
+            ]
+            explicit = criteria["explicit"] and "?" not in text
+        same_channel = previous.get("_channel", channel) == channel
+        if len(matching) == 1 and explicit and same_channel:
+            return self._book(db, profile, patient, matching[0][0]["value"].split(":")[1], now)
+        choices = matching or offered
+        prompt = "Уточните дату: это время предложено в разные дни." if len(matching) > 1 else (
+            "Выбрать это время? Нажмите на него или напишите номер варианта без вопроса." if matching else
+            "Не получилось однозначно выбрать время из предложенных вариантов. Уточните дату и время или номер."
+        )
+        if not same_channel:
+            prompt = "Вы продолжили разговор в другом канале. Проверьте актуальные варианты ниже и выберите время ещё раз."
+        lines = [f"{index}. {action['label']}" for index, (action, _) in enumerate(choices, 1)]
+        return answer(details + prompt + "\n" + "\n".join(lines), [(action["label"], action["value"]) for action, _ in choices] + [("Другой врач", "doctors")])
+
+    def _free_text_reply(self, db: sqlite3.Connection, profile: dict, patient: str, text: str, now: datetime, channel: str) -> dict | None:
+        command = normalize(text)
+        if re.fullmatch(r"[a-z_/]+(?::[^\s]+)?", command):
+            return None  # Existing callback/command routing owns these contracts.
+        if command in {"как проходит первый прием", "как подготовиться", "что взять с собой"}:
+            return None
+        previous = self._last_turn(db, profile["id"], patient)
+        context = previous.get("_conversation", {})
+        services = {service["id"]: service for service in profile["services"] if service["bookable"]}
+        selected = doctor_services(profile, command)
+        service = services.get(selected[0]) if len(selected) == 1 else services.get(context.get("service_id"))
+        visit = self._owned_visit(db, profile["id"], patient, context.get("visit_id", ""))
+        if selected and (len(selected) != 1 or visit is None or visit["service_id"] != selected[0]):
+            visit = None
+        if is_payment_status(command):
+            # A patient may mean an earlier paid visit, not the most recently
+            # discussed unpaid one. Preserve explicit selection when there are several.
+            return self._payment_status_menu(db, profile["id"], patient)
+        if re.search(r"\b(?:оплат\w*|плат\w*)", command) and re.search(r"\b(?:не|позже|потом|подума\w*)\b", command):
+            return None  # Preserve the existing refusal-before-payment behavior.
+        if command in {"да", "ага", "угу", "ок", "окей", "хорошо", "согласен", "согласна", "нет"}:
+            return answer("Уточните, что хотите сделать: выбрать время, посмотреть запись или узнать о стоимости. Для оплаты и изменения визита выберите явное действие в карточке записи.", [("Мои записи", "visits"), ("Выбрать врача", "doctors"), ("Услуги и цены", "prices")])
+        if len(selected) > 1:
+            response = self._doctors(profile)
+            response["text"] = "Вы назвали нескольких специалистов. Уточните, к кому хотите обратиться.\n" + response["text"]
+            return response
+        if re.search(r"\b(?:когда|во сколько|на какое время)\b.*\b(?:мой|моя|у меня|я записан|прием|запись|записи)\b", command):
+            return self._reply(db, profile, patient, "visits", now)
+        cost = bool(re.search(r"сколько|стоим|стоит|цен[ауые]", command))
+        explanation = bool(re.search(r"что входит|что включ|как проходит|расскаж\w*.*(?:прием|консультац)", command))
+        referential = refers_to_consultation(profile, command, selected)
+        if cost and (not referential or "price_service_ids" in context):
+            response = self._selected_prices(profile, context["price_service_ids"]) if referential and not selected else self._search_prices(profile, command)
+            if len(selected) == 1:
+                # Preserve the explicitly named doctor for a later schedule
+                # question, while price follow-ups refer to this catalogue query.
+                response.setdefault("_conversation", {})["service_id"] = selected[0]
+            elif referential and context.get("service_id"):
+                response.setdefault("_conversation", {})["service_id"] = context["service_id"]
+            return response
+        if (cost or explanation) and referential and (service is not None or visit is not None):
+            if visit is not None:
+                return self._payment_guidance(profile, visit, "explain")
+            return self._consultation_info(profile, service, explain=explanation)
+        if explanation:
+            return answer("Точный состав этой услуги или повторного приёма уточняется с врачом. Могу показать информацию о первичной консультации выбранного специалиста или найти услугу в прайсе.", [("Выбрать врача", "doctors"), ("Услуги и цены", "prices"), ("Мои записи", "visits")])
+        criteria = slot_criteria(command, now)
+        if criteria and criteria["date"] and criteria["time"] is None and not criteria["invalid"] and service is not None:
+            return self._slot_menu(db, profile, patient, service, now, on_date=criteria["date"])
+        if not selected or selected[0] == context.get("service_id"):
+            choice = self._text_slots(db, profile, patient, previous, text, now, channel)
+            if choice is not None:
+                return choice
+        schedule = is_schedule(command)
+        later = bool(re.fullmatch(r"(?:а\s+)?(?:можно\s+)?(?:еще\s+)?(?:позже|другое время|другие окна|другие даты|еще варианты)", command))
+        if later and service is not None and visit is None:
+            cursor = context.get("slot_after")
+            return self._slot_menu(db, profile, patient, service, now, after=datetime.fromisoformat(cursor) if cursor else None)
+        if schedule or (selected and not re.search(r"\bне\b", command)):
+            if service is None:
+                response = self._doctors(profile)
+                response["text"] = "У какого врача посмотреть время? Выберите специалиста или напишите его специальность.\n" + response["text"]
+                return response
+            existing = self._active(db, profile["id"], patient, now, service["id"])
+            if existing is not None:
+                return self._visit_reply(existing)
+            return self._slot_menu(db, profile, patient, service, now, on_date=criteria["date"] if criteria and not criteria["invalid"] else None)
+        if re.search(r"\b(?:спасибо|благодарю)\b", command):
+            actions = [("Мои записи", "visits")]
+            if service is not None and visit is None:
+                actions.insert(0, ("Выбрать время", f"service:{service['id']}"))
+            return answer("Пожалуйста! Если захотите уточнить стоимость, время приёма или статус оплаты, напишите здесь.", actions)
+        if command.startswith(("добрый день", "добрый вечер", "доброе утро")):
+            return self._reply(db, profile, patient, "start", now)
+        if re.search(r"\bне\s+(?:хочу|надо|нужно|буду)\s+запис\w*", command):
+            return answer("Хорошо. Можно просто узнать об услугах, врачах и стоимости. Запись не создана.", [("Услуги и цены", "prices"), ("Врачи", "doctors"), ("Мои записи", "visits")])
+        return None
+
+    @staticmethod
+    def _plan_turn(db: sqlite3.Connection, clinic: str, patient: str, text: str, previous: dict) -> dict | None:
+        command = CHAT_COMMANDS.get(normalize(text), text)
+        if command == "resume":
+            if not is_plan_context(previous):
+                return None
+            context = previous["_conversation"]
+            command = "plans"
+            if context.get("plan_id"):
+                command = f"plan:{context['plan_id']}"
+                if context.get("stage_number"):
+                    command = f"plan_stage:{context['plan_id']}:{context['plan_version']}:{context['stage_number']}"
+        return plan_reply(db, clinic, patient, command, previous)
+
+    def _reply(self, db: sqlite3.Connection, profile: dict, patient: str, text: str, now: datetime, channel: str = "web") -> dict:
         clinic = profile["id"]
         command = text.casefold().rstrip(" .!?")
         command = CHAT_COMMANDS.get(command, command)
@@ -607,13 +853,54 @@ class ClinicAssistant:
             if len(parts) == 3 and all(re.fullmatch(r"[0-9]{1,3}", part) for part in parts[1:]):
                 return self._category_prices(profile, int(parts[1]), int(parts[2]))
             return self._price_categories(profile)
-        if command in ("start", "меню", "начать", "привет", "здравствуйте"):
+        if parts[0] in ("service_info", "s"):
+            service = next((service for service in profile["services"] if service["bookable"] and len(parts) >= 2 and service["id"] == parts[1]), None)
+            if service is None:
+                return answer("Эта консультация сейчас недоступна. Выберите врача заново.", [("Выбрать врача", "doctors")])
+            if parts[0] == "service_info" and len(parts) == 2:
+                return self._consultation_info(profile, service, explain=True)
+            if parts[0] == "s" and len(parts) == 3 and re.fullmatch(r"[0-9]{12}", parts[2]):
+                try:
+                    after = datetime.strptime(parts[2], "%Y%m%d%H%M").replace(tzinfo=MOSCOW)
+                except ValueError:
+                    return answer("Время в этой кнопке устарело. Откройте расписание заново.", [("Выбрать время", f"service:{service['id']}")])
+                existing = self._active(db, clinic, patient, now, service["id"])
+                return self._visit_reply(existing) if existing is not None else self._slot_menu(db, profile, patient, service, now, after=after)
+            return answer("Откройте расписание заново.", [("Выбрать время", f"service:{service['id']}")])
+        previous = self._last_turn(db, clinic, patient)
+        plan = self._plan_turn(db, clinic, patient, text, previous)
+        if plan is not None:
+            return plan
+        if command == "resume":
+            if previous:
+                context = previous.get("_conversation", {})
+                visit = self._owned_visit(db, clinic, patient, context.get("visit_id", ""))
+                if visit is not None:
+                    return self._visit_reply(visit)
+                if "price_service_ids" in context:
+                    response = self._selected_prices(profile, context["price_service_ids"])
+                    if context.get("service_id"):
+                        response["_conversation"]["service_id"] = context["service_id"]
+                    return response
+                service = next((service for service in profile["services"] if service["bookable"] and service["id"] == context.get("service_id")), None)
+                if service is not None:
+                    if any(action["value"].startswith("b:") for action in previous.get("actions", [])):
+                        after = datetime.fromisoformat(context["slot_page_after"]) if context.get("slot_page_after") else None
+                        on_date = date.fromisoformat(context["slot_date"]) if context.get("slot_date") else None
+                        return self._slot_menu(db, profile, patient, service, now, after=after, on_date=on_date)
+                    return self._consultation_info(profile, service, explain=True)
+                return {key: previous[key] for key in ("text", "actions")}
+            command = "start"
+        if command in ("start", "menu", "меню", "начать", "в начало", "привет", "здравствуйте"):
             return answer(
                 f"Здравствуйте! Я помощник клиники «{profile['name']}». Помогу выбрать врача и время, "
                 "узнать цены и управлять записью. Здесь также можно пройти учебную оплату без списания денег.\n"
-                "С чего начнём?",
+                "Можно писать своими словами: «Хочу записаться», «А сколько это стоит?», «Когда мой приём?». С чего начнём?",
                 MENU + [("Первый визит", "first_visit")],
             )
+        free_reply = self._free_text_reply(db, profile, patient, text, now, channel)
+        if free_reply is not None:
+            return free_reply
         if command in ("help", "помощь", "что ты умеешь", "что умеешь"):
             return self._help()
         if command in ("first_visit", "первый визит", "первый прием", "первый приём", "как проходит первый прием", "как проходит первый приём", "как подготовиться", "что взять с собой"):
@@ -688,6 +975,8 @@ class ClinicAssistant:
         if command in ("move_visit", "move", "перенести", "перенести запись", "перенеси запись", "перенос записи", "хочу перенести запись", "перенести визит", "другое время"):
             return self._choose_visit_action(db, profile, patient, visits, "move", now)
         if command in ("confirm", "подтвердить", "подтвердить запись", "подтверди запись", "подтвердить визит", "да, приду", "да приду", "я приду", "приду"):
+            if "?" in text:
+                return answer("Подтверждение означает, что вы планируете прийти. Откройте запись и нажмите «Подтвердить визит», если это ваше решение.", [("Мои записи", "visits")])
             return self._choose_visit_action(db, profile, patient, visits, "confirm", now)
         if command in ("visits", "мои записи", "мои визиты", "записи", "мой приём", "мой прием", "когда прием", "когда приём"):
             if visit is None:
@@ -771,14 +1060,23 @@ class ClinicAssistant:
             searchable = (service["name"] + " " + service["category"]).casefold().replace("ё", "е")
             if all(any(stem in searchable for stem in group) for group in variants):
                 services.append(service)
+        return self._selected_prices(profile, [service["id"] for service in services])
+
+    def _selected_prices(self, profile: dict, service_ids: list[str]) -> dict:
+        """Keep catalogue references in receipts, never the patient's raw query."""
+        services = [service for service in profile["services"] if service["id"] in service_ids]
         if not services:
-            return answer("Такую услугу в демонстрационном прайсе найти не удалось. Посмотрите направления или уточните название.", [("Все направления", "prices")])
+            response = answer("Такую услугу в демонстрационном прайсе найти не удалось. Посмотрите направления или уточните название.", [("Все направления", "prices")])
+            response["_conversation"] = {"price_service_ids": []}
+            return response
         text = "Нашёл в демонстрационном прайсе.\n" + self._price_lines(services[:10])
         if len(services) > 10:
             text += "\nОстальные позиции доступны в соответствующем направлении прайса."
-        return answer(text, [("Все направления", "prices"), ("Записаться", "book")])
+        response = answer(text, [("Все направления", "prices"), ("Записаться", "book")])
+        response["_conversation"] = {"price_service_ids": [service["id"] for service in services]}
+        return response
 
-    def _slots(self, db: sqlite3.Connection, clinic: str, now: datetime, slot_times: list[str] | tuple[str, ...]) -> list[sqlite3.Row]:
+    def _slots(self, db: sqlite3.Connection, clinic: str, now: datetime, slot_times: list[str] | tuple[str, ...], *, after: datetime | None = None, on_date: date | None = None) -> list[sqlite3.Row]:
         for day in range(6):
             for slot_time in slot_times:
                 starts = datetime.combine(now.date() + timedelta(days=day), time.fromisoformat(slot_time), tzinfo=MOSCOW)
@@ -790,15 +1088,16 @@ class ClinicAssistant:
                    WHERE a.clinic_id = s.clinic_id AND a.slot_id = s.id
                    AND a.visit_status != 'cancelled')
                ORDER BY s.starts_at""",
-            (clinic, now.isoformat(), (now + timedelta(days=5)).isoformat()),
+            (clinic, max(now, after or now).isoformat(), (now + timedelta(days=5)).isoformat()),
         ).fetchall()
-        return [slot for slot in slots if datetime.fromisoformat(slot["starts_at"]).strftime("%H:%M") in slot_times][:6]
+        return [slot for slot in slots if datetime.fromisoformat(slot["starts_at"]).strftime("%H:%M") in slot_times
+                and (on_date is None or datetime.fromisoformat(slot["starts_at"]).date() == on_date)][:6]
 
-    def _slot_menu(self, db: sqlite3.Connection, profile: dict, patient: str, service: dict, now: datetime, visit: sqlite3.Row | None = None) -> dict:
+    def _slot_menu(self, db: sqlite3.Connection, profile: dict, patient: str, service: dict, now: datetime, visit: sqlite3.Row | None = None, *, after: datetime | None = None, on_date: date | None = None) -> dict:
         practitioner = self._doctor(profile, service["id"])
         if practitioner is None or (visit is not None and practitioner["name"] != visit["doctor"]):
             return answer("Расписание этого врача сейчас недоступно. Для переноса свяжитесь с администратором клиники.", [("Мои записи", "visits")])
-        slots = self._slots(db, profile["id"], now, practitioner["slot_times"])
+        slots = self._slots(db, profile["id"], now, practitioner["slot_times"], after=after, on_date=on_date)
         if visit is None:
             amount = service["price"] * 100
             doctor = practitioner["name"]
@@ -824,15 +1123,37 @@ class ClinicAssistant:
             doctor = visit["doctor"]
             actions = [(self._when(slot), prefix + slot["id"]) for slot in slots]
         prompt = "Выберите свободное время." if slots else "Свободных окон на ближайшие пять дней пока нет."
+        if on_date is not None:
+            prompt = f"Свободное время на {on_date.strftime('%d.%m')}." if slots else f"На {on_date.strftime('%d.%m')} свободных окон в доступном расписании нет. Напишите «какие есть окна», чтобы посмотреть другие даты."
+        if after is not None and not slots:
+            prompt = "Более поздних окон в доступном расписании на ближайшие пять дней нет. Напишите «какие есть окна», чтобы вернуться к первым вариантам."
+        if slots and visit is None:
+            prompt += " Напишите номер варианта или дату и время, например «1».\n"
+            prompt += "\n".join(f"{index}. {label}" for index, (label, _) in enumerate(actions, 1))
+            prompt += "\nЕсли нужно другое время, напишите «можно позже»."
+            actions.extend([
+                ("Что входит в приём?", f"service_info:{service['id']}"),
+                ("Другое время", f"s:{service['id']}:{datetime.fromisoformat(slots[-1]['starts_at']).strftime('%Y%m%d%H%M')}"),
+            ])
         if visit is not None:
             prompt = f"Перенос записи с {self._when(visit)}. " + prompt
             prompt += " Пока новое время не выбрано, текущая запись сохранена."
             actions.append(("Оставить текущее время", f"visit:{visit['id']}"))
-        return answer(
+        response = answer(
             f"{service['name']}. Врач — {doctor}.\n"
             f"Демонстрационная стоимость — {rubles(amount)}. {prompt}",
             actions + [("Мои записи", "visits")],
         )
+        response["_conversation"] = {"service_id": service["id"], "visit_id": visit["id"] if visit else None}
+        if after is not None:
+            response["_conversation"]["slot_page_after"] = after.isoformat()
+        if on_date is not None:
+            response["_conversation"]["slot_date"] = on_date.isoformat()
+        if slots:
+            response["_conversation"]["slot_after"] = slots[-1]["starts_at"]
+        elif after is not None:
+            response["_conversation"]["slot_after"] = after.isoformat()
+        return response
 
     @staticmethod
     def _available(db: sqlite3.Connection, clinic: str, slot_id: str, now: datetime, slot_times: list[str] | tuple[str, ...]) -> bool:

@@ -42,6 +42,12 @@
       return result;
     },
   });
+  const plans = window.AtlasTreatmentPlans?.({
+    clinic, patient, assistantEnabled,
+    onSignIn: () => access("plans"),
+    onDiscuss: (intent, ownerToken) => access(intent, undefined, undefined, ownerToken),
+    onUnauthorized: () => refreshCabinet(),
+  });
 
   function feedback(message = "", retry = false) {
     element("portal-feedback").textContent = message;
@@ -87,7 +93,54 @@
     row.append(when, main, details);
     const controls = visitActions?.controls(visit);
     if (controls) row.append(controls);
+    row.append(visitReference(visit));
     return row;
+  }
+
+  function visitReference(visit) {
+    const ownerToken = token;
+    const reference = textNode("div", "visit-reference", "");
+    const copy = textNode("button", "visit-reference-button", "Скопировать номер визита");
+    copy.type = "button";
+    copy.setAttribute("aria-label", "Скопировать номер визита: " + visit.service_name + ", " + dateFormat.format(new Date(visit.starts_at)));
+    const number = document.createElement("input");
+    number.className = "visit-reference-number";
+    number.type = "text";
+    number.readOnly = true;
+    number.spellcheck = false;
+    number.value = visit.id;
+    number.setAttribute("aria-label", "Номер визита для администратора");
+    number.hidden = true;
+    const status = textNode("p", "visit-reference-status", "");
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    copy.addEventListener("click", async () => {
+      if (!ownerToken || ownerToken !== patient?.getToken(clinic) || !cabinet?.verified) {
+        scheduleRefresh();
+        return;
+      }
+      copy.disabled = true;
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+        await navigator.clipboard.writeText(visit.id);
+        if (ownerToken === patient.getToken(clinic)) {
+          number.hidden = true;
+          status.textContent = "Номер визита скопирован. Передайте его администратору для подготовки плана.";
+        }
+      } catch {
+        if (ownerToken === patient.getToken(clinic)) {
+          number.hidden = false;
+          number.focus();
+          number.select();
+          status.textContent = "Номер выделен. Скопируйте его и передайте администратору для подготовки плана.";
+        }
+      } finally {
+        copy.disabled = false;
+      }
+    });
+    number.addEventListener("click", () => number.select());
+    reference.append(copy, number, status);
+    return reference;
   }
 
   function render() {
@@ -98,6 +151,7 @@
     element("phone-label").textContent = cabinet?.phone_connected ? "Телефон подключён" : "Вход по телефону";
     element("telegram-label").textContent = cabinet?.telegram_connected ? "Telegram подключён" : "Связать Telegram";
     element("assistant-nav").hidden = !verified || !assistantEnabled;
+    plans?.setSession(token, verified);
 
     element("scheduling-title").textContent = next
       ? dateFormat.format(new Date(next.starts_at)) + " в " + timeFormat.format(new Date(next.starts_at))
@@ -166,6 +220,7 @@
         cabinet = result?.verified === true ? result : null;
         feedback();
         render();
+        plans?.refresh();
         return cabinet;
       } catch {
         if (version !== requestVersion) return;
@@ -192,24 +247,35 @@
   }
 
   function currentView() {
-    return new URLSearchParams(location.search).get("section") === "visits" ? "visits" : "overview";
+    const section = new URLSearchParams(location.search).get("section");
+    return ["visits", "plans"].includes(section) ? section : "overview";
   }
 
   function showView(view, navigate = false) {
     if (navigate && view !== currentView()) {
       const url = new URL(location.href);
-      if (view === "visits") url.searchParams.set("section", view);
+      if (["visits", "plans"].includes(view)) url.searchParams.set("section", view);
       else url.searchParams.delete("section");
       history.pushState(null, "", url);
     }
-    for (const name of ["overview", "visits"]) {
+    for (const name of ["overview", "visits", "plans"]) {
       element("panel-" + name).hidden = view !== name;
       document.querySelectorAll('[data-view="' + name + '"]').forEach((button) => {
         if (view === name) button.setAttribute("aria-current", "page");
         else button.removeAttribute("aria-current");
       });
     }
-    if (element("page-title")) element("page-title").textContent = view === "visits" ? "Мои визиты" : "Личный кабинет";
+    if (element("page-title")) element("page-title").textContent = ({ visits: "Мои визиты", plans: "План лечения" })[view] ?? "Личный кабинет";
+    const navigation = document.querySelector(".portal-nav");
+    const selected = navigation?.querySelector('[aria-current="page"]');
+    if (selected && navigation.scrollWidth > navigation.clientWidth) {
+      const bounds = navigation.getBoundingClientRect();
+      const item = selected.getBoundingClientRect();
+      // Reveal the complete active tab without moving the page vertically.
+      navigation.scrollLeft += item.right > bounds.right ? item.right - bounds.right
+        : item.left < bounds.left ? item.left - bounds.left : 0;
+    }
+    plans?.show(view === "plans");
   }
 
   function mountAssistant() {
@@ -238,7 +304,7 @@
       && ["not_created", "pending"].includes(visit.payment_status) && Date.parse(visit.starts_at) > Date.now();
   }
 
-  async function access(intent, channel, paymentVisit) {
+  async function access(intent, channel, paymentVisit, planToken) {
     if (actionPending) return;
     actionPending = true;
     const trigger = document.activeElement;
@@ -246,6 +312,10 @@
     try {
       if (activeRequest) await activeRequest;
       syncSession();
+      if (planToken && (planToken !== patient.getToken(clinic) || !cabinet?.verified)) {
+        feedback("Вход в кабинет изменился. Откройте актуальный план лечения.");
+        return;
+      }
       if (paymentVisit) {
         if (!currentPaymentVisit(paymentVisit)) {
           feedback("Запись или вход в кабинет изменились. Проверьте актуальные визиты.");
@@ -270,6 +340,10 @@
         while (activeRequest) await activeRequest;
         if (!cabinet?.verified) return;
       }
+      if (intent === "plans") {
+        showView("plans", true);
+        return;
+      }
       if (!assistantEnabled) {
         element("enable-assistant").scrollIntoView({ block: "center", behavior: "smooth" });
         element("enable-assistant").focus({ preventScroll: true });
@@ -277,7 +351,7 @@
       }
       const accessToken = syncSession();
       if (await mountAssistant() && accessToken === patient.getToken(clinic) && cabinet?.verified
-        && (!paymentVisit || currentPaymentVisit(paymentVisit))) {
+        && (!paymentVisit || currentPaymentVisit(paymentVisit)) && (!planToken || planToken === patient.getToken(clinic))) {
         window.dispatchEvent(new CustomEvent("atlas:open-chat", { detail: { clinic, intent } }));
       }
     } catch {

@@ -1,7 +1,8 @@
 import json
 import os
 import re
-from contextlib import asynccontextmanager
+import sqlite3
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -16,11 +17,13 @@ from identity import IdentityStore, LINK_TTL
 from payment_context import VisitPaymentContext, build_payment_context
 from phone_auth import PhoneAuth
 from settings import APP_DIR, PROFILES, db_path
+from treatment_plans import list_plans
 
 
 class Message(BaseModel):
     text: str = Field(min_length=1, max_length=1500)
     request_id: str | None = Field(default=None, min_length=1, max_length=100)
+    reply_to: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class PhoneNumber(BaseModel):
@@ -148,6 +151,14 @@ def app_factory(database: Path | None = None) -> FastAPI:
             "verified": phone_connected or telegram_connected,
         }
 
+    @app.get("/api/clinics/{clinic}/plans")
+    def patient_plans(clinic: str, response: Response, owner: str = Depends(verified_patient)):
+        response.headers["Cache-Control"] = "no-store"
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            return {"plans": list_plans(db, clinic, owner)}
+
     @app.get("/api/clinics/{clinic}/visits/{visit_id}/payment-context", response_model=VisitPaymentContext)
     def visit_payment_context(clinic: str, visit_id: str, response: Response,
                               owner: str = Depends(verified_patient)):
@@ -188,7 +199,7 @@ def app_factory(database: Path | None = None) -> FastAPI:
     def chat(clinic: str, message: Message, response: Response, owner: str = Depends(patient)):
         response.headers["Cache-Control"] = "no-store"
         try:
-            return assistant.reply(clinic, owner, message.text, request_id=message.request_id)
+            return assistant.reply(clinic, owner, message.text, request_id=message.request_id, channel="web", reply_to=message.reply_to)
         except ValueError as exc:
             raise HTTPException(400, "Проверьте команду и повторите запрос") from exc
 

@@ -42,7 +42,7 @@
             <button type="button" class="action retry-button" id="retry-button" hidden>Попробовать снова</button>
             <form id="message-form">
                 <label for="message" class="sr-only">Сообщение ассистенту</label>
-                <input id="message" name="message" maxlength="500" required placeholder="Чем могу помочь?" autocomplete="off" disabled>
+                <textarea id="message" name="message" rows="1" maxlength="1500" required placeholder="Напишите свой вопрос…" enterkeyhint="send" disabled></textarea>
                 <button type="submit" class="send-button" id="send-button" aria-label="Отправить сообщение" disabled>
                     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>

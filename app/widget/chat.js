@@ -6,6 +6,7 @@ const intents = new Set(["chat", "book", "visits", "pay", "prices", "reminder"])
 function acceptsIntent(value) {
     if (typeof value !== "string") return false;
     if (embedded && parentOrigin === location.origin && /^pay:[a-f0-9]{32}:[1-9][0-9]{0,5}$/.test(value)) return true;
+    if (embedded && parentOrigin === location.origin && /^plan_stage:[a-f0-9]{32}:[1-9][0-9]{0,8}:[1-9][0-9]{0,2}$/.test(value)) return true;
     return intents.has(value) || /^service:[a-z0-9][a-z0-9_-]{0,47}$/.test(value);
 }
 const labels = { book: "Записаться", visits: "Мои записи", pay: "Оплата", prices: "Услуги и цены", reminder: "Напоминание о приёме" };
@@ -35,6 +36,7 @@ let opening = false;
 let queuedOpen = null;
 let openingIntent = "chat";
 let currentActions = [];
+let visibleReplyId = null;
 let sessionVersion = 0;
 let conversationVersion = 0;
 let authVersion = 0;
@@ -96,6 +98,7 @@ function resetConversation() {
     pendingDeliveries.clear();
     clearReminder();
     currentActions = [];
+    visibleReplyId = null;
     conversation.querySelectorAll(".message").forEach((bubble) => bubble.remove());
     input.value = "";
     showFeedback("");
@@ -133,7 +136,7 @@ async function authorize() {
     }
     authCandidate = candidate;
     const check = (async () => {
-        let available = false;
+        let available = null;
         try {
             const response = await fetch(api + "/cabinet", {
                 headers: { Accept: "application/json", Authorization: "Bearer " + candidate },
@@ -142,11 +145,15 @@ async function authorize() {
             if (response.ok) {
                 const profile = await response.json();
                 available = profile.phone_connected === true || profile.telegram_connected === true;
-            }
+            } else if ([401, 403, 404].includes(response.status)) available = false;
         } catch {
-            // Fail closed; do not start a guest session to recover a missing registration.
+            // A temporary outage does not identify a different patient.
         }
         if (version !== authVersion || storedToken() !== candidate) return false;
+        if (available === null) {
+            if (registered) showFeedback("Не удалось проверить соединение с кабинетом. Попробуйте ещё раз.", true);
+            return false;
+        }
         setRegistration(available);
         return available;
     })();
@@ -158,7 +165,7 @@ async function authorize() {
 function updateControls() {
     form.setAttribute("aria-busy", String(busy));
     input.disabled = !ready || !registered;
-    sendButton.disabled = busy || !ready || !registered;
+    sendButton.disabled = busy || !ready || !registered || !input.value.trim();
     currentActions.forEach((button) => { button.disabled = busy || !ready || !registered; });
     for (const button of reminderActions.children) button.disabled = busy || !ready || !registered;
 }
@@ -192,21 +199,21 @@ async function request(path, { method = "GET", data, authenticated = false } = {
     return result;
 }
 
-async function deliver(text, deliveryChannel) {
+async function deliver(text, deliveryChannel, replyTo = null) {
     let delivery = pendingDeliveries.get(deliveryChannel);
     if (delivery?.text !== text) {
         const bytes = crypto.getRandomValues(new Uint8Array(16));
         const requestId = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-        delivery = { text, requestId };
+        delivery = { text, requestId, replyTo };
         pendingDeliveries.set(deliveryChannel, delivery);
     }
     // Keep the receipt after a lost response so a manual retry cannot duplicate a booking/payment.
     const message = await request("/chat", {
-        method: "POST", data: { text, request_id: delivery.requestId }, authenticated: true,
+        method: "POST", data: { text, request_id: delivery.requestId, ...(delivery.replyTo ? { reply_to: delivery.replyTo } : {}) }, authenticated: true,
     });
     pendingDeliveries.delete(deliveryChannel);
     patientChanged();
-    return message;
+    return { ...message, receiptId: delivery.requestId };
 }
 
 function addMessage(text, user = false) {
@@ -250,6 +257,9 @@ function showReply(message) {
         bubble.append(actions);
     }
     scrollToMessage(bubble);
+    // Per-window memory: another tab must not silently replace the numbered
+    // options that this patient is looking at. Update only after rendering.
+    visibleReplyId = message.receiptId ?? null;
 }
 
 function errorText(error) {
@@ -283,11 +293,19 @@ async function perform(task, pendingMessage) {
     }
 }
 
-async function send(value, label, action = null) {
+async function send(value, label, action = null, typed = false) {
     await perform(async () => {
-        const message = await deliver(value, "chat");
-        addMessage(label, true);
-        if (!action && input.value.trim() === value) input.value = "";
+        const outgoing = typed ? addMessage(label, true) : null;
+        if (outgoing) scrollToMessage(outgoing);
+        let message;
+        try {
+            message = await deliver(value, "chat", typed ? visibleReplyId : null);
+        } catch (error) {
+            outgoing?.remove();
+            throw error;
+        }
+        if (!outgoing) addMessage(label, true);
+        if (typed && input.value.trim() === value) input.value = "";
         showReply(message);
     }, "Ассистент отвечает…");
     if (opened && action && ready) (currentActions[0] ?? input).focus({ preventScroll: true });
@@ -347,7 +365,7 @@ async function connect(intent = "chat") {
         const profile = await request("");
         ensureSession(version);
         document.querySelector("#clinic-name").textContent = profile.name + " · запись и оплата";
-        const greeting = await deliver(intent === "chat" ? "start" : intent, "opening");
+        const greeting = await deliver(intent === "chat" ? "resume" : intent, "opening");
         ready = true;
         showReply(greeting);
         showFeedback("");
@@ -389,7 +407,9 @@ async function flushQueuedOpen() {
         if (embedded) closeButton.focus({ preventScroll: true });
         if (!ready) await connect(intent);
         else if (intent !== "chat") {
-            const label = intent.startsWith("pay:") ? "Оплата выбранного визита" : labels[intent] ?? "Записаться к выбранному врачу";
+            let label = labels[intent] ?? "Записаться к выбранному врачу";
+            if (intent.startsWith("pay:")) label = "Оплата выбранного визита";
+            if (intent.startsWith("plan_stage:")) label = "Обсудить этап плана лечения";
             await send(intent, label);
         }
         else void refreshReminder();
@@ -412,7 +432,13 @@ function closeChat() {
 form.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = input.value.trim();
-    if (text) void send(text, text);
+    if (text && !sendButton.disabled) void send(text, text, null, true);
+});
+input.addEventListener("input", updateControls);
+input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!sendButton.disabled) form.requestSubmit();
 });
 closeButton.addEventListener("click", closeChat);
 retryButton.addEventListener("click", async () => {
@@ -422,7 +448,7 @@ document.addEventListener("keydown", (event) => {
     if (!embedded || !opened) return;
     if (event.key === "Escape") { event.preventDefault(); closeChat(); }
     if (event.key === "Tab") {
-        const controls = Array.from(chat.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]')).filter((el) => el.getClientRects().length);
+        const controls = Array.from(chat.querySelectorAll('button:not(:disabled), textarea:not(:disabled), [tabindex="0"]')).filter((el) => el.getClientRects().length);
         const first = controls[0];
         const last = controls.at(-1);
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }

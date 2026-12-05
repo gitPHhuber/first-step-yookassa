@@ -12,6 +12,7 @@
     function acceptsIntent(value) {
         if (typeof value !== "string") return false;
         if (sameOrigin && /^pay:[a-f0-9]{32}:[1-9][0-9]{0,5}$/.test(value)) return true;
+        if (sameOrigin && /^plan_stage:[a-f0-9]{32}:[1-9][0-9]{0,8}:[1-9][0-9]{0,2}$/.test(value)) return true;
         return intents.has(value) || /^service:[a-z0-9][a-z0-9_-]{0,47}$/.test(value);
     }
     const channel = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");

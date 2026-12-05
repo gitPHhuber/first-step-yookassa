@@ -118,6 +118,13 @@ h1 { color: #101a2b; font-size: clamp(38px,4.55vw,78px); line-height: 1.07; lett
 .visit-control-danger { border-color: #b48b82; color: #8a3527; }
 .visit-control-danger:not(:disabled):hover { background: #f7eae5; }
 .visit-control:disabled { opacity: .5; }
+.visit-reference { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; margin-top: -12px; min-width: 0; }
+.visit-reference-button { min-height: 44px; padding: 6px 0; border: 0; background: transparent; color: #35517a; text-align: left; font-size: .82rem; }
+.visit-reference-button:hover { text-decoration: underline; text-underline-offset: .22em; }
+.visit-reference-button:disabled { opacity: .6; }
+.visit-reference-number { width: min(100%, 340px); min-width: 0; min-height: 44px; padding: 9px 10px; border: 1px solid #c8cbd0; border-radius: 6px; background: #f5f4ef; color: var(--ink); font: .86rem/1.5 ui-monospace, monospace; }
+.visit-reference-status { flex-basis: 100%; color: var(--muted); font-size: .82rem; }
+.visit-reference-status:empty { display: none; }
 .visit-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); margin: auto; padding: 34px; overflow: auto; border: 1px solid var(--rule); border-radius: 18px; background: #fdfcf9; color: var(--ink); box-shadow: 0 24px 80px rgb(15 29 49 / 18%); }
 .visit-dialog::backdrop { background: rgb(16 28 45 / 38%); backdrop-filter: blur(4px); }
 .visit-dialog-close { position: absolute; top: 10px; right: 12px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 28px; line-height: 1; }

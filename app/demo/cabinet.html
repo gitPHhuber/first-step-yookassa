@@ -8,8 +8,10 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/demo/cabinet.css">
   <link rel="stylesheet" href="/demo/patient.css">
+  <link rel="stylesheet" href="/demo/plans.css">
   <script defer src="/demo/patient.js"></script>
   <script defer src="/demo/visit-actions.js"></script>
+  <script defer src="/demo/plans.js"></script>
   <script defer src="/demo/cabinet.js"></script>
 </head>
 <body data-page="cabinet">
@@ -20,6 +22,7 @@
       <nav class="portal-nav" aria-label="Личный кабинет">
         <button type="button" class="nav-item" data-view="overview" aria-current="page"><svg aria-hidden="true"><use href="/demo/icons.svg#home"/></svg>Обзор</button>
         <button type="button" class="nav-item" data-view="visits"><svg aria-hidden="true"><use href="/demo/icons.svg#calendar"/></svg>Мои визиты</button>
+        <button type="button" class="nav-item" data-view="plans"><svg aria-hidden="true"><use href="/demo/icons.svg#visits"/></svg>План лечения</button>
         <button type="button" class="nav-item" id="assistant-nav" hidden><svg aria-hidden="true"><use href="/demo/icons.svg#bubble"/></svg>Ассистент</button>
       </nav>
       <a class="site-link" id="clinic-home" href="/"><svg aria-hidden="true"><use href="/demo/icons.svg#external"/></svg><span>На сайт клиники</span></a>
@@ -74,6 +77,18 @@
           </section>
         </div>
         <button class="primary-action visit-action" id="visits-book" type="button">Записаться на приём</button>
+      </section>
+      <section id="panel-plans" aria-label="План лечения" hidden>
+        <p class="plans-intro" id="plans-intro">Этапы, которые утвердил ваш врач, и их стоимость. Вы можете вернуться к плану в любое время и обсудить каждый шаг с ассистентом.</p>
+        <div class="plans-state" id="plans-state">
+          <div class="plans-state-symbol" aria-hidden="true"><svg><use href="/demo/icons.svg#visits"/></svg></div>
+          <h2 id="plans-state-title">Ваш план — в личном кабинете</h2>
+          <p id="plans-status" role="status" aria-live="polite">Войдите по телефону или через Telegram, чтобы увидеть план, который подготовил для вас врач.</p>
+          <button type="button" class="visit-control visit-control-primary" id="plans-login">Войти и посмотреть план</button>
+          <button type="button" class="visit-control" id="plans-retry" hidden>Попробовать снова</button>
+          <button type="button" class="text-action" id="plans-visits" data-view="visits" hidden>К моим визитам</button>
+        </div>
+        <div class="plans-list" id="plans-list" aria-label="Утверждённые планы" aria-busy="false"></div>
       </section>
       <section id="assistant-off" class="off-note" hidden>
         <h2>Ассистент отключён</h2><p>Для демонстрации подключите модуль «Первый шаг» к кабинету этой клиники.</p>

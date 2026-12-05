@@ -107,8 +107,9 @@ class TelegramTests(unittest.TestCase):
 
     def token(self):
         for method, payload in reversed(self.requests):
-            if method == "sendMessage" and "reply_markup" in payload:
-                return payload["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            keyboard = payload.get("reply_markup", {}).get("inline_keyboard")
+            if method == "sendMessage" and keyboard:
+                return keyboard[0][0]["callback_data"]
         self.fail("No callback button sent")
 
     def test_start_text_and_private_boundary(self):
@@ -116,13 +117,16 @@ class TelegramTests(unittest.TestCase):
         self.send(message(2, "Сколько стоит приём?"))
         self.send(message(3, "book", chat_type="group"))
         self.assertEqual([call[2] for call in self.assistant.calls], ["start", "Сколько стоит приём?"])
-        self.assertEqual(len(self.requests), 2)
+        self.assertEqual([method for method, _ in self.requests], ["sendMessage"] * 3)
+        self.assertIn("keyboard", self.requests[0][1]["reply_markup"])
+        for _, payload in self.requests[1:]:
+            self.assertIn("inline_keyboard", payload["reply_markup"])
         self.assertEqual(self.store.offset(), 4)
 
     def test_start_code_uses_website_identity(self):
         self.identities.accounts.clear()
         self.send(message(1, "/start valid-code"))
-        self.assertEqual(self.assistant.calls[0][1:3], ("website-patient", "start"))
+        self.assertEqual(self.assistant.calls[0][1:3], ("website-patient", "resume"))
         self.send(message(2, "/start expired-code", sender=43))
         self.assertEqual(len(self.assistant.calls), 1)
         self.assertNotIn("43", self.identities.accounts)
@@ -152,6 +156,35 @@ class TelegramTests(unittest.TestCase):
         self.send(message(1, "Начать"))
         self.assertEqual(len(self.assistant.calls), 1)
         self.assertEqual(self.assistant.calls[0][2], "start")
+
+    def test_registration_callback_retries_once_after_keyboard_is_queued(self):
+        self.identities.accounts.clear()
+        self.send(message(1))
+        registration = callback(2, self.token())
+        self.requests.clear()
+        prepare = self.store.prepare
+
+        def crash_before_reply(event_id, *args, **kwargs):
+            if event_id == "update:2":
+                raise RuntimeError("simulated crash")
+            return prepare(event_id, *args, **kwargs)
+
+        with patch.object(self.store, "prepare", side_effect=crash_before_reply):
+            with self.assertRaises(RuntimeError):
+                self.adapter.handle_update(registration)
+        self.assertEqual(self.store.offset(), 2)
+        self.assertEqual(len(self.store.pending()), 1)
+        self.assertEqual(self.requests, [])
+
+        self.adapter.store = TelegramStore(self.path, "123:atlas")
+        self.send(registration)
+        self.send(registration)
+        self.assertEqual(self.assistant.calls, [("atlas", "patient-42", "start", "telegram:123:2")])
+        self.assertEqual([method for method, _ in self.requests], ["answerCallbackQuery", "sendMessage", "sendMessage"])
+        self.assertEqual(self.requests[0][1], {"callback_query_id": "callback-2"})
+        self.assertIn("keyboard", self.requests[1][1]["reply_markup"])
+        self.assertIn("inline_keyboard", self.requests[2][1]["reply_markup"])
+        self.assertEqual(self.adapter.store.pending(), [])
 
     def test_oversized_input_gets_recoverable_reply(self):
         self.send(message(1, "а" * 2500))
@@ -186,7 +219,9 @@ class TelegramTests(unittest.TestCase):
         self.adapter.store = self.store
         self.send(message(10, "pay"))
         self.assertEqual(len(self.assistant.calls), 1)
-        self.assertEqual(len(self.requests), 1)
+        self.assertEqual([method for method, _ in self.requests], ["sendMessage"] * 2)
+        self.assertIn("keyboard", self.requests[0][1]["reply_markup"])
+        self.assertIn("inline_keyboard", self.requests[1][1]["reply_markup"])
         self.assertEqual(self.store.offset(), 11)
 
     def test_crash_before_outbox_reuses_domain_request_id(self):
@@ -208,6 +243,10 @@ class TelegramTests(unittest.TestCase):
         self.adapter.store = TelegramStore(self.path, "123:atlas")
         self.adapter.flush()
         self.assertEqual(len(self.assistant.calls), 1)
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.requests[0], self.requests[1])
+        self.assertIn("keyboard", self.requests[1][1]["reply_markup"])
+        self.assertIn("inline_keyboard", self.requests[2][1]["reply_markup"])
         self.assertEqual(self.adapter.store.pending(), [])
 
     def test_rate_limit_retains_delivery_and_retry_after(self):
@@ -216,7 +255,14 @@ class TelegramTests(unittest.TestCase):
         with self.assertRaises(TelegramError) as failure:
             self.adapter.flush()
         self.assertEqual(failure.exception.retry_after, 90)
-        self.assertEqual(len(self.store.pending()), 1)
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(self.store.pending())
+        self.adapter.flush()
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.requests[0], self.requests[1])
+        self.assertIn("keyboard", self.requests[1][1]["reply_markup"])
+        self.assertIn("inline_keyboard", self.requests[2][1]["reply_markup"])
+        self.assertEqual(self.store.pending(), [])
 
     def test_expired_callback_ack_still_delivers_reply(self):
         self.send(message(1))
@@ -227,13 +273,16 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(self.store.pending(), [])
 
     def test_blocked_recipient_is_recorded_and_other_delivery_continues(self):
-        self.adapter.handle_update(message(1))
-        self.adapter.handle_update(message(2, sender=43))
+        self.send(message(1))
+        self.send(message(2, sender=43))
+        self.requests.clear()
+        self.adapter.handle_update(message(3, "Мои записи"))
+        self.adapter.handle_update(message(4, "Хочу записаться", sender=43))
         self.responses.append(httpx.Response(403, json={"ok": False, "error_code": 403}))
         self.adapter.flush()
-        self.assertEqual(len(self.requests), 2)
+        self.assertEqual([payload["chat_id"] for _, payload in self.requests], ["42", "43"])
         with sqlite3.connect(self.path) as connection:
-            status = connection.execute("SELECT status FROM telegram_deliveries WHERE event_id = 'update:1'").fetchone()[0]
+            status = connection.execute("SELECT status FROM telegram_deliveries WHERE event_id = 'update:3'").fetchone()[0]
         self.assertEqual(status, "failed")
 
     def test_reminder_sent_once_across_restarts(self):
@@ -252,12 +301,21 @@ class TelegramTests(unittest.TestCase):
 
     def test_cancelled_reminder_is_not_delivered(self):
         cancelled = {"id": "visit:5:1:day-before", "text": "Отменённый визит", "actions": []}
-        scheduled = {"id": "visit:6:1:day-before", "text": "Предстоящий визит", "actions": []}
+        scheduled = {
+            "id": "visit:6:1:day-before", "text": "Предстоящий визит",
+            "actions": [{"label": "Да", "value": "confirm:6"}, {"label": "Нет", "value": "decline:6"}],
+        }
         self.assistant.reminders = [cancelled, scheduled]
         self.adapter.queue_reminders()
         self.assistant.reminders = [scheduled]
         self.adapter.flush()
-        self.assertEqual(self.requests, [("sendMessage", {"chat_id": "42", "text": scheduled["text"]})])
+        self.assertEqual(len(self.requests), 1)
+        method, payload = self.requests[0]
+        self.assertEqual((method, payload["chat_id"], payload["text"]), ("sendMessage", "42", scheduled["text"]))
+        self.assertNotIn("keyboard", payload["reply_markup"])
+        buttons = [button["text"] for row in payload["reply_markup"]["inline_keyboard"] for button in row]
+        self.assertEqual(buttons[:2], ["Да", "Нет"])
+        self.assertIn("В начало", buttons)
         self.assertEqual(self.store.pending(), [])
 
     def test_reminders_for_two_visits_retry_independently_across_restarts(self):
@@ -288,10 +346,12 @@ class TelegramTests(unittest.TestCase):
         text = "🦷" * 5000
         self.assistant.response["text"] = text
         self.send(message(1))
-        self.assertEqual("".join(payload["text"] for _, payload in self.requests), text)
-        self.assertTrue(all(len(payload["text"].encode("utf-16-le")) // 2 <= 4096 for _, payload in self.requests))
-        self.assertNotIn("reply_markup", self.requests[0][1])
-        self.assertIn("reply_markup", self.requests[-1][1])
+        self.assertIn("keyboard", self.requests[0][1]["reply_markup"])
+        replies = [payload for _, payload in self.requests[1:]]
+        self.assertEqual("".join(payload["text"] for payload in replies), text)
+        self.assertTrue(all(len(payload["text"].encode("utf-16-le")) // 2 <= 4096 for payload in replies))
+        self.assertTrue(all("reply_markup" not in payload for payload in replies[:-1]))
+        self.assertIn("inline_keyboard", replies[-1]["reply_markup"])
 
     def test_poll_uses_persisted_offset_and_filters_updates(self):
         self.send(message(3))
@@ -334,6 +394,7 @@ class TelegramTests(unittest.TestCase):
         self.assertIsNone(identities.lookup_telegram("atlas", "42"))
         self.send(message(2, f"/start {code}"))
         self.assertEqual(identities.lookup_telegram("atlas", "42"), patient)
+        self.assertIn("Елена Волкова", self.requests[-1][1]["text"])
         self.send(message(3, "visits"))
         self.assertEqual(assistant.appointments("atlas", patient), expected)
         self.assertIn("Елена Волкова", self.requests[-1][1]["text"])
