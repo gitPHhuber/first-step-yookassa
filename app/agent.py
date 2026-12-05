@@ -126,6 +126,11 @@ def payment_amount(text):
         r"(?<![\d.,-])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[,.](\d{1,2}))?\s*"
         r"(тысяч[аиу]?|тыс\.?|руб(?:лей|ля|ль)?\.?|₽|р\.)(?!\w)", text, re.I,
     ))
+    verbal = list(re.finditer(
+        r"\b(?:сто|ста|сотня|сотню|сотне|сотней|сотнею)\s+тысяч(?:ам|ами|ах)?\b"
+        r"(?:\s+руб(?:лей|ля|ль)?\.?(?!\w))?", text, re.I,
+    ))
+    matches += verbal
     if len(matches) != 1:
         return None
     match = matches[0]
@@ -133,6 +138,11 @@ def payment_amount(text):
         return None
     if re.match(r"\s*(?:доллар|usd|евро|eur|тенге|[$€₸])", text[match.end():], re.I):
         return None
+    if verbal:
+        other = text[:match.start()] + text[match.end():]
+        if re.search(r"\b(?:тысяч\w*|тыс\.?|руб\w*)|₽", other, re.I):
+            return None
+        return Decimal(100000)
     value = Decimal(re.sub(r"\s", "", match[1]) + ("." + match[2] if match[2] else ""))
     return value * 1000 if match[3].lower().startswith("тыс") else value
 
@@ -150,7 +160,10 @@ def multiple_payment_question(text):
 
 def local_payment_answer(service, sales, shop, chat_id, root, treatment, text):
     """Explain recorded charges without triggering a model, gateway or payment reconciliation."""
-    if not multiple_payment_question(text) and not re.search(
+    receipt = re.search(r"\bчек(?:а|и|ов|у|е)?\b", text, re.I) and not re.search(
+        r"\b(?:верн\w*|возврат\w*|отмен\w*)", text, re.I,
+    )
+    if not receipt and not multiple_payment_question(text) and not re.search(
         r"\bза\s+что\b.{0,80}\b(?:списа\w*|снял\w*|оплати\w*|заплати\w*)", text, re.I,
     ):
         return None
@@ -705,15 +718,17 @@ class BuyerTools:
         state.pop("draft", None)
         receipt = choice.intent == "receipt"
         multiple = multiple_payment_question(text)
+        requested = payment_amount(text)
         reason = "receipt" if receipt else "dispute"
         try:
             if self.root is not None:
-                if (not receipt or multiple) and "get_payments_list" not in self.findings:
+                if (not receipt or multiple or requested is not None) and "get_payments_list" not in self.findings:
                     self.read("get_payments_list", {}, source="program")
                 if "get_payment" not in self.findings:
                     self.read("get_payment", {"id": "first"}, source="program")
                 paid = self.first_observed_payment()
-                if paid and paid.status == "succeeded" and "get_receipts" not in self.findings:
+                if (paid and paid.status == "succeeded" and "get_receipts" not in self.findings
+                        and requested is None):
                     self.read("get_receipts", {"payment_id": paid.id}, source="program")
                 choice.answer = (self.duplicate_answer(review=topic == "duplicate", text=text)
                                  if not receipt or multiple else None)
@@ -798,6 +813,43 @@ class BuyerTools:
     def payment_confirmation(self, item):
         day = f" от {date_label(moscow_day(item.captured_at))}" if item.captured_at is not None else ""
         return f"Оплата {rub(item.amount)}{day} подтверждена ЮKassa. {self.payment_purpose(item)}"
+
+    def payments_for_amount(self, amount):
+        if self.root is None:
+            return [], "Подтверждённых оплат по плану пока нет."
+        if "get_payments_list" not in self.findings:
+            try:
+                self.read("get_payments_list", {}, source="program")
+            except MCPError:
+                return [], "Не удалось проверить платежи. Нужна дополнительная сверка."
+        if "get_payments_list" in self.incomplete:
+            return [], "Проверка платежей ещё не закончена. Нужна сверка, чтобы точно определить списание."
+        values = self.findings.get("get_payments_list", {}) | self.findings.get("get_payment", {})
+        paid = [item for item in values.values() if item.status == "succeeded" and item.amount == amount]
+        error = None if paid else "Не нашёл подтверждённого платежа с указанной суммой. Нужна дополнительная сверка."
+        return paid, error
+
+    def selected_payment_receipt(self, item):
+        # Another part's receipt in findings is not evidence for the selected payment.
+        def queried():
+            return [(key, cursor) for key, cursor in self.cursors.items()
+                    if key[0] == "get_receipts" and dict(key[1]).get("payment_id") == item.id]
+
+        if not queried():
+            try:
+                self.read("get_receipts", {"payment_id": item.id}, source="program")
+            except MCPError:
+                return "Чек пока не удалось проверить."
+        receipts = [receipt for receipt in self.findings.get("get_receipts", {}).values()
+                    if receipt.type == "payment" and receipt.payment_id == item.id]
+        numbers = sorted({receipt.number for receipt in receipts if receipt.status == "succeeded" and receipt.number})
+        if numbers:
+            return "Чек № " + ", ".join(numbers) + "."
+        if any(cursor for _, cursor in queried()):
+            return "Проверка чека ещё не закончена."
+        if any(receipt.status == "pending" for receipt in receipts):
+            return "Чек ещё регистрируется."
+        return "Чек пока не найден."
 
     def saved_payment_answer(self, text):
         paid = [order for order in self.orders.values()
@@ -920,7 +972,15 @@ class BuyerTools:
         return None
 
     def answer(self, topic, state, *, reminder=False, text=""):
+        requested = payment_amount(text)
         if topic == "receipt":
+            if requested is not None:
+                paid, error = self.payments_for_amount(requested)
+                if error:
+                    return error
+                if len(paid) > 1:
+                    return "Есть несколько оплат на эту сумму. Уточните дату списания, чтобы найти нужный чек."
+                return self.selected_payment_receipt(paid[0])
             if "get_receipts" not in self.findings:
                 return None
             receipts = self.findings["get_receipts"].values()
@@ -966,13 +1026,10 @@ class BuyerTools:
         paid = [payment for payment in (self.findings.get("get_payments_list", {})
                                        | self.findings.get("get_payment", {})).values()
                 if payment.status == "succeeded"]
-        requested = payment_amount(text)
         if requested is not None and paid and not self.human:
-            if "get_payments_list" in self.incomplete:
-                return "Проверка платежей ещё не закончена. Нужна сверка, чтобы точно определить списание."
-            paid = [payment for payment in paid if payment.amount == requested]
-            if not paid:
-                return "Не нашёл подтверждённого платежа с указанной суммой. Нужна дополнительная сверка."
+            paid, error = self.payments_for_amount(requested)
+            if error:
+                return error
             item = paid[0]
         if len(paid) > 1 and not self.human:
             if any((checked := self.checked_orders.get(payment.id)) is not None and checked["verified_at"] is None
@@ -994,7 +1051,8 @@ class BuyerTools:
                 return f"ЮKassa подтвердила оплату {rub(item.amount)}. Проверку даты передал сотруднику."
             if reminder and self.root_id:
                 return self.reminder_answer(item)
-            return self.payment_confirmation(item)
+            answer = self.payment_confirmation(item)
+            return answer + " " + self.selected_payment_receipt(item) if requested is not None else answer
         if item.status == "canceled":
             reason = BANK_REASONS.get(item.decline, "Платёж отменён")
             answer = f"{reason}. Чек об оплате не сформирован."

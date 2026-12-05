@@ -3,7 +3,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from agent import MAX_STEPS, convert_schema
+from agent import MAX_STEPS, convert_schema, payment_amount
 from dialog import Turn
 from patient_copy import FORBIDDEN
 from payments import MCPError, Page
@@ -359,15 +359,164 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 2)
 
     def test_paid_dispute_selects_one_payment_by_the_explicit_ruble_amount(self):
-        self.pay_next_part(self.pay())
+        root = self.pay()
+        part = self.pay_next_part(root)
+        numbers = {row["order_id"]: row["number"] for row in self.rows(
+            "SELECT order_id,number FROM receipts WHERE refund_id IS NULL AND status='succeeded'",
+        )}
+        calls = self.enterContext(patch.object(self.sales, "mcp", wraps=self.sales.mcp))
         for text in ("За что списали 100 тысяч?", "За что списали 100 000 ₽?"):
             with self.subTest(text=text):
-                reply, _ = self.read(text, ("finish", {"intent": "paid_dispute"}))
+                previous = [("get_receipts", {"payment_id": "first"})] if "₽" in text else []
+                reply, _ = self.read(text, *previous, ("finish", {"intent": "paid_dispute"}))
                 self.assertIn("100 000 ₽", reply)
                 self.assertIn("операцию", reply)
                 self.assertIn("имплантация", reply)
+                self.assertIn(f"Чек № {numbers[part['id']]}", reply)
+                self.assertNotIn(f"Чек № {numbers[root['id']]}", reply)
                 self.assertNotIn("20 000 ₽", reply)
                 self.assertNotIn("Уточните", reply)
+                trace = self.rows("SELECT arguments FROM mcp_log WHERE tool='agent_turn' ORDER BY id DESC LIMIT 1")[0]
+                self.assertFalse(json.loads(trace["arguments"])["fallback"])
+        checked = [call.args[4].get("payment_id") for call in calls.call_args_list
+                   if call.args[3] == "get_receipts"]
+        self.assertEqual(checked.count(part["payment_id"]), 2)
+        self.assertFalse(any(call.args[3].startswith("create_") for call in calls.call_args_list))
+
+    def test_selected_payment_does_not_borrow_the_first_receipt_when_its_own_is_unready(self):
+        root = self.pay()
+        part = self.pay_next_part(root)
+        number = self.rows("SELECT number FROM receipts WHERE order_id=?", root["id"])[0]["number"]
+        real_gateway = self.service.gateway
+        for state, expected in (("missing", "Чек пока не найден"), ("pending", "Чек ещё регистрируется"),
+                                ("incomplete", "Проверка чека ещё не закончена"),
+                                ("unavailable", "Чек пока не удалось проверить")):
+            with self.subTest(state=state):
+                def gateway(shop):
+                    actual = real_gateway(shop)
+                    real_call = actual.call
+                    def wrapped(tool, args=None):
+                        if tool != "get_receipts" or args.get("payment_id") != part["payment_id"]:
+                            return real_call(tool, args)
+                        if state == "unavailable":
+                            raise MCPError("Receipt temporarily unavailable")
+                        result = real_call(tool, args)
+                        if state == "incomplete":
+                            return Page([], "more-receipts")
+                        if state == "pending":
+                            return Page([replace(item, status="pending", number=None) for item in result.items], None)
+                        return Page([replace(item, payment_id=root["payment_id"], number=number)
+                                     for item in result.items], None)
+                    actual.call = wrapped
+                    return actual
+
+                with patch.object(self.service, "gateway", side_effect=gateway):
+                    reply, _ = self.read("За что списали 100 тысяч?",
+                                         ("get_receipts", {"payment_id": "first"}),
+                                         ("finish", {"intent": "paid_dispute"}))
+                self.assertIn("100 000 ₽", reply)
+                self.assertIn("операцию", reply)
+                self.assertIn(expected, reply)
+                self.assertNotIn("Чек №", reply)
+                self.assertNotIn("20 000 ₽", reply)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations")), 2)
+        self.assertEqual(self.rows("SELECT id FROM refunds"), [])
+
+    def test_receipt_intents_select_the_exact_payment_even_after_reading_the_first_receipt(self):
+        root = self.pay()
+        part = self.pay_next_part(root)
+        numbers = {row["order_id"]: row["number"] for row in self.rows(
+            "SELECT order_id,number FROM receipts WHERE refund_id IS NULL AND status='succeeded'",
+        )}
+        calls = self.enterContext(patch.object(self.sales, "mcp", wraps=self.sales.mcp))
+        for finish in ({"intent": "receipt"}, {"intent": "check", "topic": "receipt"}):
+            for first_loaded in (False, True):
+                with self.subTest(finish=finish, first_loaded=first_loaded):
+                    previous = [("get_receipts", {"payment_id": "first"})] if first_loaded else []
+                    reply, _ = self.read("Где чек за 100 тысяч?", *previous, ("finish", dict(finish)))
+                    self.assertIn(f"Чек № {numbers[part['id']]}", reply)
+                    self.assertNotIn(f"Чек № {numbers[root['id']]}", reply)
+                    trace = self.rows("SELECT arguments FROM mcp_log WHERE tool='agent_turn' ORDER BY id DESC LIMIT 1")[0]
+                    self.assertFalse(json.loads(trace["arguments"])["fallback"])
+        checked = [call.args[4].get("payment_id") for call in calls.call_args_list
+                   if call.args[3] == "get_receipts"]
+        self.assertEqual(checked.count(part["payment_id"]), 4)
+        self.assertFalse(any(call.args[3].startswith("create_") for call in calls.call_args_list))
+
+    def test_receipt_amount_must_match_one_confirmed_payment(self):
+        draft = DRAFT | {"advance": 20000, "stages": [
+            DRAFT["stages"][0] | {"amount": 20000}, DRAFT["stages"][1] | {"amount": 300000},
+        ]}
+        self.chat = self.dialog.open_plan("quiet", issue_plan(
+            self.service, "quiet", PlanDraft.model_validate(draft),
+        )["code"])["id"]
+        self.pay_next_part(self.pay())
+        for text, expected in (("Где чек за 20 тысяч?", "Уточните дату списания"),
+                               ("Где чек за 50 тысяч?", "Не нашёл подтверждённого платежа")):
+            for finish in ({"intent": "receipt"}, {"intent": "check", "topic": "receipt"}):
+                with self.subTest(text=text, finish=finish):
+                    reply, _ = self.read(text, ("get_receipts", {"payment_id": "first"}), ("finish", dict(finish)))
+                    self.assertIn(expected, reply)
+                    self.assertNotIn("Чек №", reply)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations")), 2)
+
+    def test_offline_receipt_request_uses_saved_checks_and_preserves_a_medical_question(self):
+        root = self.pay()
+        part = self.pay_next_part(root)
+        numbers = {row["order_id"]: row["number"] for row in self.rows(
+            "SELECT order_id,number FROM receipts WHERE refund_id IS NULL AND status='succeeded'",
+        )}
+        with patch.object(self.model, "configured", False), patch.object(
+            self.service, "gateway", side_effect=AssertionError("Offline reply must not call MCP"),
+        ):
+            reply, _ = self.read("Покажите чек за 100 000 ₽ за операцию, пожалуйста")
+            self.assertIn("По сохранённой проверке", reply)
+            self.assertIn("100 000 ₽", reply)
+            self.assertIn(f"Чек № {numbers[part['id']]}", reply)
+            self.assertNotIn(f"Чек № {numbers[root['id']]}", reply)
+            self.assertNotIn("20 000 ₽", reply)
+            self.assertIn("Текущий статус в ЮKassa требует отдельной сверки", reply)
+            reply, _ = self.read("Где чек за 50 тысяч?")
+            self.assertIn("Нужна сверка", reply)
+            self.assertNotIn("Чек №", reply)
+            reply, _ = self.read("Покажите чек за 100 тысяч. Мне больно, передайте вопрос врачу")
+            self.assertIn("врачу", reply)
+            self.assertNotIn("Чек №", reply)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations")), 2)
+
+    def test_verbal_hundred_thousand_selector_is_conservative(self):
+        for amount in ("сто тысяч", "ста тысяч", "сотня тысяч", "сотню тысяч", "сотне тысяч",
+                       "сотней тысяч", "сотнею тысяч", "сто тысяч рублей"):
+            with self.subTest(amount=amount):
+                self.assertEqual(payment_amount("Где чек за " + amount + "?"), 100000)
+        for text in ("Где чек за сотню?", "Где чек за сотни тысяч?", "Где чек за около ста тысяч?",
+                     "Где чек за сто тысяч долларов?", "Где чек за 20 тысяч или сто тысяч?",
+                     "Где чек за сто тысяч или 50 000 ₽?", "Где чек за двадцать тысяч или сто тысяч?"):
+            with self.subTest(text=text):
+                self.assertIsNone(payment_amount(text))
+
+    def test_verbal_hundred_thousand_receipt_uses_the_second_payment_online_and_offline(self):
+        root = self.pay()
+        part = self.pay_next_part(root)
+        numbers = {row["order_id"]: row["number"] for row in self.rows(
+            "SELECT order_id,number FROM receipts WHERE refund_id IS NULL AND status='succeeded'",
+        )}
+        text = "На операцию ушла сотня тысяч. Где взять чек именно за ту оплату?"
+        for configured in (True, False):
+            with self.subTest(configured=configured), patch.object(self.model, "configured", configured):
+                if configured:
+                    reply, _ = self.read(text, ("get_receipts", {"payment_id": "first"}),
+                                         ("finish", {"intent": "receipt"}))
+                else:
+                    with patch.object(self.service, "gateway", side_effect=AssertionError("Offline reply must not call MCP")):
+                        reply, _ = self.read(text)
+                    self.assertIn("По сохранённой проверке", reply)
+                    self.assertIn("100 000 ₽", reply)
+                self.assertIn(f"Чек № {numbers[part['id']]}", reply)
+                self.assertNotIn(f"Чек № {numbers[root['id']]}", reply)
+                self.assertNotIn("20 000 ₽", reply)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations")), 2)
+        self.assertEqual(self.rows("SELECT id FROM refunds"), [])
 
     def test_two_plan_payments_explain_both_receipts_and_the_confirmed_balance(self):
         root = self.pay()
