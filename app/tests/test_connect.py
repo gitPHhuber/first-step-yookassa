@@ -116,6 +116,7 @@ class ConnectTests(unittest.TestCase):
             self.assertEqual(response.status_code, 201)
             draft = response.json()
             rules = draft["rules"]
+            self.assertEqual(draft["telegram_username"], profile["username"])
             self.assertTrue(rules["consultation_required"])
             self.assertEqual(rules["followup_hour"], 15)
             self.assertEqual(rules["followup_offer"]["percent"], 5)
@@ -325,6 +326,22 @@ class ConnectTests(unittest.TestCase):
                 response = stand.client.post(f"/api/chats/{chat}/messages", json={"text": text})
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual((response.json()["plan"]["now"], response.json()["plan"]["remaining"]), expected)
+
+    def test_explicit_first_payment_matches_preview_and_activated_shop(self):
+        with Stand(RecordedConnect()) as stand:
+            response = send_draft(stand, first_payment_rub=12001)
+            self.assertEqual(response.status_code, 422)
+            self.assertIn("first_payment_rub", response.json()["fields"])
+            self.assertEqual(merchant_rows(stand), [])
+
+            response = send_draft(stand, first_payment_rub=4500)
+            self.assertEqual(response.status_code, 201)
+            draft = response.json()
+            self.assertEqual(draft["preview"]["plan"]["now"], 4500)
+            self.assertEqual(draft["preview"]["plan"]["remaining"], 7500)
+            self.assertEqual(confirm(stand, draft).status_code, 200)
+            shop = stand.service.shops[draft["id"]]
+            self.assertEqual(shop.stages[0].minimum, 4500)
 
     def test_token_stays_hidden_even_in_a_model_question(self):
         with Stand(RecordedConnect({"question": f"Уточните реквизит {TOKEN}."})) as stand:

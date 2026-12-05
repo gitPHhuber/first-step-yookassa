@@ -11,11 +11,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from bot_api import issue_bot_key
-from config import FollowupOffer, Shop, WorkloadMinutes, shop_rules
+from config import FollowupOffer, Money, Shop, WorkloadMinutes, shop_rules
+from dialog import START
 from model import ModelLimit
 from payments import TOOLS, Gateway, MCPError
 from seller import authorize, owner_digest, set_seller_cookie
-from service import CARD_DAY, moscow_day, rub
+from service import CARD_DAY, moscow_day, quote, rub
 from telegram_seller import TelegramError, TelegramTransport
 
 TOKEN_BUSY = "Этот токен уже подключён к магазину."
@@ -60,6 +61,7 @@ class Draft(BaseModel):
     payment_subject: Literal["service"] = "service"
     require_link_approval: bool = False
     require_auto_approval: bool = False
+    first_payment_rub: Money | None = None
     large_payment_rub: Annotated[int, Field(strict=True, ge=1, le=1_000_000_000)] = 100_000
     consultation_required: bool = False
     followup_hour: Annotated[int, Field(strict=True, ge=0, le=23)] = 11
@@ -87,7 +89,7 @@ def error_fields(errors: list[dict]) -> dict[str, str]:
             )
         elif name in FISCAL:
             fields[name] = "Проверьте данные для чека."
-        elif name == "large_payment_rub":
+        elif name in {"first_payment_rub", "large_payment_rub"}:
             fields[name] = "Укажите целую сумму от 1 до 1 000 000 000 ₽."
         elif name == BOT_FIELD:
             fields[name] = "Вставьте токен бота целиком."
@@ -223,7 +225,8 @@ def connect_router(service, model, password, public_origin):
 
         id_ = "shop_" + uuid4().hex
         known = form.model_dump(
-            exclude={"token", "text", BOT_FIELD, "telegram_bot_mode", "workload_minutes"}, exclude_none=True,
+            exclude={"token", "text", BOT_FIELD, "telegram_bot_mode", "workload_minutes", "first_payment_rub"},
+            exclude_none=True,
         )
 
         def question(value):
@@ -238,7 +241,8 @@ def connect_router(service, model, password, public_origin):
         if active_model is None or not active_model.configured:
             raise HTTPException(422, "Для разбора нового прайса подключите модель.")
         try:
-            raw = active_model.shop_rules(id_, form.text, known)
+            hints = known if form.first_payment_rub is None else known | {"first_payment_rub": form.first_payment_rub}
+            raw = active_model.shop_rules(id_, form.text, hints)
         except ModelLimit as error:
             raise HTTPException(429, str(error)) from None
         except ValueError:
@@ -258,6 +262,13 @@ def connect_router(service, model, password, public_origin):
             shop = shop_rules(rules)
         except ValidationError as error:
             return question(price_error(error.errors(include_input=False), rules, form.text))
+        if form.first_payment_rub is not None:
+            stage = next(item for item in shop.stages if item.id == shop.default_stage)
+            if form.first_payment_rub > stage.price:
+                return JSONResponse({
+                    "fields": {"first_payment_rub": f"Первый платёж для услуги «{stage.name}» не больше {rub(stage.price)}."},
+                }, status_code=422)
+            stage.minimum = form.first_payment_rub
         if min(shop.slots) <= moscow_day(service.now()):
             return question("Какие свободные даты после сегодняшнего дня указать в календаре?")
         warnings = shop_warnings(shop, raw, form.text)
@@ -279,6 +290,11 @@ def connect_router(service, model, password, public_origin):
                 )
         return JSONResponse({
             "rules": shop.model_dump(mode="json"), "id": id_, "owner": owner, "tools": tools, "warnings": warnings,
+            "telegram_username": bot_username,
+            "preview": {
+                "greeting": service.dialog.consultation_message(shop) if shop.consultation_required else START,
+                "plan": quote(shop, shop.default_stage),
+            },
         }, status_code=201)
 
     @router.post("/api/connect/draft", status_code=201)
