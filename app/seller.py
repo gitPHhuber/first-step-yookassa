@@ -1,4 +1,6 @@
+import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -208,7 +210,9 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
             f"""SELECT p.chat_id,p.shop,p.created,p.expires,p.stopped,
                 json_extract(p.draft,'$.patient') AS patient, json_extract(p.draft,'$.doctor') AS doctor,
                 json_extract(p.draft,'$.service') AS service, json_extract(p.draft,'$.total') AS total,
-                json_array_length(p.draft,'$.stages') AS stages
+                json_array_length(p.draft,'$.stages') AS stages, p.reason,
+                CASE WHEN p.offer_sent IS NOT NULL AND json_extract(p.offer_rule,'$.kind')='discount'
+                     THEN json_extract(p.offer_rule,'$.percent') END AS discount
                 FROM treatment_plans p WHERE {issued_filter} AND p.expires>0
                 ORDER BY p.created DESC,p.rowid DESC""", issued_parameters
         )))
@@ -365,6 +369,53 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
         "handoffs": handoffs, "mcp_log": logs,
         "objections": objections, "shops": shops, "workload": workload,
     }
+
+
+EXPORT_REASONS = {"expensive": "Дорого", "scared": "Страшно", "no_time": "Нет времени", "other": "Другое"}
+EXPORT_HEADER = ["Пациент", "Врач", "Услуга", "Сумма плана, ₽", "Оплачено, ₽", "Остаток, ₽", "Следующий платёж, ₽",
+                 "Дата следующего платежа", "Дата визита (ближайший этап)", "Состояние", "Что мешает",
+                 "Предложение клиники", "Передано администратору"]
+
+
+def excel_cell(value) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@") else text
+
+
+def export_csv(view: dict) -> str:
+    """One row per issued treatment plan, built from the same dict the cabinet screen renders."""
+    handed = {item.get("chat_id") for item in view.get("handoffs", [])}
+    rows = []
+    for plan in view.get("issued_plans", []):
+        chat = plan.get("chat_id")
+        own = [order for order in view.get("orders", []) if chat and order.get("chat_id") == chat
+               and order.get("shop") == plan.get("shop")]
+        total = int(plan.get("total") or 0)
+        paid = sum(int(order["amount"]) for order in own if order.get("verified_at") is not None)
+        unpaid = sorted((order for order in own if order.get("verified_at") is None and order.get("due")),
+                        key=lambda order: order["due"])
+        upcoming = unpaid[0] if unpaid else {}
+        visit = upcoming.get("service_day")
+        if paid >= total > 0:
+            state = "оплачено полностью"
+        elif plan.get("stopped"):
+            state = "остановлен"
+        elif any(order.get("declined_at") is not None for order in unpaid):
+            state = "банк отказал"
+        else:
+            state = "платит по графику" if paid else "думает"
+        rows.append([
+            plan.get("patient"), plan.get("doctor"), plan.get("service"), total, paid, max(0, total - paid),
+            upcoming.get("amount"), moscow_day(upcoming["due"]).strftime("%d.%m.%Y") if upcoming else "",
+            date.fromisoformat(visit).strftime("%d.%m.%Y") if visit else "", state,
+            EXPORT_REASONS.get(plan.get("reason"), ""),
+            f"скидка {plan['discount']}%" if plan.get("discount") else "", "да" if chat in handed else "",
+        ])
+    out = io.StringIO()
+    writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
+    writer.writerow(EXPORT_HEADER)
+    writer.writerows([excel_cell(value) for value in row] for row in rows)
+    return out.getvalue()
 
 
 class SessionInput(BaseModel):
@@ -536,6 +587,17 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
     def logout(response: Response):
         response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict")
         return {"ok": True}
+
+    @routes.get("/api/seller/export.csv")
+    def seller_export(request: Request):
+        if demo_view(request):
+            service.showroom.require_preview()
+            view = demo_office(service.showroom.scene_service.shops[SHOW])
+        else:
+            view = seller(request)
+        name = f"patients-{moscow_day(view['now']).isoformat()}.csv"
+        return Response(export_csv(view).encode("utf-8-sig"), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @routes.get("/api/seller")
     def seller(request: Request):
