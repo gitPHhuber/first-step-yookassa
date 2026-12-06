@@ -26,7 +26,7 @@ from model import ModelLimit
 from patient_copy import consent_text, decline_summary
 from plan_media import MEDIA_ERROR, MEDIA_LIMIT, accepts_plan_media, parse_plan_media
 from sales import BLOCKING, REASONS, REVIEWABLE, TOOL_INFO, handoff_version
-from seller_demo import demo_office
+from seller_demo import demo_office, scene_office
 from service import iso, moscow_day, quote, rub
 from telegram_buyer import PAY_BY_LINK, START as TELEGRAM_START, TelegramDialog, UNAVAILABLE
 from telegram_seller import seller_notifications
@@ -542,6 +542,9 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         if demo_view(request):
             scene = service.showroom
             scene.require_preview()
+            if request.query_params.get("scene") == "1":
+                with store.lock:
+                    return scene_office(scene.snapshot(preview=True), scene.scene_service.shops[SHOW])
             return demo_office(scene.scene_service.shops[SHOW])
         scope = authorize(request, password, service)
         if scope.chat:

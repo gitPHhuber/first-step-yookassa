@@ -4,10 +4,11 @@ const get = id => document.getElementById("seller-" + id);
 const query = new URLSearchParams(location.search);
 const embedded = query.get("embed") === "1";
 const preview = query.get("demo") === "1";
+const scenePreview = preview && query.get("scene") === "1";
 const chat = query.get("chat");
 const scope = chat ? "?" + new URLSearchParams({chat}) : "";
 const shop = query.get("shop");
-const viewScope = scope || (shop ? "?" + new URLSearchParams({shop}) : "");
+const viewScope = scenePreview ? "?scene=1" : scope || (shop ? "?" + new URLSearchParams({shop}) : "");
 const endpoint = "/api/seller";
 const isLogin = location.pathname === "/seller/login";
 const price = new Intl.NumberFormat("ru", {maximumFractionDigits: 2});
@@ -703,7 +704,41 @@ function renderSecondary(data) {
   });
 }
 
+function renderScene(data) {
+  if (!data.scene) throw new Error("Не удалось получить учебный план. Обновите страницу.");
+  message("clinic", data.clinic);
+  get("scene-patient").textContent = data.patient;
+  get("scene-description").textContent = [capitalized(data.service), data.doctor && "Врач " + data.doctor,
+    "Дата учебной сцены: " + day(data.date)].filter(Boolean).join(" · ");
+  message("scene-state", {canceled: "План отменён. Дальнейшие платежи остановлены.",
+    cancel_requested: "Клиника рассматривает отмену плана."}[data.plan_status] || "");
+  update("scene-money", [data.received, data.total, data.remaining, data.refunded], () => {
+    const values = [["Получено по плану", data.received], ["План целиком", data.total],
+      ["Осталось по плану", data.remaining]];
+    if (data.refunded) values.push(["Возвращено", data.refunded]);
+    return values.map(([label, value]) => {
+      const tile = el("div", "", "seller-tile");
+      tile.append(el("dt", label), el("dd", rub(value), "seller-value"));
+      return tile;
+    });
+  });
+  update("scene-stages", data.stages, () => data.stages.map(stage =>
+    el("li", stage.name + " · " + day(stage.date))));
+  update("scene-payments", data.payments, () => data.payments.map(payment => {
+    const row = el("li", "", payment.paid_at ? "paid" : "");
+    const state = payment.paid_at ? "Оплачено " + month.format(new Date(payment.paid_at))
+      : {canceled: "Платёж отменён", stopped: "Оплата остановлена", succeeded: "Проверяем оплату"}[payment.status]
+        || (payment.due ? "К оплате до " + day(payment.due) : "По плану врача");
+    row.append(el("span", payment.name, "pl-what"), amount(payment.amount, "pl-sum"),
+      el("span", state + (payment.refunded ? " · Возвращено " + rub(payment.refunded) : ""), "pl-when"));
+    return row;
+  }));
+  get("scene-empty").hidden = Boolean(data.payments.length);
+  get("scene").hidden = false;
+}
+
 function render(data) {
+  if (scenePreview) return renderScene(data);
   const exhausted = data.model_daily_exhausted || [];
   message("model-limit", exhausted.map(id => shopName(data, id) + " · потолок на сегодня исчерпан").join(". "));
   renderWorkload(data);
@@ -742,10 +777,11 @@ function refresh() {
   if (loading) return loading;
   loading = request(viewScope).then(data => {
     render(data);
+    if (scenePreview) message("error");
     get("login-link").hidden = true;
   }).catch(error => {
     message("error", error.message);
-    if (!embedded && get("dashboard").hidden) get("login-link").hidden = false;
+    if (!embedded && !scenePreview && get("dashboard").hidden) get("login-link").hidden = false;
   }).finally(() => { loading = null; });
   return loading;
 }
@@ -773,6 +809,7 @@ if (isLogin) {
   document.body.classList.toggle("seller-embed", embedded);
   setupAssistant();
   get("heading").hidden = get("nav").hidden = embedded;
+  if (scenePreview) get("heading").querySelector("h1").textContent = "Кабинет учебной сцены";
   get("connect-nav").hidden = preview;
   get("nav").querySelector('[aria-current="page"]').href = "/seller" + location.search;
   if (shop && !chat) {
@@ -795,7 +832,9 @@ if (isLogin) {
     refresh();
   });
   message("status", "Загружаем оплаты и планы…");
-  refresh().then(() => message("status", preview ? "Учебный кабинет для просмотра" : ""));
+  refresh().then(() => message("status", scenePreview
+    ? "Тот же учебный пациент и оплаты, что на странице показа. Только просмотр."
+    : preview ? "Учебный кабинет для просмотра" : ""));
   setInterval(() => {
     if (!document.hidden && !changing && !loading && !document.activeElement?.closest("form[data-keep]")) {
       refresh();

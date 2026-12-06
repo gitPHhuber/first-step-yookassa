@@ -7,6 +7,41 @@ from treatment import DEMO_EXAMPLES
 from workload import ACTION_COUNTS
 
 
+def scene_office(snapshot, shop):
+    """Project only public scene fields; never accept a clinic, chat or payment selector."""
+    view = snapshot.get("view") or {}
+    issued = view.get("issued_plan") or snapshot.get("opening") or {}
+    plan = view.get("plan") or {}
+    total = plan.get("total") or snapshot.get("plan_total") or issued.get("total", 0)
+    received = view.get("received", 0)
+    parts = snapshot.get("parts") or {}
+    payments = []
+    if plan.get("now"):
+        rows = [{"id": view.get("order_id"), "name": "Первый платёж", "amount": plan["now"],
+                 "status": view.get("payment_status", "none")}]
+        rows.extend(view.get("schedule") or [
+            {"name": part["name"], "amount": part["remaining"], "status": "scheduled"}
+            for part in plan.get("parts", []) if part.get("remaining")
+        ])
+        for row in rows:
+            extra = parts.get(row.get("id")) or {}
+            payments.append({
+                "name": row["name"], "amount": row["amount"], "due": row.get("due"),
+                "status": "succeeded" if extra.get("verified_at") else row.get("status", "scheduled"),
+                "paid_at": extra.get("verified_at"), "refunded": extra.get("returned") or 0,
+            })
+    return {
+        "scene": True, "date": snapshot["date"], "clinic": shop.name,
+        "patient": issued.get("patient") or snapshot.get("patient") or "Учебный пациент",
+        "doctor": issued.get("doctor", ""), "service": issued.get("service") or plan.get("name", ""),
+        "total": total, "received": received, "remaining": max(0, total - received),
+        "refunded": sum(part.get("returned") or 0 for part in parts.values()),
+        "plan_status": view.get("plan_status"),
+        "stages": [{"name": stage["name"], "date": stage["date"]} for stage in issued.get("stages", [])],
+        "payments": payments,
+    }
+
+
 def demo_office(shop):
     day = date(2027, 3, 7)
     now = at_ten(day)

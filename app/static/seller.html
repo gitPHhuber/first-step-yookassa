@@ -51,6 +51,21 @@
   <p id="seller-error" class="seller-error" role="alert" hidden></p>
   <a id="seller-login-link" class="link" href="/seller/login" hidden>Войти в кабинет клиники</a>
 
+  <section id="seller-scene" hidden aria-label="План из учебной сцены">
+    <p class="seller-scene-back"><a class="btn ghost" href="/show?demo=1">Вернуться к показу</a></p>
+    <dl id="seller-scene-money" class="seller-tiles seller-scene-tiles"></dl>
+    <div class="box seller-box seller-scene-plan">
+      <h2 id="seller-scene-patient"></h2>
+      <p id="seller-scene-description" class="seller-context"></p>
+      <p id="seller-scene-state" class="seller-context" hidden></p>
+      <h3>Этапы лечения</h3>
+      <ul id="seller-scene-stages" class="seller-scene-stages"></ul>
+      <h3>График оплат</h3>
+      <ol id="seller-scene-payments" class="pline"></ol>
+      <p id="seller-scene-empty" class="seller-context" hidden>Первый платёж ещё не создан.</p>
+    </div>
+  </section>
+
   <div id="seller-dashboard" hidden>
     <dl id="seller-money" class="seller-tiles"></dl>
     <section class="box seller-box seller-followup" id="seller-followup-box" aria-labelledby="seller-followup-title" hidden>
