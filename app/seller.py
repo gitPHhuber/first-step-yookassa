@@ -579,14 +579,17 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
 
     def treatment_links(plan, request):
         shop = plan["shop"]
-        username = (None if plan.get("clinic_native_telegram") else
-                    getattr(service, "buyer_username", lambda _: None)(shop))
+        native = plan.get("clinic_native_telegram", False)
+        username = None if native else getattr(service, "buyer_username", lambda _: None)(shop)
+        origin = public_origin(request)
         args = urlencode({"shop": shop, "start": plan["code"]})
         expires = plan["expires"]
         active = expires > service.now()
+        # Native chat access is issued only by web-chat after checking the patient binding.
         return {
             **{name: value for name, value in plan.items() if name not in ("telegram_chat", "chat_id")},
-            "web_url": f"{public_origin(request)}/?{args}" if active else None,
+            "web_url": f"{origin}/?{args}" if active and not native else None,
+            "web_chat_url": f"{origin}/api/clinic-integration/web-chat" if active and native else None,
             "telegram_url": f"https://t.me/{username}?{urlencode({'start': plan['code']})}" if active and username else None,
             "can_send": bool(active and username and plan["telegram_chat"]),
         }
@@ -705,13 +708,15 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             raise HTTPException(404, "План не найден")
         if not clinic_sandbox(shop):
             raise HTTPException(409, "Для интеграции нужен тестовый магазин")
+        origin = public_origin(request)
         with store.lock:
             with store.db() as db:
                 plan = clinic_bound_plan(db, shop, data.plan_id, data.verified_telegram_chat)
             view = (service.dialog.get(plan["chat_id"]) if plan["chat_id"] else
                     service.dialog.open_plan(shop.id, data.plan_id, telegram_chat=data.verified_telegram_chat,
                                              notify_opening=False))
-        return {"id": view["id"], "shop": shop.id}
+        query = urlencode({"shop": shop.id, "chat": view["id"]})
+        return {"id": view["id"], "shop": shop.id, "url": f"{origin}/?{query}"}
 
     @routes.post("/api/clinic-integration/telegram-turn")
     def clinic_telegram_turn(data: ClinicTelegramTurn, request: Request):
@@ -806,7 +811,7 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         shop = clinic_shop(request)
         if data.expected_shop is not None and data.expected_shop != shop.id:
             raise HTTPException(409, "Ключ относится к другому магазину")
-        if data.require_sandbox and not clinic_sandbox(shop):
+        if (data.require_sandbox or data.native_telegram) and not clinic_sandbox(shop):
             raise HTTPException(409, "Для интеграции нужен тестовый магазин")
         guards = {"expected_shop", "require_sandbox"}
         payload = data.model_dump(mode="json", exclude=guards | {"external_id", "verified_telegram_chat", "native_telegram"})
@@ -843,6 +848,7 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         query = urlencode({"shop": shop.id, "start": plan["code"], "tg": service.buyer_username(shop.id) or ""})
         return {
             "id": plan["code"], "confirmed": True, "url": url,
+            "web_chat_url": links["web_chat_url"],
             "qr_url": f"{origin}/static/plan-qr.html?{query}" if links["web_url"] and not data.native_telegram else None,
             "status_url": f"{origin}/api/plan/{plan['code']}",
         }

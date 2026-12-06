@@ -256,6 +256,7 @@ function planState(plan) {
   if (plan.waiting) return "Ждём ответа";
   if (plan.opened) return "План открыт";
   if (plan.telegram_queued) return "Ссылка в очереди Telegram";
+  if (plan.web_chat_url) return "Вход через кабинет клиники";
   return plan.web_url ? "План ещё не открыли" : "Ссылка истекла";
 }
 
@@ -270,7 +271,9 @@ function planNote(plan) {
 
 function showShare(plan) {
   const url = plan.telegram_url || plan.web_url;
-  if (!url) return message("error", "Личная ссылка больше не доступна");
+  if (!url) return message("error", plan.web_chat_url
+    ? "Пациент открывает этот план через свой кабинет клиники"
+    : "Личная ссылка больше не доступна");
   issued = plan;
   const link = get("share-url");
   link.href = url;
