@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Какие данные пациента использует помощник клиники, кому они передаются и как это остановить.">
+  <title>Обработка данных · Первый шаг</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/light.css">
+  <link rel="stylesheet" href="/static/guide.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19h5v-5h5V9h6"/></svg></span>
+      Первый шаг
+    </a>
+  </header>
+  <main class="page guide">
+    <header class="page-head">
+      <div>
+        <h1>Обработка данных пациента</h1>
+        <p class="lead">Что помощник знает о пациенте, кому это передаётся и как это остановить.</p>
+      </div>
+    </header>
+
+    <section class="box guide-section" aria-labelledby="who-title">
+      <h2 id="who-title">Кто отвечает за данные</h2>
+      <p>Оператор данных это клиника. Согласие на обработку она берёт у пациента на приёме, вместе с договором и планом лечения. «Первый шаг» работает по поручению клиники и использует данные только для того, чтобы объяснить план и принять оплату.</p>
+    </section>
+
+    <section class="box guide-section" aria-labelledby="what-title">
+      <h2 id="what-title">Какие данные использует помощник</h2>
+      <ol>
+        <li>Имя пациента и план лечения: услуга, этапы, суммы и даты.</li>
+        <li>Переписку с помощником в Telegram или в чате на сайте клиники.</li>
+        <li>Статусы оплат и номера чеков.</li>
+        <li>Телефон или почту для чека, если пациент сам их передал.</li>
+      </ol>
+      <p class="guide-note"><strong>Номер карты помощник не видит.</strong> Пациент вводит его на странице ЮKassa.</p>
+    </section>
+
+    <section class="box guide-section" aria-labelledby="share-title">
+      <h2 id="share-title">Кому данные передаются</h2>
+      <ol>
+        <li>ЮKassa получает сумму, назначение платежа и контакт для чека.</li>
+        <li>Модель ИИ получает реплику пациента и план лечения, чтобы понять вопрос. Модель меняется настройкой: клиника может выбрать российскую или свою локальную.</li>
+        <li>Администратор и врач клиники видят вопросы, которые помощник им передал.</li>
+      </ol>
+    </section>
+
+    <section class="box guide-section" aria-labelledby="stop-title">
+      <h2 id="stop-title">Как остановить</h2>
+      <p>Напишите в чате «стоп». Помощник перестанет писать и списывать, пока пациент сам не напишет снова. Чтобы удалить данные, пациент обращается в клинику: запрос исполняет она как оператор.</p>
+    </section>
+
+    <section class="box guide-section" aria-labelledby="demo-title">
+      <h2 id="demo-title">Учебный стенд</h2>
+      <p>На этом стенде настоящих пациентов нет. Оплаты учебные, деньги не списываются.</p>
+      <div class="guide-actions">
+        <a class="btn" href="/">На главную</a>
+        <a class="btn" href="/static/guide.html">Руководство</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
