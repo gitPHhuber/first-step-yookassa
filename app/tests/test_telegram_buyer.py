@@ -1,5 +1,7 @@
 import json
+import re
 import time
+from html import unescape
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -14,12 +16,28 @@ from treatment import PlanDraft, issue_plan
 
 ORIGIN = "https://shop.example.test"
 CHAT = 54
+ICON = re.compile(r"^(?:[^\w\s«„(*\[][\ufe0f\u200d\U0001F300-\U0001FAFF\u2600-\u27BF]*)+ ")
+
+
+def plain(payload):
+    """What the patient reads, without Telegram HTML, list markers and icons."""
+    payload = dict(payload)
+    if payload.pop("parse_mode", None) == "HTML":
+        text = re.sub(r"<[^>]+>", "", payload["text"])
+        text = unescape(re.sub(r"^▫️ ", "", text, flags=re.M))
+        payload["text"] = ICON.sub("", text)
+    keyboard = payload.get("reply_markup", {}).get("inline_keyboard")
+    if keyboard:
+        payload["reply_markup"] = {**payload["reply_markup"], "inline_keyboard": [
+            [{**button, "text": ICON.sub("", button["text"])} for button in row] for row in keyboard]}
+    return payload
 
 
 class FakeTelegram:
     def __init__(self):
         self.updates = []
         self.sent = []
+        self.raw = []
         self.answered = []
         self.polls = []
         self.fail_send = False
@@ -34,7 +52,8 @@ class FakeTelegram:
         if method == "sendMessage":
             if self.fail_send:
                 raise TelegramError("Подставной сбой доставки")
-            self.sent.append(payload)
+            self.raw.append(payload)
+            self.sent.append(plain(payload))
             return {"message_id": len(self.sent), "chat": {"id": payload["chat_id"], "type": "private"}}
         raise AssertionError(method)
 
@@ -106,16 +125,19 @@ class BuyerTelegramTests(unittest.TestCase):
             fake.message("/start " + issued["code"])
             bot.poll_once()
             self.assertEqual(len(fake.sent), 1)
-            self.assertEqual(fake.sent[0]["text"], (
-                "Анна, здравствуйте. Доктор Смирнов составил вам план лечения: имплантация, 340 000 ₽.\n"
-                "Платить всё сразу не нужно.\n"
-                "Сейчас 20 000 ₽. Это закрепит операцию на 10 марта.\n"
-                "100 000 ₽ до 7 марта, перед операцией. 220 000 ₽ до 7 июня, перед коронками.\n"
-                "Начнём с 20 000 ₽?"
+            self.assertEqual(fake.raw[0]["parse_mode"], "HTML")
+            self.assertEqual(fake.raw[0]["text"], (
+                "<b>Анна, здравствуйте.</b>\n"
+                "Доктор Смирнов составил вам план лечения: имплантация, <b>340 000 ₽</b>.\n"
+                "Платить всё сразу не нужно.\n\n"
+                "▫️ Сейчас <b>20 000 ₽</b>. Это закрепит операцию на 10 марта.\n"
+                "▫️ <b>100 000 ₽</b> до 7 марта, перед операцией.\n"
+                "▫️ <b>220 000 ₽</b> до 7 июня, перед коронками.\n\n"
+                "Начнём с <b>20 000 ₽</b>?"
             ))
-            keyboard = fake.sent[0]["reply_markup"]["inline_keyboard"]
+            keyboard = fake.raw[0]["reply_markup"]["inline_keyboard"]
             self.assertEqual([[button["text"] for button in row] for row in keyboard],
-                             [["Начать с 20 000 ₽"], ["Вопрос врачу", "Оплатить всё сразу"]])
+                             [["💳 Начать с 20 000 ₽"], ["👩‍⚕️ Вопрос врачу", "💳 Оплатить всё сразу"]])
             fake.share("12025550123")
             bot.poll_once()
             self.assertIsNone(self.view(stand)["order_id"])
@@ -132,9 +154,8 @@ class BuyerTelegramTests(unittest.TestCase):
             self.assertTrue(any(msg.get("reply_markup", {}).get("remove_keyboard") for msg in fake.sent))
             self.assertIn("20 000 ₽", fake.sent[-1]["text"])
             self.assertTrue(fake.sent[-1]["text"].endswith("Оплатить 20 000 ₽"))
-            entity, = fake.sent[-1]["entities"]
-            self.assertEqual(entity["type"], "text_link")
-            link = urlsplit(entity["url"])
+            href, = re.findall(r'<a href="([^"]+)">Оплатить 20 000 ₽</a>$', fake.raw[-1]["text"])
+            link = urlsplit(unescape(href))
             path = link.path + "?" + link.query
             checkout_form = stand.client.get(path)
             self.assertRegex(checkout_form.text, r'name="card"[^>]+value="4642"[^>]+checked')
@@ -200,7 +221,8 @@ class BuyerTelegramTests(unittest.TestCase):
             self.assertEqual(first["slot"], "2027-03-15")
             self.assertEqual(first["issued_plan"]["stages"][1]["date"], "2027-06-15")
             self.assertTrue(fake.sent[-1]["text"].startswith("Илья, здравствуйте."))
-            self.assertEqual(fake.sent[-1]["entities"][0]["type"], "italic")
+            self.assertIn("\n\n<i>Можно отвечать своими словами", fake.raw[-1]["text"])
+            self.assertNotIn("entities", fake.raw[-1])
             fake.click(self.button(fake, "Показать, что придёт завтра"))
             bot.poll_once()
             self.assertIn("Вчера вы были у нас на консультации, доктор Смирнов составил план.", fake.sent[-1]["text"])
