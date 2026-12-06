@@ -457,7 +457,11 @@ class Agent:
             choice = None
             scope.log("decision", "Сработал запасной путь", status=type(exc).__name__)
         used_fallback = choice is None
-        if used_fallback and (scope.blocked or scope.read_blocked):
+        if (used_fallback and scope.read_blocked and not scope.blocked and scope.root is not None
+                and rule_hint["intent"] == "receipt" and not unsafe_money_request(text)):
+            choice = Choice("receipt", fallback=True)
+            topic = scope.patient_check(choice, "receipt", text, state)
+        elif used_fallback and (scope.blocked or scope.read_blocked):
             scope.blocked = True
             state.pop("draft", None)
             choice = Choice("rule_stop", answer=MONEY_RULE, fallback=True)
@@ -1117,9 +1121,14 @@ class BuyerTools:
             if "get_receipts" not in self.findings:
                 return None
             receipts = self.findings["get_receipts"].values()
-            numbers = [item.number for item in receipts if item.status == "succeeded" and item.number]
-            if numbers:
-                return "Чек № " + ", ".join(sorted(set(numbers))) + "."
+            registered = [item for item in receipts if item.status == "succeeded" and item.number]
+            if registered:
+                answers = []
+                for item in registered:
+                    payment = self.payments.get(item.payment_id) if item.type == "payment" else None
+                    amount = f" за оплату {rub(payment['amount'])}" if payment is not None else ""
+                    answers.append(f"Чек № {item.number}{amount}.")
+                return "\n".join(dict.fromkeys(answers))
             if "get_receipts" in self.incomplete:
                 return "Чек пока не нашёл. Проверка ещё не закончена."
             if any(item.status == "pending" for item in receipts):

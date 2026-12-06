@@ -1011,6 +1011,118 @@ class AgentTests(unittest.TestCase):
         self.assertIn("Чек №", reply)
         self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE arguments LIKE '%unrecognized-payment%'"), [])
 
+    def test_denied_receipt_read_recovers_when_model_fails_before_finish(self):
+        order = self.pay()
+        receipt, = self.rows(
+            "SELECT number FROM receipts WHERE order_id=? AND refund_id IS NULL AND status='succeeded'",
+            order["id"],
+        )
+        original_payments = self.rows("SELECT id FROM demo_operations WHERE kind='payment'")
+        original_creations = self.rows("SELECT id FROM mcp_log WHERE tool='create_payment'")
+        for _ in range(2):
+            with patch.object(self.model, "agent_tool", side_effect=[
+                ({"id": "test-call"}, "get_receipts", {"payment_id": "unrecognized-payment"}, 100),
+                ValueError("model timeout"),
+            ]) as model_call:
+                view = turn(self.stand, self.chat, "пришлите чек за оплату плиз")
+            reply = view["messages"][-1]["text"]
+            self.assertEqual(model_call.call_count, 2)
+            self.assertIn(f"Чек № {receipt['number']} за оплату 20 000 ₽", reply)
+            self.assertNotIn("меняет только клиника", reply)
+            self.assertIsNone(view["offer_id"])
+            self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='payment'"), original_payments)
+            self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE tool='create_payment'"), original_creations)
+        self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE arguments LIKE '%unrecognized-payment%'"), [])
+
+    def test_denied_mutation_stays_blocked_when_model_fails_before_receipt_finish(self):
+        self.pay()
+        original_operations = self.rows("SELECT id FROM demo_operations")
+        original_receipt_reads = self.rows("SELECT id FROM mcp_log WHERE tool='get_receipts'")
+        with patch.object(self.model, "agent_tool", side_effect=[
+            ({"id": "test-read"}, "get_receipts", {"payment_id": "unrecognized-payment"}, 100),
+            ({"id": "test-write"}, "create_payment", {"amount": {"value": "1.00"}}, 100),
+            ValueError("model timeout"),
+        ]) as model_call:
+            view = turn(self.stand, self.chat, "пришлите чек за оплату плиз")
+        reply = view["messages"][-1]["text"]
+        self.assertEqual(model_call.call_count, 3)
+        self.assertIn("меняет только клиника", reply)
+        self.assertNotIn("Чек №", reply)
+        self.assertIsNone(view["offer_id"])
+        self.assertEqual(self.rows("SELECT id FROM demo_operations"), original_operations)
+        receipt_reads = self.rows("SELECT id FROM mcp_log WHERE tool='get_receipts' AND result NOT LIKE '%blocked%'")
+        self.assertEqual(receipt_reads, original_receipt_reads)
+
+    def test_receipt_requests_name_the_paid_operation_without_another_payment(self):
+        order = self.pay()
+        receipt, = self.rows(
+            "SELECT number FROM receipts WHERE order_id=? AND refund_id IS NULL AND status='succeeded'",
+            order["id"],
+        )
+        original_payments = self.rows("SELECT id FROM demo_operations WHERE kind='payment'")
+        original_creations = self.rows("SELECT id FROM mcp_log WHERE tool='create_payment'")
+        requests = (
+            "пришлите чек за оплату плиз",
+            "скиньте квитанцию мне бухгалтерия требует",
+            "Мне для налогового вычета нужен чек за взнос",
+            "платёж прошёл а бумажка где",
+        )
+        routes = (
+            (("finish", {"intent": "receipt"}),),
+            (("get_receipts", {"payment_id": "unrecognized-payment"}),
+             ("finish", {"intent": "check", "topic": "receipt"})),
+        )
+        for text in requests:
+            for steps in routes:
+                with self.subTest(text=text, denied_read=len(steps) > 1):
+                    script = [(name, arguments.copy()) for name, arguments in steps]
+                    reply, view = self.read(text, *script)
+                    self.assertIn("20 000 ₽", reply)
+                    self.assertIn(f"Чек № {receipt['number']}", reply)
+                    self.assertNotIn("меняет только клиника", reply)
+                    self.assertIsNone(view["offer_id"])
+                    self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='payment'"),
+                                     original_payments)
+                    self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE tool='create_payment'"),
+                                     original_creations)
+        self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE arguments LIKE '%unrecognized-payment%'"), [])
+
+    def test_receipt_request_without_model_returns_own_receipt_without_new_payment(self):
+        order = self.pay()
+        receipt, = self.rows(
+            "SELECT number FROM receipts WHERE order_id=? AND refund_id IS NULL AND status='succeeded'",
+            order["id"],
+        )
+        original_payments = self.rows("SELECT id FROM demo_operations WHERE kind='payment'")
+        original_creations = self.rows("SELECT id FROM mcp_log WHERE tool='create_payment'")
+        self.model.configured = False
+        original_gateway = self.service.gateway
+
+        def gateway(shop):
+            actual = original_gateway(shop)
+            original_call = actual.call
+
+            def call(tool, args=None):
+                result = original_call(tool, args)
+                if tool == "get_receipts" and result.items:
+                    foreign = replace(result.items[0], id="foreign-receipt", payment_id="foreign-payment",
+                                      number="987654321")
+                    return Page([foreign, *result.items], result.next_cursor)
+                return result
+
+            actual.call = call
+            return actual
+
+        with patch.object(self.service, "gateway", side_effect=gateway):
+            view = turn(self.stand, self.chat, "пришлите чек")
+        reply = view["messages"][-1]["text"]
+        self.assertIn(f"Чек № {receipt['number']} за оплату 20 000 ₽", reply)
+        self.assertNotIn("987654321", reply)
+        self.assertIsNone(view["offer_id"])
+        self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='payment'"), original_payments)
+        self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE tool='create_payment'"), original_creations)
+        self.assertEqual(self.model.requests, [])
+
     def test_denied_read_does_not_prevent_preparing_a_scoped_refund(self):
         self.pay()
         reply, _ = self.read("Желаю получить деньги обратно за лечение",

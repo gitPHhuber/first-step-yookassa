@@ -2,7 +2,7 @@ import json
 from datetime import date
 from uuid import uuid4
 
-from agent import BuyerTools
+from agent import BuyerTools, Choice
 from dialog import date_label
 from patient_copy import CONTACT_QUESTION, NO_PAYMENT, payment_link_text, payment_received
 from payments import MCPError
@@ -97,6 +97,14 @@ class OrderDialog:
         if order["verified_at"] is not None:
             return self.summary(order)
         return "Проверка займёт больше времени. Я продолжу её в фоне."
+
+    def patient_receipt(self, chat_id, shop, root, state, text):
+        with self.store.db() as db:
+            treatment = db.execute("SELECT * FROM treatment_plans WHERE chat_id=?", (chat_id,)).fetchone()
+        scope = BuyerTools(self.service, self.sales, shop, chat_id, root, treatment)
+        choice = Choice("receipt")
+        scope.patient_check(choice, "receipt", text, state)
+        return choice.answer
 
     def patient_payment(self, chat_id, shop, root):
         with self.store.db() as db:
