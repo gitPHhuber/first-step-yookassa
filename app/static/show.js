@@ -178,20 +178,22 @@ function renderMirror(data) {
     /(?:^|[^\p{L}])(?:вчера|завтра)(?=$|[^\p{L}])/iu.test(message.text));
   const list = $("mirror-messages");
   let previousUser = "";
-  list.replaceChildren(...messages.map(message => {
+  let previousStart = 0;
+  const items = [];
+  for (const message of messages) {
     const item = el("li", "msg" + (message.role === "user" ? " me" : ""));
     if (message.role === "user") {
-      // Explain repeated sends without changing the conversation or matching different amounts.
+      // A repeated send replaces the earlier copy and its answer, so the patient's words appear once.
       const normalized = message.text.toLocaleLowerCase("ru-RU").replace(/\s+/gu, " ").trim()
         .replace(/[.!?,;:…]+$/u, "").trim();
-      if (normalized && normalized === previousUser) {
-        item.append(el("small", "small", "Пациент повторил сообщение"), el("br"));
-      }
+      if (normalized && normalized === previousUser) items.length = previousStart;
       previousUser = normalized;
+      previousStart = items.length;
     }
     item.append(el("span", "message-text", message.text));
-    return item;
-  }));
+    items.push(item);
+  }
+  list.replaceChildren(...items);
   const extraReceipts = receipts.filter(number => {
     const escaped = number.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const mention = new RegExp("(?:^|[^\\p{L}])(?:чек(?:и)?|квитанци[яи])\\s*[№:]?\\s*" +

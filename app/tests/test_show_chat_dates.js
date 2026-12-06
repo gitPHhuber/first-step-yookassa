@@ -31,6 +31,9 @@ const scenario = {
   },
 };
 
+// The repeated patient message replaces its earlier copy and that copy's reply.
+const shown = [0, 3, 4].map(index => scenario.view.messages[index].text);
+
 let browser;
 before(async () => {
   browser = await chromium.launch({executablePath: process.env.CHROME_BIN || undefined});
@@ -59,14 +62,11 @@ async function openShow(t, data = scenario, width = 390) {
   return {page, update(value) {current = value;}};
 }
 
-test("a repeated patient message is explained while both messages and replies remain", async t => {
+test("a repeated patient message is shown once without a service note", async t => {
   const {page} = await openShow(t);
-  assert.deepEqual(await page.locator("#mirror-messages .message-text").allTextContents(),
-    scenario.view.messages.map(message => message.text));
-  const repeated = page.getByText("Пациент повторил сообщение", {exact: true});
-  assert.equal(await repeated.count(), 1);
-  assert.match(await repeated.locator("..").textContent(), /я вчера вроде платил/u);
-  assert.equal(await page.locator("#mirror-messages > li").count(), scenario.view.messages.length);
+  assert.deepEqual(await page.locator("#mirror-messages .message-text").allTextContents(), shown);
+  assert.equal(await page.getByText("Пациент повторил сообщение", {exact: true}).count(), 0);
+  assert.equal(await page.locator("#mirror-messages > li").count(), shown.length);
 });
 
 test("repetition matching preserves amounts and internal punctuation", async t => {
@@ -86,7 +86,7 @@ test("repetition matching preserves amounts and internal punctuation", async t =
 
 test("a receipt already in the assistant reply is not repeated as another message", async t => {
   const {page} = await openShow(t);
-  assert.equal(await page.locator("#mirror-messages > li").count(), scenario.view.messages.length);
+  assert.equal(await page.locator("#mirror-messages > li").count(), shown.length);
   assert.equal((await page.locator("#telegram-mirror").textContent()).split("001234").length - 1, 1);
   assert.equal(await page.locator("#mirror-receipts").isVisible(), false);
 });
@@ -102,7 +102,7 @@ test("additional receipts are a separate summary and similarly numbered receipts
   const summary = page.getByLabel("Чеки по этому плану", {exact: true});
   assert.equal(await summary.count(), 1);
   assert.equal(await summary.textContent(), "Чеки по этому плану: № 00123");
-  assert.equal(await page.locator("#mirror-messages > li").count(), scenario.view.messages.length);
+  assert.equal(await page.locator("#mirror-messages > li").count(), shown.length);
   assert.equal(await page.getByText("999999").count(), 0);
 });
 
@@ -126,8 +126,7 @@ for (const width of [390, 1365]) {
     assert.match(await page.locator("#mirror-messages .message-text").last().textContent(), /5 марта/u);
     assert.match(await page.locator("#parts").textContent(), /7 марта/u);
     assert.match(await page.locator("#parts").textContent(), /7 июня/u);
-    assert.deepEqual(await page.locator("#mirror-messages .message-text").allTextContents(),
-      scenario.view.messages.map(message => message.text));
+    assert.deepEqual(await page.locator("#mirror-messages .message-text").allTextContents(), shown);
     if (process.env.SHOW_SCREENSHOTS) {
       await page.screenshot({path: path.join(process.env.SHOW_SCREENSHOTS, `chat-dates-${width}.png`), fullPage: true});
     }
@@ -139,7 +138,7 @@ test("polling updates receipt context once and a new chat has no previous repeti
   const receipt = {status: "succeeded", number: "005678"};
   update({...scenario, view: {...scenario.view, receipts: [...scenario.view.receipts, receipt]}});
   await page.getByText("Чеки по этому плану: № 005678", {exact: true}).waitFor({timeout: 4000});
-  assert.equal(await page.locator("#mirror-messages > li").count(), scenario.view.messages.length);
+  assert.equal(await page.locator("#mirror-messages > li").count(), shown.length);
   update({...scenario, chat_id: "another-sample", view: {...scenario.view,
     messages: [scenario.view.messages[3]], receipts: [],
   }});
