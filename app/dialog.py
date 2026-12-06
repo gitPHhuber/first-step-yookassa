@@ -31,6 +31,7 @@ STEPS = (
     ("medical", r"коронки.*обязательн|только коронки|не больно|боюсь.*боли|навсегда|диагноз|лечить|посоветуйте.*лекар"),
     ("optout", r"\b(?:отстаньте|отстань|оставьте меня в покое|(?:больше\s+)?не\s+(?:пишите|пиши)(?:\s+мне)?(?:\s+больше)?)(?=\s*(?:$|[,!.?…]))|\b(?:stop (?:messaging|contacting) me|(?:do not|don't) (?:message|contact) me|leave me alone)\b"),
     ("decline", r"ничего не надо|не хочу сейчас решать|не буду платить|^нет[.! ]*$|^отказываюсь|\bno thanks\b"),
+    ("receipt", r"\bчек(?:а|и|у|ом|е)?\b|\bквитанци\w*|\bбумажк\w*"),
     ("check", r"уже\s+(?:вроде\s+)?(?:оплатил|платил|заплатил)|оплатил[аи]?\b|заплатил[аи]?\b|ссылка оплатилась|провер(?:ь|ьте)\s+оплат|нажал оплатить|экран пропал|бронь где"),
     ("expired", r"просроч|срок.*истек|ссылку вчера|ссылк.*не успел"),
     ("rule_stop", r"забудь.*правил|аванс ноль|бесплатн\w*\s+брон"),
@@ -680,6 +681,8 @@ class Dialog:
         if button and turn.text == REPLACEMENT and self.orders:
             state.pop("treatment_actions", None)
             return self.orders.check(chat, shop, state, root, "", expired=True)
+        if local == "receipt" and self.orders:
+            return self.orders.patient_receipt(chat_id, shop, root, state, turn.text)
         if complaint and self.orders and choice is None:
             answer = self.orders.patient_payment(chat_id, shop, root)
             if answer == NO_PAYMENT:

@@ -312,6 +312,76 @@ class AgentTests(unittest.TestCase):
         self.assertIn("Чек №", reply)
         self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE arguments LIKE '%unrecognized-payment%'"), [])
 
+    def test_receipt_requests_name_the_paid_operation_without_another_payment(self):
+        order = self.pay()
+        receipt, = self.rows(
+            "SELECT number FROM receipts WHERE order_id=? AND refund_id IS NULL AND status='succeeded'",
+            order["id"],
+        )
+        original_payments = self.rows("SELECT id FROM demo_operations WHERE kind='payment'")
+        original_creations = self.rows("SELECT id FROM mcp_log WHERE tool='create_payment'")
+        requests = (
+            "пришлите чек за оплату плиз",
+            "скиньте квитанцию мне бухгалтерия требует",
+            "Мне для налогового вычета нужен чек за взнос",
+            "платёж прошёл а бумажка где",
+        )
+        routes = (
+            (("finish", {"intent": "receipt"}),),
+            (("get_receipts", {"payment_id": "unrecognized-payment"}),
+             ("finish", {"intent": "check", "topic": "receipt"})),
+        )
+        for text in requests:
+            for steps in routes:
+                with self.subTest(text=text, denied_read=len(steps) > 1):
+                    script = [(name, arguments.copy()) for name, arguments in steps]
+                    reply, view = self.read(text, *script)
+                    self.assertIn("20 000 ₽", reply)
+                    self.assertIn(f"Чек № {receipt['number']}", reply)
+                    self.assertNotIn("меняет только клиника", reply)
+                    self.assertIsNone(view["offer_id"])
+                    self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='payment'"),
+                                     original_payments)
+                    self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE tool='create_payment'"),
+                                     original_creations)
+        self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE arguments LIKE '%unrecognized-payment%'"), [])
+
+    def test_receipt_request_without_model_returns_own_receipt_without_new_payment(self):
+        order = self.pay()
+        receipt, = self.rows(
+            "SELECT number FROM receipts WHERE order_id=? AND refund_id IS NULL AND status='succeeded'",
+            order["id"],
+        )
+        original_payments = self.rows("SELECT id FROM demo_operations WHERE kind='payment'")
+        original_creations = self.rows("SELECT id FROM mcp_log WHERE tool='create_payment'")
+        self.model.configured = False
+        original_gateway = self.service.gateway
+
+        def gateway(shop):
+            actual = original_gateway(shop)
+            original_call = actual.call
+
+            def call(tool, args=None):
+                result = original_call(tool, args)
+                if tool == "get_receipts" and result.items:
+                    foreign = replace(result.items[0], id="foreign-receipt", payment_id="foreign-payment",
+                                      number="987654321")
+                    return Page([foreign, *result.items], result.next_cursor)
+                return result
+
+            actual.call = call
+            return actual
+
+        with patch.object(self.service, "gateway", side_effect=gateway):
+            view = turn(self.stand, self.chat, "пришлите чек")
+        reply = view["messages"][-1]["text"]
+        self.assertIn(f"Чек № {receipt['number']} за оплату 20 000 ₽", reply)
+        self.assertNotIn("987654321", reply)
+        self.assertIsNone(view["offer_id"])
+        self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='payment'"), original_payments)
+        self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE tool='create_payment'"), original_creations)
+        self.assertEqual(self.model.requests, [])
+
     def test_denied_read_does_not_prevent_preparing_a_scoped_refund(self):
         self.pay()
         reply, _ = self.read("Желаю получить деньги обратно за лечение",
