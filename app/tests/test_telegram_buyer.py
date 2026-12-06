@@ -35,7 +35,7 @@ class FakeTelegram:
             if self.fail_send:
                 raise TelegramError("Подставной сбой доставки")
             self.sent.append(payload)
-            return {"message_id": len(self.sent)}
+            return {"message_id": len(self.sent), "chat": {"id": payload["chat_id"], "type": "private"}}
         raise AssertionError(method)
 
     def push(self, **body):
@@ -435,8 +435,9 @@ class BuyerTelegramTests(unittest.TestCase):
             follow("stage", chat)
             follow("tomorrow", chat)
             stand.app.state.sales.tick(chat)
+            before = len(fake.sent)
             bot.notify()
-            self.assertIn("Завтра должно пройти списание", fake.sent[-1]["text"])
+            self.assertEqual(sum("Завтра должно пройти списание" in message["text"] for message in fake.sent[before:]), 1)
             turn(callback=callback(fake.sent[-1:], "Да, списать 100 000 ₽ 7 марта"))
             due = stand.app.state.sales.parts(view["order_id"])[0]["due"]
             stand.app.state.showroom.live = True
