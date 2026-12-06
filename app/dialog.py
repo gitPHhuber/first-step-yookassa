@@ -15,7 +15,7 @@ from agent import (
 )
 from patient_copy import (
     LINK_ONLY, MODEL_OPENERS, MONTH_NAMES, NO_PAYMENT, consent_text, date_label as date_label, patient_greeting,
-    payment_link_text, plan_lines, plan_opening,
+    payment_link_text, plan_lines, plan_opening, stage_words,
 )
 from sales import Sales
 from service import MOSCOW, add_months, iso, moscow_day, quote, rub, schedule
@@ -61,6 +61,7 @@ REASONS = {
     "retry_expired": "Истёк срок доплаты", "bank_decline": "Банк не провёл списание",
     "stop": "Пациент остановил списания и напоминания", "reschedule": "Просьба отложить оплату",
     "bank_installment": "Рассрочка от банка",
+    "visit_move": "Перенос приёма",
 }
 OBJECTIONS = {"wait": "Нужно подумать", "budget": "Бюджет ниже аванса", "special": "Особые условия",
               "terms": "Не подходит срок доплаты", "installments": "Другой порядок оплаты",
@@ -81,7 +82,10 @@ REASON_QUESTION = "Понимаю. Что останавливает? Выбер
 BANK = "Рассрочка от банка"
 THINK = "Подумаю"
 DEMO_PREVIEWS = {"tomorrow": "Показать, что придёт завтра",
-                 "silence": "Показать, что придёт, если промолчать"}
+                 "silence": "Показать, что придёт, если промолчать",
+                 "visit_2d": "Показать напоминание за 2 дня до приёма",
+                 "visit_day": "Показать напоминание в день приёма"}
+COME, MOVE_VISIT = "Приду", "Перенести"
 PAY_BY_LINK = "Буду платить по ссылке"
 SALARY = re.compile(r"зарплат.{0,30}?(?<!\d)([1-9]|[12]\d|3[01])(?:[- ]?(?:го|е))?(?!\d)")
 BUDGET = re.compile(r"(?:начать|внести|перв\w* (?:шаг|взнос|платеж)).{0,30}(?:тысяч|\d)")
@@ -116,6 +120,11 @@ def treatment_followup(issued, now):
                f"Напомню: {issued['service']}, {rub(issued['total'])}, "
                f"начать можно с {rub(issued['advance'])}. Что решили?")
     return message, actions(WILL_START, NOT_YET)
+
+
+def visit_notice(state):
+    return next((m["payment_notice"] for m in reversed(state["history"])
+                 if (m.get("payment_notice") or {}).get("name") and m["payment_notice"].get("slot")), None)
 
 
 def folded(text):
@@ -511,6 +520,11 @@ class Dialog:
                     elif (treatment["offer_at"] is not None and treatment["offer_sent"] is None
                           and shop.followup_offer.kind != "none" and not state.get("pending_reason")):
                         view["demo_preview"] = "silence"
+            notice = visit_notice(state)
+            if info.get("demo") and notice and not view["closed"] and state.get("visit_preview") != "done":
+                view["demo_preview"] = state.get("visit_preview", "visit_2d")
+            if state.get("visit_reminder") and not view["closed"]:
+                view["actions"] = actions(COME, MOVE_VISIT)
             pending = [m for m in view["mandates"] if m["status"] == "pending"]
             if pending and not view["closed"]:
                 view["card_consent"] = consent_text(pending)
@@ -608,6 +622,9 @@ class Dialog:
             chat, shop, state = self.chat(chat_id)
             if turn.op == "preview":
                 view = self.get(chat_id)
+                if turn.text in {"visit_2d", "visit_day"} and view.get("demo_preview") == turn.text:
+                    self.visit_reminder(chat_id, turn.text)
+                    return self.get(chat_id)
                 if turn.text in DEMO_PREVIEWS and view.get("demo_preview") == turn.text:
                     self.followup(chat_id, preview=True)
                     return self.get(chat_id)
@@ -639,8 +656,34 @@ class Dialog:
                 db.execute("UPDATE chats SET state=? WHERE id=?", (json.dumps(state, ensure_ascii=False), chat_id))
             return self.get(chat_id)
 
+    def visit_reminder(self, chat_id, step):
+        # ponytail: demo preview only; real sending needs a periodic check of paid plans in the worker.
+        _, _, state = self.chat(chat_id)
+        with self.store.db() as db:
+            treatment = db.execute("SELECT json_extract(draft,'$.patient') AS patient FROM treatment_plans WHERE chat_id=?", (chat_id,)).fetchone()
+        notice = visit_notice(state)
+        names = (treatment["patient"] or "").split() if treatment else []
+        visit = stage_words(notice["name"])[2].lower()
+        if step == "visit_2d":
+            text = f"напоминаю: {visit} {date_label(notice['slot'])}, через два дня. Придёте или перенести?"
+        else:
+            text = f"сегодня ждём вас в клинике: {visit}. Придёте?"
+        text = f"{names[0]}, {text}" if names else text[0].upper() + text[1:]
+        state["visit_preview"] = "visit_day" if step == "visit_2d" else "done"
+        state["visit_reminder"] = notice["slot"]
+        state["history"].append({"role": "assistant", "text": text, "event": "visit_reminder",
+                                 "actions": actions(COME, MOVE_VISIT)})
+        with self.store.db(write=True) as db:
+            db.execute("UPDATE chats SET state=? WHERE id=?", (json.dumps(state, ensure_ascii=False), chat_id))
+
     def reply(self, chat, shop, state, turn, text, *, button=False):
         chat_id = chat["id"]
+        if state.get("visit_reminder") and turn.op == "send" and text in {folded(COME), folded(MOVE_VISIT)}:
+            slot = state.pop("visit_reminder")
+            if text == folded(COME):
+                return f"Отлично, ждём вас {date_label(slot)}."
+            self.handoff(chat_id, "visit_move", f"Пациент просит перенести приём {date_label(slot)}.")
+            return "Передал администратору, он предложит другой день."
         stage_name = turn.stage or state.get("stage")
         root = self.orders.sales.root(chat_id) if self.orders else None
         with self.store.db() as db:

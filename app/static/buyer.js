@@ -820,7 +820,10 @@ function patientControls() {
   const buttons = (view.actions || []).map(({text, value, op}) => chip(text, () =>
     op === "pay" ? run({op, text: value}) : sendAction(value)));
   if (view.demo_preview) {
-    const text = view.demo_preview === "tomorrow" ? "Показать, что придёт завтра" : "Показать, что придёт, если промолчать";
+    const text = {
+      tomorrow: "Показать, что придёт завтра", silence: "Показать, что придёт, если промолчать",
+      visit_2d: "Показать напоминание за 2 дня до приёма", visit_day: "Показать напоминание в день приёма",
+    }[view.demo_preview];
     buttons.push(chip(text, () => run({op: "preview", text: view.demo_preview})));
   }
   return buttons;
