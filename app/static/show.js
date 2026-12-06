@@ -415,8 +415,10 @@ function renderWorkload(report) {
   const line = $("plan-workload");
   line.hidden = !report;
   if (!report) return;
-  $("plan-workload-value").textContent =
-    `Вернулись после «подумаю»: ${numbers.format(report.returned_patients)} пациентов, оплачено ${numbers.format(report.returned_paid)} ₽ · Ждём по планам: ${numbers.format(report.waiting)} ₽`;
+  const upcoming = $("plan-workload-value");
+  upcoming.hidden = !(report.waiting > 0);
+  upcoming.textContent = upcoming.hidden ? ""
+    : `По этому плану к оплате в ближайшие 30 дней: ${numbers.format(report.waiting)} ₽`;
   $("plan-workload-total").textContent = `Сделано без администратора: ${numbers.format(report.automatic_actions)} действий`;
 }
 
@@ -557,7 +559,7 @@ $("panel-close").addEventListener("click", closePanel);
 function openSeller() {
   if ($("open-seller").disabled) return;
   if (preview) {
-    window.open("/seller?demo=1", "_blank", "noopener");
+    window.open("/seller?demo=1&scene=1", "_blank", "noopener");
     return;
   }
   if (follow) {
