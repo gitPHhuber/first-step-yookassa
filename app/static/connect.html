@@ -40,14 +40,14 @@
                 <h2>Подключите ЮKassa</h2>
                 <details class="connect-key-help">
                   <summary class="link">Где его взять</summary>
-                  <p class="box small" id="token-help">Скопируйте ключ (MCP-токен) тестового магазина для хакатона из кабинета ЮKassa.</p>
+                  <p class="box small" id="token-help">Владелец тестового магазина выпускает токен MCP в кабинете ЮKassa в разделе «Интеграция → Доступы к магазину». <a class="link" href="https://yookassa.ru/developers/payment-acceptance/integration-scenarios/mcp-server/configuration" target="_blank" rel="noopener noreferrer">Инструкция ЮKassa</a></p>
                 </details>
               </div>
-              <label class="label" for="connect-token">Ключ из кабинета ЮKassa</label>
+              <label class="label" for="connect-token">Токен MCP из кабинета ЮKassa</label>
               <div class="connect-row">
                 <input id="connect-token" class="field" name="token" type="password" maxlength="4096" autocomplete="off" spellcheck="false"
-                       placeholder="Вставьте ключ" aria-describedby="token-help connect-token-error">
-                <span class="tag ok" id="connect-token-status" hidden>✓ Ключ подошёл</span>
+                       placeholder="Вставьте токен MCP" aria-describedby="token-help connect-token-error">
+                <span class="tag ok" id="connect-token-status" hidden>✓ Токен проверен</span>
               </div>
               <p class="err" id="connect-token-error" hidden></p>
             </section>
@@ -66,7 +66,7 @@
                   Прикрепить файл
                 </button>
                 <span class="tag ok" id="connect-price-status" hidden></span>
-                <span class="small muted" id="terms-help">TXT или CSV, до 8 000 знаков</span>
+                <span class="small muted" id="terms-help">TXT или CSV в UTF-8, до 8 000 знаков</span>
               </div>
               <p class="err" id="connect-terms-error" hidden></p>
             </section>
@@ -77,12 +77,17 @@
                 <label class="label" for="connect-bot-token">Токен бота для пациентов</label>
                 <input id="connect-bot-token" class="field" name="telegram_bot_token" type="password" placeholder="Если есть бот клиники"
                        maxlength="256" autocomplete="new-password" aria-describedby="connect-telegram_bot_token-error">
+                <label class="label" for="connect-bot-mode">Режим работы бота</label>
+                <select id="connect-bot-mode" name="telegram_bot_mode" class="field">
+                  <option value="managed">Управление через «Первый шаг»</option>
+                  <option value="external">Существующий бот через API</option>
+                </select>
               </div>
               <div id="connect-bot-verified" hidden>
                 <span class="label">Адрес бота</span>
                 <div class="connect-row">
                   <span class="field" id="connect-bot-name"></span>
-                  <span class="tag ok">✓ Бот отвечает</span>
+                  <span class="tag ok">✓ Токен проверен</span>
                 </div>
               </div>
               <p class="err" id="connect-telegram_bot_token-error" hidden></p>
@@ -108,11 +113,6 @@
                     <label class="label"><input type="checkbox" name="consultation_required">
                       Сумму называет специалист после консультации
                     </label>
-                    <label class="label" for="connect-bot-mode">Способ подключения Telegram-бота</label>
-                    <select id="connect-bot-mode" name="telegram_bot_mode" class="field">
-                      <option value="managed">Передать помощнику управление ботом</option>
-                      <option value="external">Оставить ваш бот и добавить помощника через API</option>
-                    </select>
                   </div>
                   <div class="connect-setting">
                     <h2 class="h3">Данные для чека</h2>
@@ -243,22 +243,21 @@
 
           <p class="err" id="connect-error" role="alert" hidden></p>
           <ul class="connect-warnings" id="connect-warnings" aria-label="Предупреждения" hidden></ul>
+          <div id="draft-review" class="connect-review" hidden>
+            <div class="connect-overview">
+              <p class="small muted" id="draft-identity"></p>
+              <button class="link small" id="edit-draft" type="button">Изменить данные</button>
+            </div>
+            <details class="fold" id="draft-rules">
+              <summary><span id="draft-heading" tabindex="-1">Проверьте правила</span></summary>
+              <div id="connect-rules"></div>
+            </details>
+          </div>
           <div class="connect-actions">
             <button class="btn main go" type="submit" id="prepare-rules">Подготовить правила</button>
-            <button class="btn main go" type="button" id="confirm-rules" hidden>Включить помощника</button>
+            <button class="btn main go" type="button" id="confirm-rules" hidden>Утвердить правила и включить помощника</button>
           </div>
         </form>
-
-        <div id="draft-review" class="connect-review" hidden>
-          <div class="connect-overview">
-            <p class="small muted" id="draft-identity"></p>
-            <button class="link small" id="edit-draft" type="button">Изменить данные</button>
-          </div>
-          <details class="fold">
-            <summary><span id="draft-heading" tabindex="-1">Проверить правила</span></summary>
-            <div id="connect-rules"></div>
-          </details>
-        </div>
 
         <details class="fold connect-tools" id="connect-tools" hidden>
           <summary>Возможности тестового магазина</summary>
@@ -267,7 +266,7 @@
 
         <section id="connect-ready" hidden>
           <dl class="box connect-statuses" aria-label="Что подключено">
-            <div><dt>ЮKassa</dt><dd class="tag ok">✓ Ключ подошёл</dd></div>
+            <div><dt>ЮKassa</dt><dd class="tag ok">✓ Токен проверен</dd></div>
             <div><dt>Прайс</dt><dd class="tag ok" id="ready-price"></dd></div>
             <div><dt>Бот клиники</dt><dd class="tag" id="ready-bot"></dd></div>
           </dl>

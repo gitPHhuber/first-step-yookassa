@@ -30,6 +30,7 @@ BOT_FIELD = "telegram_bot_token"
 BOT_BUSY = "Этот бот уже подключён."
 BOT_BAD = "Не удалось проверить токен бота Telegram."
 BOT_HTTPS = "Для бота пациента укажите публичный HTTPS-адрес сервиса."
+BOT_WEBHOOK = "У бота уже настроен webhook. Выберите подключение через API или укажите токен отдельного бота."
 FISCAL = {"tax_system_code", "vat_code", "payment_subject"}
 PERCENT_REFUND = re.compile(r"(?:возврат|отмен|удерж)[^.!?\n]{0,100}?\d+\s*(?:%|процент)", re.I)
 TOOL_NAME = re.compile(r"[a-zA-Z0-9_-]{1,100}")
@@ -47,13 +48,28 @@ class FirstPayment(BaseModel):
     amount: Money
 
 
-def bot_profile(token):
-    profile = TelegramTransport(token)("getMe", {})
+class BotWebhookConfigured(TelegramError):
+    pass
+
+
+def verify_polling(transport):
+    info = transport("getWebhookInfo", {})
+    if not isinstance(info, dict) or not isinstance(info.get("url"), str):
+        raise TelegramError(BOT_BAD)
+    if info["url"]:
+        raise BotWebhookConfigured(BOT_WEBHOOK)
+
+
+def bot_profile(token, *, managed=False):
+    transport = TelegramTransport(token)
+    profile = transport("getMe", {})
     if not isinstance(profile, dict) or profile.get("is_bot") is not True:
         raise TelegramError(BOT_BAD)
     username = profile.get("username")
     if not isinstance(username, str) or not re.fullmatch(r"[a-zA-Z0-9_]{5,32}", username):
         raise TelegramError(BOT_BAD)
+    if managed:
+        verify_polling(transport)
     return username
 
 
@@ -261,7 +277,9 @@ def connect_router(service, model, password, public_origin):
                 if bot_used(db, form.telegram_bot_token):
                     return JSONResponse({"fields": {BOT_FIELD: BOT_BUSY}}, status_code=409)
             try:
-                bot_username = bot_profile(form.telegram_bot_token)
+                bot_username = bot_profile(form.telegram_bot_token, managed=form.telegram_bot_mode == "managed")
+            except BotWebhookConfigured:
+                return JSONResponse({"fields": {BOT_FIELD: BOT_WEBHOOK}}, status_code=422)
             except TelegramError:
                 return JSONResponse({"fields": {BOT_FIELD: BOT_BAD}}, status_code=422)
 
@@ -300,6 +318,7 @@ def connect_router(service, model, password, public_origin):
             return question(BAD_TERMS)
 
         rules = raw | known | {"id": id_, "demo_minutes": False, "workload_minutes": form.workload_minutes}
+        rules.pop("first_payment_rub", None)
         try:
             shop = shop_rules(rules)
         except ValidationError as error:
@@ -365,6 +384,19 @@ def connect_router(service, model, password, public_origin):
             origin = public_origin(request)
         except ValueError:
             raise HTTPException(400, "Проверьте адрес сервиса") from None
+        with service.store.db() as db:
+            pending_bot = db.execute(
+                """SELECT b.token FROM buyer_tg_bots b JOIN merchants m ON m.id=b.shop
+                   WHERE m.id=? AND m.owner_hash=? AND m.enabled=0 AND b.origin IS NOT NULL""",
+                (id_, owner_digest(key)),
+            ).fetchone()
+        if pending_bot:
+            try:
+                verify_polling(TelegramTransport(pending_bot["token"]))
+            except BotWebhookConfigured:
+                raise HTTPException(422, BOT_WEBHOOK) from None
+            except TelegramError:
+                raise HTTPException(422, BOT_BAD) from None
         with service.store.lock:
             with service.store.db(write=True) as db:
                 row = db.execute("SELECT * FROM merchants WHERE id=? AND owner_hash=?", (id_, owner_digest(key))).fetchone()
@@ -449,7 +481,9 @@ def connect_router(service, model, password, public_origin):
         if data.mode == "managed" and not base.startswith("https://"):
             raise HTTPException(422, BOT_HTTPS)
         try:
-            username = bot_profile(data.token)
+            username = bot_profile(data.token, managed=data.mode == "managed")
+        except BotWebhookConfigured:
+            raise HTTPException(422, BOT_WEBHOOK) from None
         except TelegramError:
             raise HTTPException(422, BOT_BAD) from None
         with service.store.lock, service.store.db(write=True) as db:
