@@ -1156,7 +1156,9 @@ class Dialog:
                     "План сохранён.")
         if root and local == "explain":
             return self.treatment_payment_explanation(chat_id)
-        if root and root["status"] != "canceled":
+        declined = (root and root["verified_at"] is None and choice is None and turn.op == "send"
+                    and (HESITATION.search(text) or state.get("pending_reason")))
+        if root and root["status"] != "canceled" and not declined:
             if local == "move":
                 return self.orders.sales.postpone(chat_id)
             if local not in {"medical", "urgent", "human"}:

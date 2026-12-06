@@ -231,6 +231,15 @@ class TreatmentTests(unittest.TestCase):
                 self.assertEqual(data["amount"]["value"], "18000.00")
                 self.assertEqual(data["receipt"]["items"][0]["amount"]["value"], "18000.00")
 
+    def test_decline_after_payment_link_asks_reason(self):
+        from tests.test_workflow import turn
+        with Stand(consultation=True) as stand:
+            chat = stand.app.state.dialog.open_plan("quiet", self.issue(stand)["code"])["id"]
+            draft = turn(stand, chat, "Начать с 20 000 ₽", op="action")
+            turn(stand, chat, op="confirm", offer_id=draft["offer_id"], email="p@example.test", mode="link")
+            self.assertIn("Что останавливает?", turn(stand, chat, "не хочу")["messages"][-1]["text"])
+            self.assertIn("Подтверждения пока нет", turn(stand, chat, "проверьте оплату")["messages"][-1]["text"])
+
     def test_silence_gets_one_offer_and_no_third_message(self):
         with Stand(consultation=True) as stand:
             dialog = stand.app.state.dialog
