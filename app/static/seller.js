@@ -10,6 +10,7 @@ const scope = chat ? "?" + new URLSearchParams({chat}) : "";
 const shop = query.get("shop");
 const viewScope = scenePreview ? "?scene=1" : scope || (shop ? "?" + new URLSearchParams({shop}) : "");
 const endpoint = "/api/seller";
+get("export").href = endpoint + "/export.csv" + (preview ? "?demo=1" : viewScope);
 const isLogin = location.pathname === "/seller/login";
 const price = new Intl.NumberFormat("ru", {maximumFractionDigits: 2});
 const plurals = new Intl.PluralRules("ru");
