@@ -267,6 +267,19 @@ def transcripts(stand):
     yield BRANCHES[12], case.transcript[start:]
 
 
+def copy_lines(text):
+    """Lines of copy as written by the dialog, ignoring the Telegram layout (blank lines, hints, list)."""
+    lines = []
+    for line in text.splitlines():
+        if not line or line.startswith(("Можно отвечать своими словами", "Учебная оплата, деньги")):
+            continue
+        if lines and (re.fullmatch(r"[^.!?]{0,60}здравствуйте[.!]", lines[-1], re.I)
+                      or re.match(r"\d[\d\u00a0 ]*₽ до ", lines[-1]) and re.match(r"\d[\d\u00a0 ]*₽ до ", line)):
+            line = lines.pop() + " " + line
+        lines.append(line)
+    return lines
+
+
 def render(sections):
     blocks = ["# Разговор помощника с пациентом", ""]
     for title, entries in sections:
@@ -279,9 +292,10 @@ def render(sections):
             markup = entry.get("reply_markup", {})
             buttons = [button["text"] for row in (markup.get("inline_keyboard") or markup.get("keyboard") or [])
                        for button in row]
-            lines = entry["text"].splitlines()
+            lines = copy_lines(entry["text"])
             opening = len(lines) > 1 and lines[1] == "Платить всё сразу не нужно."
-            assert 0 < len(lines) <= (5 if opening else 4), (title, entry)
+            two_options = "есть два варианта" in entry["text"]  # both installment options with the schedule
+            assert 0 < len(lines) <= (7 if two_options else 5 if opening else 4), (title, entry)
             normal_buttons = [label for label in buttons if not label.startswith("Показать, что придёт")]
             assert len(normal_buttons) <= (4 if entry["text"] == REASON_QUESTION else 3), (title, buttons)
             # Clinic offers may name a discount and both installment options. The model may not.

@@ -15,6 +15,7 @@ from dialog import ACCEPT_OFFER, DEMO_PREVIEWS, DOCTOR, FULL, PAY_BY_LINK, Turn,
 from patient_copy import CONTACT_QUESTION, plan_opening
 from service import rub
 from treatment import DEMO_EXAMPLES, DEMO_WELCOME, EMAIL, PHONE
+from telegram_format import render as telegram_html
 from telegram_seller import TelegramError
 
 UNAVAILABLE = "Эта кнопка устарела. Напишите в чат, чтобы обновить условия."
@@ -698,7 +699,7 @@ class TelegramBuyer(TelegramDialog):
                     return
                 payload = json.loads(row["payload"])
                 reminders = payload.pop("_reminder_deliveries", [])
-                sent = self.transport("sendMessage", payload)
+                sent = self.transport("sendMessage", telegram_html(payload))
                 if not isinstance(sent, dict) or type(sent.get("message_id")) is not int or sent["message_id"] <= 0:
                     raise TelegramError("Telegram не отправил сообщение")
                 if reminders and (private_chat(sent.get("chat")) != payload["chat_id"]

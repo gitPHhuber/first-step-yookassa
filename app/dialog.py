@@ -1272,7 +1272,7 @@ class Dialog:
                     monthly = rub(int(round(info["total"] / 24, -2)))
                     state["treatment_actions"] = actions(f"Начать с {advance}", BANK, THINK)
                     return "\n".join(("Понимаю, сумма большая. Платить всё сразу не нужно, есть два варианта.",
-                                      "1. Рассрочка по этапам лечения без процентов. " + " ".join(plan_lines(plan, shop, now)),
+                                      "1. Рассрочка по этапам лечения без процентов:", *plan_lines(plan, shop, now),
                                       f"2. Рассрочка от банка на 12–24 месяца: от {monthly} в месяц.",
                                       f"Начнём с {advance}?"))
                 state["treatment_actions"] = actions(f"Начать с {advance}", DOCTOR, LATER)
