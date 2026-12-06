@@ -1,6 +1,4 @@
-import csv
 import hashlib
-import io
 import json
 import os
 import re
@@ -11,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from secrets import compare_digest
 from typing import Annotated, Literal
-from urllib.parse import urlencode
+from urllib.parse import quote as quote_url, urlencode
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -28,7 +26,8 @@ from model import ModelLimit
 from patient_copy import consent_text, decline_summary
 from plan_media import MEDIA_ERROR, MEDIA_LIMIT, accepts_plan_media, parse_plan_media
 from sales import BLOCKING, REASONS, REVIEWABLE, TOOL_INFO, handoff_version
-from seller_demo import demo_office, scene_office
+from seller_demo import EXPORT_SAMPLE_NOTE, EXPORT_SAMPLES, SCENE_ANSWER, demo_office, scene_office
+from seller_export import build_workbook
 from service import iso, moscow_day, quote, rub
 from telegram_buyer import PAY_BY_LINK, START as TELEGRAM_START, TelegramDialog, UNAVAILABLE
 from telegram_seller import seller_notifications
@@ -190,7 +189,9 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
                                       AND h.reason IN ({blocking}))) AS waiting_for_link,
                 (SELECT a.mode FROM attempts a WHERE a.order_id=o.id AND a.status='succeeded'
                  ORDER BY a.rowid DESC LIMIT 1) AS paid_mode,
-                EXISTS(SELECT 1 FROM mandates m WHERE m.part_id=o.id AND m.status='active') AS automatic
+                EXISTS(SELECT 1 FROM mandates m WHERE m.part_id=o.id AND m.status='active') AS automatic,
+                (SELECT r.number FROM receipts r WHERE r.order_id=o.id AND r.status='succeeded' AND r.refund_id IS NULL
+                 ORDER BY r.rowid DESC LIMIT 1) AS receipt
                 FROM orders o LEFT JOIN installments i ON i.id=o.id
                 LEFT JOIN attempts declined ON declined.rowid=(
                     SELECT a.rowid FROM attempts a WHERE a.order_id=o.id AND a.mode IN ('auto','retry')
@@ -212,7 +213,11 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
                 json_extract(p.draft,'$.service') AS service, json_extract(p.draft,'$.total') AS total,
                 json_array_length(p.draft,'$.stages') AS stages, p.reason,
                 CASE WHEN p.offer_sent IS NOT NULL AND json_extract(p.offer_rule,'$.kind')='discount'
-                     THEN json_extract(p.offer_rule,'$.percent') END AS discount
+                     THEN json_extract(p.offer_rule,'$.percent') END AS discount,
+                (SELECT json_extract(m.value,'$.text') FROM chats c, json_each(c.state,'$.history') m
+                 WHERE c.id=p.chat_id AND json_extract(m.value,'$.role')='user'
+                 ORDER BY CAST(m.key AS INTEGER) DESC LIMIT 1) AS answer,
+                (SELECT json_extract(c.state,'$.last_patient_at') FROM chats c WHERE c.id=p.chat_id) AS answered_at
                 FROM treatment_plans p WHERE {issued_filter} AND p.expires>0
                 ORDER BY p.created DESC,p.rowid DESC""", issued_parameters
         )))
@@ -369,53 +374,6 @@ def seller_view(service, worker, model, scope: Scope) -> dict:
         "handoffs": handoffs, "mcp_log": logs,
         "objections": objections, "shops": shops, "workload": workload,
     }
-
-
-EXPORT_REASONS = {"expensive": "Дорого", "scared": "Страшно", "no_time": "Нет времени", "other": "Другое"}
-EXPORT_HEADER = ["Пациент", "Врач", "Услуга", "Сумма плана, ₽", "Оплачено, ₽", "Остаток, ₽", "Следующий платёж, ₽",
-                 "Дата следующего платежа", "Дата визита (ближайший этап)", "Состояние", "Что мешает",
-                 "Предложение клиники", "Передано администратору"]
-
-
-def excel_cell(value) -> str:
-    text = "" if value is None else str(value)
-    return "'" + text if text[:1] in ("=", "+", "-", "@") else text
-
-
-def export_csv(view: dict) -> str:
-    """One row per issued treatment plan, built from the same dict the cabinet screen renders."""
-    handed = {item.get("chat_id") for item in view.get("handoffs", [])}
-    rows = []
-    for plan in view.get("issued_plans", []):
-        chat = plan.get("chat_id")
-        own = [order for order in view.get("orders", []) if chat and order.get("chat_id") == chat
-               and order.get("shop") == plan.get("shop")]
-        total = int(plan.get("total") or 0)
-        paid = sum(int(order["amount"]) for order in own if order.get("verified_at") is not None)
-        unpaid = sorted((order for order in own if order.get("verified_at") is None and order.get("due")),
-                        key=lambda order: order["due"])
-        upcoming = unpaid[0] if unpaid else {}
-        visit = upcoming.get("service_day")
-        if paid >= total > 0:
-            state = "оплачено полностью"
-        elif plan.get("stopped"):
-            state = "остановлен"
-        elif any(order.get("declined_at") is not None for order in unpaid):
-            state = "банк отказал"
-        else:
-            state = "платит по графику" if paid else "думает"
-        rows.append([
-            plan.get("patient"), plan.get("doctor"), plan.get("service"), total, paid, max(0, total - paid),
-            upcoming.get("amount"), moscow_day(upcoming["due"]).strftime("%d.%m.%Y") if upcoming else "",
-            date.fromisoformat(visit).strftime("%d.%m.%Y") if visit else "", state,
-            EXPORT_REASONS.get(plan.get("reason"), ""),
-            f"скидка {plan['discount']}%" if plan.get("discount") else "", "да" if chat in handed else "",
-        ])
-    out = io.StringIO()
-    writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
-    writer.writerow(EXPORT_HEADER)
-    writer.writerows([excel_cell(value) for value in row] for row in rows)
-    return out.getvalue()
 
 
 class SessionInput(BaseModel):
@@ -588,16 +546,23 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict")
         return {"ok": True}
 
-    @routes.get("/api/seller/export.csv")
+    @routes.get("/api/seller/export.xlsx")
     def seller_export(request: Request):
+        extra, note = (), ""
         if demo_view(request):
             service.showroom.require_preview()
             view = demo_office(service.showroom.scene_service.shops[SHOW])
+            view["issued_plans"][0].update(SCENE_ANSWER)
+            extra, note = EXPORT_SAMPLES, EXPORT_SAMPLE_NOTE
         else:
             view = seller(request)
-        name = f"patients-{moscow_day(view['now']).isoformat()}.csv"
-        return Response(export_csv(view).encode("utf-8-sig"), media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+        day = moscow_day(view["now"]).isoformat()
+        name = quote_url(f"Отчёт по пациентам {day}.xlsx")
+        return Response(
+            build_workbook(view, extra, note),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=\"patients-{day}.xlsx\"; filename*=UTF-8''{name}"},
+        )
 
     @routes.get("/api/seller")
     def seller(request: Request):

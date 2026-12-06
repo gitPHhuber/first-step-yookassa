@@ -2,7 +2,7 @@ from datetime import date
 
 from config import WorkloadMinutes
 from patient_copy import decline_summary
-from service import DAY, at_ten
+from service import DAY, at_ten, rub
 from treatment import DEMO_EXAMPLES
 from workload import ACTION_COUNTS
 
@@ -87,3 +87,48 @@ def demo_office(shop):
         "refunds": [], "approvals": [], "handoffs": [], "fulfillable": [], "installments": [], "bookings": [],
         "objections": [], "notifications": [], "summary": None,
     }
+
+
+# Guest Excel report only: the scene patient's answer and sample patients appended after her.
+EXPORT_SAMPLE_NOTE = "Учебный пример: к пациентке со сцены добавлены примерные пациенты"
+SCENE_ANSWER = {"answer": f"Начать с {rub(DEMO_EXAMPLES['implant'][2])}", "answered_at": at_ten(date(2027, 3, 5))}
+
+
+def _pay(day, stage, amount, status, receipt="", visit=None):
+    return {"date": day, "stage": stage, "amount": amount, "status": status, "receipt": receipt, "visit": visit}
+
+
+EXPORT_SAMPLES = [
+    {"patient": "Игорь Петров", "doctor": "Кузнецова", "service": "лазерная коррекция зрения",
+     "issued": "2027-02-10", "total": 130_000, "reason": "", "answer": "Спасибо, всё понятно",
+     "answered": "2027-02-10", "offer": "", "handoff": None, "stopped": False,
+     "payments": [_pay("2027-02-11", "Первый платёж", 10_000, "оплачен", "1042"),
+                  _pay("2027-02-20", "Операция", 120_000, "оплачен", "1078", "2027-02-23")]},
+    {"patient": "Мария Волкова", "doctor": "Смирнов", "service": "имплантация",
+     "issued": "2027-02-25", "total": 340_000, "reason": "", "answer": "Начать с 20 000 ₽",
+     "answered": "2027-02-25", "offer": "", "handoff": None, "stopped": False,
+     "payments": [_pay("2027-02-25", "Первый платёж", 20_000, "оплачен", "1101"),
+                  _pay("2027-03-02", "Операция", 100_000, "оплачен", "1135", "2027-03-05"),
+                  _pay("2027-05-28", "Коронки", 220_000, "ожидается", visit="2027-06-01")]},
+    {"patient": "Елена Морозова", "doctor": "Орлов", "service": "курс косметологии",
+     "issued": "2027-03-01", "total": 96_000, "reason": "", "answer": "А можно вторую процедуру вечером?",
+     "answered": "2027-03-02", "offer": "", "handoff": None, "stopped": False,
+     "payments": [_pay("2027-03-01", "Первый платёж", 16_000, "оплачен", "1150"),
+                  _pay("2027-03-12", "Вторая процедура", 40_000, "ожидается", visit="2027-03-15"),
+                  _pay("2027-04-12", "Третья процедура", 40_000, "ожидается", visit="2027-04-15")]},
+    {"patient": "Дмитрий Козлов", "doctor": "Смирнов", "service": "имплантация",
+     "issued": "2027-03-03", "total": 280_000, "reason": "Дорого", "answer": "Дорого, я подумаю",
+     "answered": "2027-03-03", "offer": "скидка 10 %", "handoff": None, "stopped": False, "payments": []},
+    {"patient": "Ольга Новикова", "doctor": "Кузнецова", "service": "лазерная коррекция зрения",
+     "issued": "2027-03-04", "total": 130_000, "reason": "Нет времени",
+     "answer": "А можно начать после праздников?", "answered": "2027-03-05", "offer": "", "handoff": None,
+     "stopped": False, "payments": []},
+    {"patient": "Сергей Лебедев", "doctor": "Орлов", "service": "синус-лифтинг и имплантация",
+     "issued": "2027-03-06", "total": 410_000, "reason": "Страшно", "answer": "Боюсь операции, это больно?",
+     "answered": "2027-03-06", "offer": "", "handoff": "Вопрос к врачу", "stopped": False, "payments": []},
+    {"patient": "Татьяна Белова", "doctor": "Смирнов", "service": "протезирование",
+     "issued": "2027-02-15", "total": 180_000, "reason": "Другое",
+     "answer": "Передумала, буду лечиться ближе к дому", "answered": "2027-02-28", "offer": "",
+     "handoff": "Просьба связаться с сотрудником или жалоба", "stopped": True,
+     "payments": [_pay("2027-02-15", "Первый платёж", 30_000, "оплачен", "1088")]},
+]
