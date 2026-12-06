@@ -13,16 +13,27 @@ class ShowGuestCabinetTests(unittest.TestCase):
         response.raise_for_status()
         return response.json()
 
+    def paid_scene(self, stand):
+        chat = self.action(stand, "reset")["chat_id"]
+        self.action(stand, "followup", chat)
+        self.action(stand, "quote", chat)
+        view = stand.client.get("/api/chats/" + chat, auth=AUTH).json()
+        response = stand.client.post("/api/chats/" + chat + "/messages", auth=AUTH, json={
+            "op": "confirm", "mode": "link", "offer_id": view["offer_id"], "email": "scene@example.test",
+        })
+        response.raise_for_status()
+        paid = stand.client.post(response.json()["payment_url"], auth=AUTH, data={"card": "4444"})
+        self.assertEqual(paid.status_code, 303)
+        self.action(stand, "verify", chat)
+        return chat
+
     def assert_public_fields(self, value):
-        if isinstance(value, dict):
-            forbidden = {"id", "shop", "chat_id", "payment_id", "payment_url", "order_id", "code",
-                         "source", "email", "phone", "token", "session", "mandate_id"}
-            self.assertFalse(forbidden.intersection(value))
-            for child in value.values():
-                self.assert_public_fields(child)
-        elif isinstance(value, list):
-            for child in value:
-                self.assert_public_fields(child)
+        self.assertEqual(set(value), {"scene", "date", "clinic", "patient", "doctor", "service", "total",
+                                      "received", "remaining", "refunded", "plan_status", "stages", "payments"})
+        for stage in value["stages"]:
+            self.assertEqual(set(stage), {"name", "date"})
+        for payment in value["payments"]:
+            self.assertEqual(set(payment), {"name", "amount", "due", "status", "paid_at", "refunded"})
 
     def test_cold_scene_matches_public_show_without_seeding_or_private_data(self):
         with Stand() as stand:
@@ -43,17 +54,7 @@ class ShowGuestCabinetTests(unittest.TestCase):
 
     def test_paid_scene_shares_patient_plan_money_and_dates_with_show(self):
         with Stand() as stand:
-            chat = self.action(stand, "reset")["chat_id"]
-            self.action(stand, "followup", chat)
-            self.action(stand, "quote", chat)
-            view = stand.client.get("/api/chats/" + chat, auth=AUTH).json()
-            response = stand.client.post("/api/chats/" + chat + "/messages", auth=AUTH, json={
-                "op": "confirm", "mode": "link", "offer_id": view["offer_id"], "email": "scene@example.test",
-            })
-            response.raise_for_status()
-            paid = stand.client.post(response.json()["payment_url"], auth=AUTH, data={"card": "4444"})
-            self.assertEqual(paid.status_code, 303)
-            self.action(stand, "verify", chat)
+            chat = self.paid_scene(stand)
             snapshot = stand.client.get("/api/show?demo=1").json()
             office = stand.client.get(SCENE).json()
             self.assertIs(office.get("scene"), True)
@@ -73,6 +74,34 @@ class ShowGuestCabinetTests(unittest.TestCase):
             reset = stand.client.get(SCENE).json()
             self.assertEqual(reset["received"], 0)
             self.assertTrue(all(row["paid_at"] is None for row in reset["payments"]))
+
+    def test_cancellation_hides_future_balance_and_preserves_payment_and_refund_history(self):
+        with Stand() as stand:
+            chat = self.paid_scene(stand)
+            scene = stand.app.state.showroom
+            root = scene.worker.root(chat)
+            refunds = scene.scene_service.refunds
+            refunds.request(root["id"])
+            paused = stand.client.get(SCENE).json()
+            with self.subTest(state="cancel_requested"):
+                self.assertEqual(paused["plan_status"], "cancel_requested")
+                self.assertIsNone(paused["remaining"])
+                self.assertEqual((paused["received"], paused["refunded"]), (20_000, 0))
+            refunds.request(root["id"])
+            self.assertEqual(stand.client.get(SCENE).json(), paused)
+            with stand.store.db() as db:
+                proposals = db.execute("SELECT id FROM refunds WHERE order_id=? AND status='proposed'",
+                                       (root["id"],)).fetchall()
+            self.assertEqual(len(proposals), 1)
+            self.assertEqual(refunds.approve(proposals[0]["id"], 2_000_000, {}), "succeeded")
+            canceled = stand.client.get(SCENE).json()
+            with self.subTest(state="canceled"):
+                self.assertEqual(canceled["plan_status"], "canceled")
+                self.assertIsNone(canceled["remaining"])
+                self.assertEqual((canceled["received"], canceled["refunded"]), (20_000, 20_000))
+                self.assertEqual(canceled["payments"][0]["refunded"], 20_000)
+            self.assertEqual(stand.client.get(SCENE).json(), canceled)
+            self.assert_public_fields(canceled)
 
     def test_scene_cannot_be_switched_to_private_chat_or_telegram_by_query(self):
         with Stand() as stand:

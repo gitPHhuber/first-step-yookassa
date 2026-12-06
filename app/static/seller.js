@@ -706,15 +706,17 @@ function renderSecondary(data) {
 
 function renderScene(data) {
   if (!data.scene) throw new Error("Не удалось получить учебный план. Обновите страницу.");
+  const stopped = ["cancel_requested", "canceled"].includes(data.plan_status);
   message("clinic", data.clinic);
   get("scene-patient").textContent = data.patient;
   get("scene-description").textContent = [capitalized(data.service), data.doctor && "Врач " + data.doctor,
     "Дата учебной сцены: " + day(data.date)].filter(Boolean).join(" · ");
   message("scene-state", {canceled: "План отменён. Дальнейшие платежи остановлены.",
-    cancel_requested: "Клиника рассматривает отмену плана."}[data.plan_status] || "");
-  update("scene-money", [data.received, data.total, data.remaining, data.refunded], () => {
-    const values = [["Получено по плану", data.received], ["План целиком", data.total],
-      ["Осталось по плану", data.remaining]];
+    cancel_requested: "Клиника рассматривает отмену плана. Платежи приостановлены."}[data.plan_status] || "");
+  update("scene-money", [data.received, data.total, data.remaining, data.refunded, data.plan_status], () => {
+    const values = [[stopped ? "Ранее получено" : "Получено по плану", data.received],
+      [data.plan_status === "canceled" ? "План до отмены" : "План целиком", data.total]];
+    if (!stopped && data.remaining != null) values.push(["Осталось по плану", data.remaining]);
     if (data.refunded) values.push(["Возвращено", data.refunded]);
     return values.map(([label, value]) => {
       const tile = el("div", "", "seller-tile");
@@ -724,10 +726,11 @@ function renderScene(data) {
   });
   update("scene-stages", data.stages, () => data.stages.map(stage =>
     el("li", stage.name + " · " + day(stage.date))));
-  update("scene-payments", data.payments, () => data.payments.map(payment => {
+  update("scene-payments", [data.payments, data.plan_status], () => data.payments.map(payment => {
     const row = el("li", "", payment.paid_at ? "paid" : "");
     const state = payment.paid_at ? "Оплачено " + month.format(new Date(payment.paid_at))
-      : {canceled: "Платёж отменён", stopped: "Оплата остановлена", succeeded: "Проверяем оплату"}[payment.status]
+      : {canceled: "Платёж отменён", cancel_requested: "Оплата приостановлена"}[data.plan_status]
+        || {canceled: "Платёж отменён", stopped: "Оплата остановлена", succeeded: "Проверяем оплату"}[payment.status]
         || (payment.due ? "К оплате до " + day(payment.due) : "По плану врача");
     row.append(el("span", payment.name, "pl-what"), amount(payment.amount, "pl-sum"),
       el("span", state + (payment.refunded ? " · Возвращено " + rub(payment.refunded) : ""), "pl-when"));

@@ -14,6 +14,7 @@ def scene_office(snapshot, shop):
     plan = view.get("plan") or {}
     total = plan.get("total") or snapshot.get("plan_total") or issued.get("total", 0)
     received = view.get("received", 0)
+    stopped = view.get("plan_status") in {"cancel_requested", "canceled"}
     parts = snapshot.get("parts") or {}
     payments = []
     if plan.get("now"):
@@ -34,7 +35,7 @@ def scene_office(snapshot, shop):
         "scene": True, "date": snapshot["date"], "clinic": shop.name,
         "patient": issued.get("patient") or snapshot.get("patient") or "Учебный пациент",
         "doctor": issued.get("doctor", ""), "service": issued.get("service") or plan.get("name", ""),
-        "total": total, "received": received, "remaining": max(0, total - received),
+        "total": total, "received": received, "remaining": None if stopped else max(0, total - received),
         "refunded": sum(part.get("returned") or 0 for part in parts.values()),
         "plan_status": view.get("plan_status"),
         "stages": [{"name": stage["name"], "date": stage["date"]} for stage in issued.get("stages", [])],
