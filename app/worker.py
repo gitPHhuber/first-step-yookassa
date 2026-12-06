@@ -144,16 +144,22 @@ class Worker(Sales):
         if self.payment_url(order["id"]):
             self.message(order["chat_id"], f"Готова ссылка. Оплатите {rub(order['amount'])}.")
 
-    def _remind(self, order, plan, part, shop, now):
+    def _remind(self, order, plan, part, shop, now, *, replace=False):
         text = self._reminder_text(order, plan, part, shop, now)
+        fields = self._reminder_fields(order, plan, dict(part, reminded_at=now), shop)
         with self.store.db(write=True) as db:
-            changed = db.execute("UPDATE installments SET reminded=1,reminded_at=? WHERE id=? AND reminded=0",
-                                 (now, part["id"])).rowcount
+            changed = db.execute(
+                "UPDATE installments SET reminded=1,reminded_at=? WHERE id=? "
+                "AND (reminded=0 OR (? AND reminded_at=?))", (now, part["id"], replace, part["reminded_at"]),
+            ).rowcount
             if changed:
-                self._message(db, order["chat_id"], text)
+                self._message(db, order["chat_id"], text, **fields)
         if changed:
             self.decision(order["chat_id"], "Напомнил об оплате", "Приближается дата оплаты части",
                           "Напоминание по срокам клиники", order["id"])
+
+    def _reminder_fields(self, order, plan, part, shop):
+        return {}
 
     def confirm_stage(self, order_id: str) -> bool:
         with self.store.lock:

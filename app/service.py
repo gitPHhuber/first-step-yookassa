@@ -232,7 +232,7 @@ MIGRATIONS = {
     "attempts": {"description": "TEXT", "mandate_id": "INTEGER REFERENCES mandates(id)"},
     "orders": {"approval_needed": "TEXT"},
     "treatment_plans": {"telegram_queued": "REAL", "reason": "TEXT"},
-    "buyer_tg_callbacks": {"chat_id": "TEXT REFERENCES chats(id) ON DELETE CASCADE"},
+    "buyer_tg_callbacks": {"chat_id": "TEXT REFERENCES chats(id) ON DELETE CASCADE", "notice_id": "TEXT"},
     "clock": {"origin": "REAL"},
     "model_usage": {"created": "REAL", "reserved_microrub": "INTEGER NOT NULL DEFAULT 0",
                     "cost_usd": "TEXT", "cost_rub": "TEXT", "chat_id": "TEXT", "operation": "TEXT"},

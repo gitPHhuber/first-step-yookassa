@@ -12,6 +12,11 @@ CREATE TABLE IF NOT EXISTS clinic_plan_requests (
     shop TEXT NOT NULL, digest TEXT NOT NULL, code TEXT NOT NULL REFERENCES treatment_plans(code) ON DELETE CASCADE,
     PRIMARY KEY (shop, digest)
 );
+CREATE TABLE IF NOT EXISTS clinic_notification_deliveries (
+    event_id TEXT PRIMARY KEY, plan_code TEXT NOT NULL REFERENCES treatment_plans(code) ON DELETE CASCADE,
+    telegram_chat TEXT NOT NULL, delivered_at REAL NOT NULL,
+    telegram_message_id INTEGER NOT NULL CHECK(telegram_message_id>0)
+);
 CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), shop TEXT NOT NULL,
     offer TEXT NOT NULL, slot TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL,
@@ -110,7 +115,7 @@ CREATE TABLE IF NOT EXISTS buyer_tg_chats (
 );
 CREATE TABLE IF NOT EXISTS buyer_tg_callbacks (
     code TEXT PRIMARY KEY, shop TEXT NOT NULL, telegram_chat INTEGER NOT NULL,
-    message_id INTEGER, turn TEXT NOT NULL, chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
+    message_id INTEGER, turn TEXT NOT NULL, chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE, notice_id TEXT,
     FOREIGN KEY (shop, telegram_chat) REFERENCES buyer_tg_chats(shop, telegram_chat)
 );
 CREATE INDEX IF NOT EXISTS buyer_tg_callback_scope ON buyer_tg_callbacks (shop, telegram_chat);

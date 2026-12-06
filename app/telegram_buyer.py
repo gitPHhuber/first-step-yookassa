@@ -124,6 +124,7 @@ class TelegramDialog:
 
     def bind(self, db, chat, chat_id, *, keep_demo=False):
         db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=? "
+                   "AND notice_id IS NULL "
                    "AND (chat_id IS NULL OR chat_id=? OR NOT EXISTS("
                    "SELECT 1 FROM treatment_plans p WHERE p.chat_id=buyer_tg_callbacks.chat_id "
                    "AND NOT COALESCE(json_extract(p.draft,'$.demo'),0))) "
@@ -556,7 +557,8 @@ class TelegramDialog:
         chat, chat_id, _, actions, events = reply
         if replace and chat_id:
             db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=? "
-                       "AND (chat_id IS NULL OR chat_id=?) AND json_extract(turn,'$.op')!='demo_plan'",
+                       "AND (chat_id IS NULL OR chat_id=?) AND notice_id IS NULL "
+                       "AND json_extract(turn,'$.op')!='demo_plan'",
                        (self.shop, chat, chat_id))
         db.executemany(
             "INSERT INTO buyer_tg_callbacks(code,shop,telegram_chat,turn,chat_id) VALUES(?,?,?,?,?)",

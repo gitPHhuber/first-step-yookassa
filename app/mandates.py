@@ -3,6 +3,7 @@ import re
 from dataclasses import replace
 from datetime import date, datetime
 
+from clinic_notices import delivered_reminder_at, reminder_key, reminder_notice
 from patient_copy import stage_words
 from payments import money
 from sales import PaymentMismatch, date_label, receipt
@@ -164,6 +165,10 @@ class AutoWorker(Worker):
                             or order["status"] != "scheduled" or order["verified_at"] is not None
                             or attempt or not details_match(m, part, order, plan)):
                         return UPDATED
+                    if m["status"] == "active":
+                        delivered = delivered_reminder_at(db, order, part, m)
+                        if delivered is None or not delivered <= now < part["due"]:
+                            return UPDATED
                 for m in targets:
                     if m["status"] == "pending":
                         db.execute("UPDATE mandates SET status='active',agreed=?,consent_text=? WHERE id=?",
@@ -274,7 +279,9 @@ class AutoWorker(Worker):
             return False
         due = part["due"]
         planned = moscow_day(due)
-        agreed, reminded = mandate["agreed"], part["reminded_at"]
+        agreed = mandate["agreed"]
+        with self.store.db() as db:
+            reminded = delivered_reminder_at(db, order, part, mandate)
         if (agreed is None or agreed >= due or not mandate["consent_text"] or not part["stage_confirmed"]
                 or part["stage_confirmed_at"] is None or part["stage_confirmed_at"] > due
                 or not part["reminded"] or reminded is None
@@ -333,6 +340,18 @@ class AutoWorker(Worker):
                 with self.store.db(write=True) as db:
                     self._seed_mandates(db, plan, plan["method_id"], plan["card_last4"], now)
                 mandate = None
+            if part["reminded"] and deadline(shop, part) <= now < part["due"]:
+                with self.store.db() as db:
+                    issued = db.execute(
+                        "SELECT p.*,c.state FROM treatment_plans p JOIN chats c ON c.id=p.chat_id "
+                        "WHERE p.chat_id=? AND p.shop=? AND json_extract(p.draft,'$.clinic_native_telegram')=1",
+                        (order["chat_id"], shop.id),
+                    ).fetchone()
+                if issued and reminder_notice(issued, json.loads(issued["state"]), part, mandate)[0] is None:
+                    # A changed date, permission or stage needs its own truthful notice.
+                    # The new timestamp must independently satisfy the advance-notice window.
+                    self._remind(order, plan, part, shop, now, replace=True)
+                    part = self._part(part["id"])
             if part["due"] <= now and self._can_auto(order, plan, part, shop, now, mandate):
                 if self.service.test_show_for(shop.id) and not self.service.refunds.reconciled_since(shop.id, part["due"]):
                     self.service.refunds.reconcile_chat_shop(order["chat_id"])
@@ -340,6 +359,21 @@ class AutoWorker(Worker):
                     self.request_payment(order["id"], "auto", mandate=mandate)
                 return
         return super()._process_part(order, plan, part, shop, now)
+
+    def _reminder_fields(self, order, plan, part, shop):
+        with self.store.db() as db:
+            native = db.execute(
+                "SELECT 1 FROM treatment_plans WHERE chat_id=? AND shop=? "
+                "AND json_extract(draft,'$.clinic_native_telegram')=1", (order["chat_id"], shop.id),
+            ).fetchone()
+        if not native:
+            return {}
+        mandate = self._active_mandate(order["id"])
+        automatic = bool(mandate and mandate["agreed"] is not None and mandate["consent_text"]
+                         and plan["automatic"] and not plan["auto_disabled"] and part["stage_confirmed"]
+                         and details_match(mandate, part, order, plan))
+        return {"event": "native_reminder", "part_id": part["id"], "reminder_key": reminder_key(part, mandate),
+                "automatic_notice": automatic}
 
     def _reminder_text(self, order, plan, part, shop, now):
         mandate = self._active_mandate(order["id"])
@@ -351,7 +385,10 @@ class AutoWorker(Worker):
             "Завтра" if moscow_day(now) < moscow_day(part["due"]) else "Сегодня"
         )
         with self.store.db() as db:
-            root = db.execute("SELECT offer FROM orders WHERE id=?", (plan["id"],)).fetchone()
+            root = db.execute(
+                "SELECT o.offer,COALESCE(json_extract(p.draft,'$.clinic_native_telegram'),0) AS native "
+                "FROM orders o LEFT JOIN treatment_plans p ON p.chat_id=o.chat_id WHERE o.id=?", (plan["id"],),
+            ).fetchone()
         if json.loads(root["offer"]).get("treatment"):
             due = date_label(moscow_day(part["due"]))
             before = stage_words(service_name(part["name"]))[1]
@@ -367,7 +404,9 @@ class AutoWorker(Worker):
                         "Клиника ещё проверяет дату. Пока платить не нужно.")
             if action:
                 text += f"\nЕсли всё в силе, {action}."
-            return text + "\nЧтобы отменить списание, ответьте «стоп»."
+            cancel = ("Чтобы отменить, нажмите «Отключить списания» в этом сообщении." if root["native"]
+                      else "Чтобы отменить списание, ответьте «стоп».")
+            return text + "\n" + cancel
         if part["stage_confirmed"]:
             text = f"{when} должно пройти списание на {rub(order['amount'])}."
         else:
