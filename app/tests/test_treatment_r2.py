@@ -155,7 +155,7 @@ class TreatmentR2Tests(unittest.TestCase):
                 case.notify()
                 self.assertIn("306 000 ₽ вместо 340 000 ₽", case.telegram.sent[-1]["text"])
                 self.assertEqual(moscow_day(dialog.get(case.id)["issued_plan"]["offer_until"]).day,
-                                 moscow_day(deadline).day + 3)
+                                 moscow_day(deadline).day + stand.service.shops["quiet"].followup_offer.days)
                 case.click("Начать с 18 000 ₽")
                 case.pay("18 000 ₽")
             cabinet = http(stand.client.get("/api/seller?shop=quiet", auth=AUTH))
