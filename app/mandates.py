@@ -396,7 +396,7 @@ class AutoWorker(Worker):
             when = f"{when}, {due}," if not shop.demo_minutes else when
             if part["stage_confirmed"]:
                 action = "подтвердите оплату кнопкой «Хорошо»" if order["amount"] >= shop.large_payment_rub else None
-                verb = "могу списать" if action else "спишу"
+                verb = "могу списать" if action or root["native"] else "спишу"
                 text = f"{when} {verb} {rub(order['amount'])} {card} {before} {date_label(part['service_day'])}."
             else:
                 action = None
@@ -404,6 +404,8 @@ class AutoWorker(Worker):
                         "Клиника ещё проверяет дату. Пока платить не нужно.")
             if action:
                 text += f"\nЕсли всё в силе, {action}."
+            if root["native"] and part["stage_confirmed"]:
+                text += "\nЕсли автоматическая оплата недоступна, в чате будет ссылка для оплаты."
             cancel = ("Чтобы отменить, нажмите «Отключить списания» в этом сообщении." if root["native"]
                       else "Чтобы отменить списание, ответьте «стоп».")
             return text + "\n" + cancel

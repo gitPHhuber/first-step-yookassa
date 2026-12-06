@@ -687,7 +687,7 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
                     if not part["moved"] and sales._movable(part, shop):
                         event["buttons"].append([button(event, "Перенести", {"op": "send", "text": "Перенесите списание"})])
                 if mandate and schedule["automatic"] and not schedule["auto_disabled"]:
-                    event["buttons"].append([button(event, "Отключить списания", {"op": "send", "text": "стоп"})])
+                    event["buttons"].append([button(event, "Отключить списания", {"op": "send", "text": PAY_BY_LINK})])
                 events.append(event)
         return events, actions
 
