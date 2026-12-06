@@ -216,7 +216,8 @@ class ClinicSourceTests(unittest.TestCase):
         opened = self.web(plan)
         self.assertEqual(opened.status_code, 200, opened.text)
         chat = opened.json()["id"]
-        self.assertEqual(opened.json(), {"id": chat, "shop": "quiet"})
+        self.assertEqual(opened.json(), {"id": chat, "shop": "quiet",
+                                        "url": f"{self.stand.base}/?shop=quiet&chat={chat}"})
         bot.notify()
         self.assertEqual(fake.sent, [])
         reply = bot.start(42, plan["id"])
@@ -275,7 +276,8 @@ class ClinicSourceTests(unittest.TestCase):
         opening = self.native(plan, 1)
         self.assertEqual(opening.status_code, 200, opening.text)
         chat = self.row(plan["id"])["chat_id"]
-        self.assertEqual(self.web(plan).json(), {"id": chat, "shop": "quiet"})
+        self.assertEqual(self.web(plan).json(), {"id": chat, "shop": "quiet",
+                                               "url": f"{self.stand.base}/?shop=quiet&chat={chat}"})
         self.assertEqual(self.native(plan, 1).json(), opening.json())
         with ThreadPoolExecutor(max_workers=2) as pool:
             replies = list(pool.map(lambda _: self.native(plan, 2, text="Сколько останется после первого шага?"), range(2)))
@@ -347,7 +349,7 @@ class ClinicSourceTests(unittest.TestCase):
 
     def test_native_payment_receipt_and_web_share_chat_without_external_bot_delivery(self):
         plan = self.native_plan(clinic_follow_up_at=FOLLOWUP)
-        self.assertFalse(plan["url"].startswith("https://t.me/"))
+        self.assertIsNone(plan["url"])
         self.assertIsNone(plan["qr_url"])
         fake = FakeTelegram()
         external = TelegramBuyer(self.dialog, "quiet", self.stand.base, fake)
@@ -358,7 +360,8 @@ class ClinicSourceTests(unittest.TestCase):
         self.assertEqual(receipt.status_code, 200, receipt.text)
         self.assertIn("20 000", json.dumps(receipt.json(), ensure_ascii=False))
         self.assertIn("чек", json.dumps(receipt.json(), ensure_ascii=False).lower())
-        self.assertEqual(self.web(plan).json(), {"id": chat, "shop": "quiet"})
+        self.assertEqual(self.web(plan).json(), {"id": chat, "shop": "quiet",
+                                               "url": f"{self.stand.base}/?shop=quiet&chat={chat}"})
         self.assertEqual(self.client.get(f"/api/chats/{chat}").json()["received"], 20000)
         with self.assertRaises(HTTPException):
             external.start(42, plan["id"])
@@ -411,7 +414,8 @@ class ClinicSourceTests(unittest.TestCase):
         now = self.row(plan["id"])["created"] + 30 * 86400
         self.stand.service.set_chat_time(chat, now)
         with patch.object(self.stand.service, "now", return_value=now):
-            self.assertEqual(self.web(plan).json(), {"id": chat, "shop": "quiet"})
+            self.assertEqual(self.web(plan).json(), {"id": chat, "shop": "quiet",
+                                                   "url": f"{self.stand.base}/?shop=quiet&chat={chat}"})
             self.assertEqual(self.native(plan, 5).status_code, 200)
             answer = self.native(plan, 6, text="За что списали?")
             self.assertEqual(answer.status_code, 200, answer.text)
@@ -428,7 +432,8 @@ class ClinicSourceTests(unittest.TestCase):
             with patch.object(self.stand.app.state.sales, "request_payment", side_effect=AssertionError("canceled plan payment")):
                 self.assertEqual(self.native(plan, 7, text="За что списали?").status_code, 200)
                 self.assertEqual(self.native(plan, 8, text="Хочу оплатить всё").status_code, 200)
-                self.assertEqual(self.web(plan).json(), {"id": chat, "shop": "quiet"})
+                self.assertEqual(self.web(plan).json(), {"id": chat, "shop": "quiet",
+                                                       "url": f"{self.stand.base}/?shop=quiet&chat={chat}"})
             self.assertEqual(self.dialog.get(chat)["plan_status"], "canceled")
         with self.stand.store.db() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 1)
