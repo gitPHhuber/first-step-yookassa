@@ -16,7 +16,7 @@ class HomeTests(unittest.TestCase):
             page = stand.client.get("/")
             assert page.status_code == 200
             assert "https://t.me/configured_clinic_bot?start=demo" in page.text
-            assert "Тот же путь на сайте" in page.text
+            assert "Пройти здесь, на сайте" in page.text
             assert stand.service.shops["quiet"].name in page.text
             assert "Перед операцией, до 12 марта" in page.text and "Перед коронками, до 12 июня" in page.text
             assert "100 000 ₽" in page.text and "220 000 ₽" in page.text
