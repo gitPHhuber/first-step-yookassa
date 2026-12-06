@@ -1,7 +1,5 @@
 .home-top { max-width: 1344px; margin: 0 auto; padding: 24px 48px 0; }
 .home-top .brand { font-size: 15px; font-weight: 600; gap: 8px; }
-.home-top .brand-mark { width: 24px; height: 24px; border-radius: 6px; }
-.home-top .brand-mark svg { width: 15px; height: 15px; }
 
 .home { max-width: 1344px; margin: 0 auto; padding: 40px 48px 40px; }
 .hero { display: grid; grid-template-columns: 1fr 480px; gap: 72px; align-items: start; }

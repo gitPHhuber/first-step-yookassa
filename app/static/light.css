@@ -47,8 +47,8 @@ svg.i { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none;
   padding: 0 48px;
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
-.brand-mark { width: 30px; height: 30px; border-radius: 8px; background: var(--green); display: grid; place-items: center; color: #fff; }
-.brand-mark svg { width: 18px; height: 18px; stroke: #fff; fill: none; stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
+.brand-mark { width: 34px; height: 34px; border-radius: 9px; background: var(--green); display: grid; place-items: center; color: #fff; }
+.brand-mark svg { width: 22px; height: 22px; stroke: #fff; fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
 .nav { display: flex; gap: 4px; }
 .nav a { color: var(--ink-2); text-decoration: none; font-weight: 500; font-size: 15px; padding: 8px 14px; border-radius: 8px; }
 .nav a.on { color: var(--ink); background: var(--soft); font-weight: 600; }

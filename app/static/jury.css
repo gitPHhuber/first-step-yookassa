@@ -47,7 +47,7 @@
 
 .jury-section h2 ~ p { margin: 12px 0; }
 .jury-gallery { display: grid; gap: 16px; margin-top: 16px; }
-.jury-gallery-payments { grid-template-columns: 1.1fr 1fr; }
+.jury-gallery-payments { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
 .jury-gallery-atlas { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .jury-pair { display: grid; align-content: start; gap: 16px; }
 
