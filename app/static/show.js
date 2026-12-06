@@ -457,7 +457,24 @@ function eventLabel(event) {
   if (event.tool === "create_payment" && event.result === "canceled") return "Банк отклонил списание";
   if (event.tool === "get_payment" && event.result === "succeeded") return "Проверил поступление денег";
   if (event.tool === "get_receipts" && !/: 0$/.test(event.result)) return "Получил данные чека";
-  return event.label;
+  const words = event.label === "Проверка" && toolWords[event.tool];
+  return words ? words[0].toUpperCase() + words.slice(1) : event.label;
+}
+
+const toolWords = {
+  get_payment: "проверил платёж", get_payments: "проверил оплаты", get_payments_list: "проверил оплаты",
+  get_receipts: "нашёл чек", "tools/list": "получил список инструментов", create_payment: "создал платёж",
+  create_invoice: "выставил счёт", get_invoice: "проверил счёт", create_refund: "оформил возврат",
+  get_refund: "проверил возврат", get_refunds: "проверил возвраты", get_refunds_list: "проверил возвраты",
+  finish: "ответил",
+};
+const resultWords = {
+  canceled: "отменён", error: "ошибка", pending: "ждёт оплаты", succeeded: "проведён",
+  waiting_for_capture: "ждёт подтверждения", expired: "истёк", paid: "оплачен", ok: "готово", finished: "готово",
+};
+
+function humanTools(text) {
+  return text.replace(/\b(?:tools\/list|finish|[a-z]+(?:_[a-z]+)+)\b/g, name => toolWords[name] || name);
 }
 
 function renderEvents() {
@@ -492,11 +509,12 @@ function renderEvents() {
       item.dataset.summary = summary;
       const body = el("td", "", summary || eventLabel(event));
       const reason = el("span", "event-reason", [event.source, event.method,
-        event.chain || event.reason || event.why || event.rule].filter(Boolean).join(" · "));
+        event.chain ? humanTools(event.chain) : event.reason || event.why || event.rule].filter(Boolean).join(" · "));
       reason.title = reason.textContent;
       body.append(reason);
-      const result = el("td", "", event.tool ? (event.result || "") : "Решение");
-      if (event.tool) result.prepend(el("code", "", event.tool));
+      const result = el("td", "", event.tool ? (resultWords[event.result] || event.result || "") : "Решение");
+      // The MCP tool name stays visible as a small grey second line under the Russian status.
+      if (event.tool) result.append(el("code", "", event.tool));
       if (event.tokens != null) {
         const cost = [numbers.format(event.tokens) + " ток."];
         if (event.cost_kopeks != null) cost.push(numbers.format(event.cost_kopeks) + " коп.");
