@@ -5,6 +5,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 RUN useradd --system --uid 10001 --no-create-home firststep \
+    && printf '%s\n' 'image/webp webp' 'font/woff2 woff2' >> /etc/mime.types \
     && install -d -m 0700 -o firststep -g firststep /data
 
 USER firststep
