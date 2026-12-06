@@ -12,3 +12,13 @@ data/
 *.sqlite3
 *.sqlite3-*
 probe-log/
+.claude/
+.omc/
+.omx/
+.pytest_cache/
+*.pyc
+node_modules/
+*.bak
+*.orig
+*~
+*.log
