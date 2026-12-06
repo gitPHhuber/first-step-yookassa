@@ -1,0 +1,76 @@
+.jury-top, .jury {
+  margin: 0 auto;
+  max-width: 1160px;
+  padding-inline: clamp(18px, 5vw, 56px);
+}
+
+.jury-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  min-height: 68px;
+  gap: 10px 24px;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.jury-top nav, .jury-intro nav, .jury-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 22px;
+}
+
+.jury-top .brand { text-decoration: none; }
+.jury-top nav { font-size: 14px; }
+
+.jury-intro { padding-block: clamp(28px, 5vw, 56px) 30px; }
+.jury h1 { max-width: 20ch; font-size: clamp(32px, 6vw, 52px); line-height: 1.11; }
+.jury h2 { font-size: clamp(23px, 3vw, 33px); line-height: 1.16; }
+.jury p { max-width: 74ch; }
+.jury-intro > p { margin: 14px 0 20px; color: var(--ink-2); }
+.jury-intro nav { margin-top: 16px; }
+
+.jury-section {
+  border-top: 1px solid var(--line);
+  padding-block: 28px 38px;
+}
+
+.jury-time {
+  margin-bottom: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--green);
+}
+
+.jury-section h2 ~ p { margin: 12px 0; }
+.jury-gallery { display: grid; gap: 16px; margin-top: 16px; }
+.jury-gallery-payments { grid-template-columns: 1.1fr 1fr; }
+.jury-gallery-atlas { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.jury-pair { display: grid; align-content: start; gap: 16px; }
+
+.jury figure {
+  min-width: 0;
+  align-self: start;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--soft);
+}
+
+.jury figure a { display: block; border-radius: var(--r) var(--r) 0 0; }
+.jury figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--r) var(--r) 0 0;
+}
+
+.jury figcaption { padding: 10px 12px; font-size: 14px; }
+.jury-optional { color: var(--ink-2); font-size: 14px; }
+.jury .btn { white-space: normal; text-align: center; min-height: 44px; height: auto; padding-block: 9px; }
+
+@media (max-width: 680px) {
+  .jury-gallery-payments, .jury-gallery-atlas { grid-template-columns: minmax(0, 1fr); }
+}
