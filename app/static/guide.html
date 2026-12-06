@@ -66,9 +66,12 @@
     <section class="box guide-section" id="integration" aria-labelledby="integration-title">
       <h2 id="integration-title">Интегратору</h2>
       <p>Сервис сверяет статус через <code>get_payment</code> и ищет чек через <code>get_receipts</code> по подтверждённой операции плана. При неизвестном результате создания платежа сначала проверяет прежнюю попытку. Правила запуска, передачу плана через API и инструменты MCP описывает README.</p>
+      <p>Для плана в собственном боте клиники <code>POST /api/plan</code> возвращает <code>url</code> и <code>qr_url</code> со значением <code>null</code>. При необходимости сервер клиники вызывает <code>POST</code> по адресу из <code>web_chat_url</code> с заголовком <code>X-Seller-Key</code> и полями <code>expected_shop</code>, <code>plan_id</code>, <code>verified_telegram_chat</code>. После сверки сервис возвращает ссылку <code>url</code> для пациента.</p>
+      <p>Чеки и предложения доступны через прежний опрос уведомлений. Чтобы получать запросы на согласие и напоминания, включите <code>include_payment_actions</code> и отдельно подтвердите доставку каждого сообщения после успешной отправки в Telegram. Автосписание требует подтверждения доставки напоминания.</p>
       <div class="guide-actions">
         <a href="/openapi.json">Схема OpenAPI</a>
         <a href="https://github.com/gitPHhuber/first-step-yookassa/blob/main/README.md">README на GitHub</a>
+        <a href="https://github.com/gitPHhuber/first-step-yookassa/blob/main/examples/native_notifications.md">Доставка уведомлений в боте</a>
         <a href="https://github.com/gitPHhuber/first-step-yookassa/tree/main/atlas">Код сайта и бота «АТЛАС»</a>
       </div>
     </section>
