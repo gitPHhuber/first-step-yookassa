@@ -1123,6 +1123,60 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE tool='create_payment'"), original_creations)
         self.assertEqual(self.model.requests, [])
 
+    def test_receipt_request_opens_the_selected_document_and_can_be_repeated(self):
+        root = self.pay()
+        part = self.pay_next_part(root)
+        operations = self.rows("SELECT id FROM demo_operations WHERE kind='payment'")
+        documents = []
+        for amount, order in ((20_000, root), (100_000, part), (20_000, root)):
+            with self.subTest(amount=amount, request=len(documents)):
+                reply, view = self.read(f"Пришлите чек за {amount} рублей", ("finish", {"intent": "receipt"}))
+                document = view["messages"][-1].get("receipt_document")
+                self.assertIsNotNone(document, "В ответе нужен открываемый документ, одного номера недостаточно")
+                self.assertEqual(document["kind"], "training")
+                self.assertIn("Учебный чек", document["label"])
+                page = self.stand.client.get(document["url"])
+                self.assertEqual(page.status_code, 200)
+                self.assertIn(document["number"], page.text)
+                self.assertEqual(view["messages"][-1]["receipt_order"], order["id"])
+                self.assertIn(f"{amount:,}".replace(",", " ") + " ₽", page.text)
+                self.assertNotIn("Чек отправляется", reply)
+                documents.append(document)
+        self.assertEqual(len(documents), 3)
+        self.assertEqual(documents[0], documents[2])
+        self.assertNotEqual(documents[0]["url"], documents[1]["url"])
+        self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='payment'"), operations)
+        reply, view = self.read("Пришлите чек", ("finish", {"intent": "receipt"}))
+        self.assertIn("Уточните", reply)
+        self.assertNotIn("receipt_document", view["messages"][-1])
+
+    def test_receipt_with_only_a_number_does_not_promise_a_document(self):
+        self.pay()
+        with patch("agent.document_for_order", return_value=None, create=True):
+            reply, view = self.read("пришлите чек", ("finish", {"intent": "receipt"}))
+        self.assertIn("копия чека пока недоступна", reply.lower())
+        self.assertNotIn("receipt_document", view["messages"][-1])
+        self.assertNotIn("Чек отправляется", reply)
+
+    def test_receipt_first_request_reconciles_the_payment_before_issuing_the_document(self):
+        order = self.pay(reconcile=False)
+        self.assertIsNone(order["payment_id"])
+        reply, view = self.read("пришлите чек", ("finish", {"intent": "receipt"}))
+        self.assertIn("20 000 ₽", reply)
+        document = view["messages"][-1].get("receipt_document")
+        self.assertIsNotNone(document)
+        self.assertEqual(self.stand.client.get(document["url"]).status_code, 200)
+
+    def test_receipt_cached_document_is_available_without_the_model(self):
+        self.pay()
+        self.read("пришлите чек", ("finish", {"intent": "receipt"}))
+        self.model.configured = False
+        view = turn(self.stand, self.chat, "Пришлите чек за 20 тысяч рублей")
+        self.assertIn("По сохранённой проверке", view["messages"][-1]["text"])
+        document = view["messages"][-1].get("receipt_document")
+        self.assertIsNotNone(document)
+        self.assertEqual(self.stand.client.get(document["url"]).status_code, 200)
+
     def test_denied_read_does_not_prevent_preparing_a_scoped_refund(self):
         self.pay()
         reply, _ = self.read("Желаю получить деньги обратно за лечение",

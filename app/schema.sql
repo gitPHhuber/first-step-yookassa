@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), shop TEXT NOT NULL,
     offer TEXT NOT NULL, slot TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL,
     created REAL NOT NULL, expires REAL NOT NULL, status TEXT NOT NULL,
-    payment_id TEXT UNIQUE, url TEXT, verified_at REAL, approval_needed TEXT
+    payment_id TEXT UNIQUE, url TEXT, verified_at REAL, approval_needed TEXT, payment_test INTEGER
 );
 CREATE INDEX IF NOT EXISTS order_chat ON orders(chat_id, created);
 CREATE TABLE IF NOT EXISTS bookings (
@@ -76,6 +76,11 @@ CREATE TABLE IF NOT EXISTS refunds (
 CREATE TABLE IF NOT EXISTS receipts (
     id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), refund_id TEXT, status TEXT NOT NULL, number TEXT,
     issued_at REAL
+);
+CREATE TABLE IF NOT EXISTS receipt_documents (
+    receipt_id TEXT PRIMARY KEY REFERENCES receipts(id) ON DELETE CASCADE,
+    source_shop TEXT NOT NULL, payment_id TEXT NOT NULL, payload TEXT NOT NULL,
+    token TEXT UNIQUE
 );
 CREATE TABLE IF NOT EXISTS reminder (
     chat_id TEXT PRIMARY KEY REFERENCES chats(id), due REAL NOT NULL, sent INTEGER NOT NULL DEFAULT 0

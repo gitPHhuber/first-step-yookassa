@@ -23,6 +23,7 @@ from http_policy import DEMO_READ_ONLY, demo_view, public_origin, validate_origi
 from model import Model
 from order_dialog import OrderDialog
 from patient_copy import stage_words
+from receipt_documents import receipt_router
 from recovery import RecoveryWorker
 from refunds import Refunds
 from seller import Scope, seller_router, seller_view
@@ -234,6 +235,7 @@ def app_factory(*, interval: float = 4) -> FastAPI:
     service.dialog = app.state.dialog
     app.state.showroom = showroom
     app.include_router(chat_router(app.state.dialog, showroom, password))
+    app.include_router(receipt_router())
     web_app_tokens = env_dict("TELEGRAM_WEB_APP_TOKENS")
     if buyer_tg_token:
         web_app_tokens["quiet"] = buyer_tg_token

@@ -11,6 +11,7 @@ from uuid import uuid4
 from model import CARD_NUMBER, STEP_PROMPT, Step, function, json_text, recent_messages
 from patient_copy import MODEL_OPENERS, NO_PAYMENT, model_opener, stage_words
 from payments import BANK_REASONS, LIVE_NAMES, MCP_DEADLINE, TOOLS, MCPError, Operation, Receipt
+from receipt_documents import document_for_order
 from sales import TOOL_INFO, date_label
 from service import iso, moscow_day, quote, rub
 from treatment import MONTHS, date_in, plan_view, treatment_quote
@@ -834,8 +835,6 @@ class BuyerTools:
                     reminder = not receipt and (bool(re.search(r"напом|(?:опять|снова)\s+(?:пиш|треб)", text, re.I))
                                                 or self.treatment is not None and self.treatment["follow_sent"] is not None)
                     choice.answer = self.answer(topic, state, reminder=reminder, text=text)
-                    if receipt and choice.answer and "Чек №" in choice.answer:
-                        choice.answer += " Чек отправляется на контакт, указанный при оплате. Если его нет на почте, обратитесь в клинику."
                     if choice.answer:
                         return topic
         except MCPError:
@@ -969,7 +968,7 @@ class BuyerTools:
         error = None if paid else f"Не нашёл подтверждённого платежа {condition}. Нужна дополнительная сверка."
         return paid, error
 
-    def selected_payment_receipt(self, item):
+    def selected_payment_receipt(self, item, state=None):
         # Another part's receipt in findings is not evidence for the selected payment.
         def queried():
             return [(key, cursor) for key, cursor in self.cursors.items()
@@ -984,7 +983,19 @@ class BuyerTools:
                     if receipt.type == "payment" and receipt.payment_id == item.id]
         numbers = sorted({receipt.number for receipt in receipts if receipt.status == "succeeded" and receipt.number})
         if numbers:
-            return "Чек № " + ", ".join(numbers) + f" за оплату {rub(item.amount)}."
+            answer = "Чек № " + ", ".join(numbers) + f" за оплату {rub(item.amount)}."
+            if state is None:
+                return answer
+            order = self.sales.order(self.payments[item.id]["id"])
+            # A duplicate charge can belong to the same order. Never replace its
+            # receipt with the document of the order's originally accepted payment.
+            document = (document_for_order(self.service, self.chat_id, order["id"])
+                        if order["payment_id"] == item.id else None)
+            if document and document["number"] in numbers:
+                state["receipt_delivery"] = {"order_id": order["id"], "number": document["number"]}
+                label = document["label"]
+                return answer + f" Открыть документ можно кнопкой «{label}» под сообщением."
+            return answer + " Копия чека пока недоступна. Запросите её у клиники."
         if any(cursor for _, cursor in queried()):
             return "Проверка чека ещё не закончена."
         if any(receipt.status == "pending" for receipt in receipts):
@@ -1009,15 +1020,24 @@ class BuyerTools:
                 self.remember_payment_query(state, requested, "receipt")
             return "Уточните дату списания." if requested is not None else "Уточните сумму или дату списания."
         lines = ["По сохранённой проверке в кабинете:"]
+        document = None
+        if len(paid) == 1 and state is not None and RECEIPT_REQUEST.search(text):
+            document = document_for_order(self.service, self.chat_id, paid[0]["id"], refresh=False)
+            if document:
+                state["receipt_delivery"] = {"order_id": paid[0]["id"], "number": document["number"]}
         with self.service.store.db() as db:
             for order in paid:
                 receipt = db.execute(
                     "SELECT number FROM receipts WHERE order_id=? AND refund_id IS NULL AND status='succeeded' "
                     "AND number IS NOT NULL ORDER BY issued_at DESC LIMIT 1", (order["id"],),
                 ).fetchone()
-                check = f"Чек № {receipt['number']}." if receipt else "Чек в кабинете пока не найден."
+                number = document["number"] if document else receipt["number"] if receipt else None
+                check = f"Чек № {number}." if number else "Чек в кабинете пока не найден."
                 lines.append(f"Оплата {rub(order['amount'])} была подтверждена. "
                              f"{self.order_purpose(order, order['amount'])} {check}")
+        if len(paid) == 1 and RECEIPT_REQUEST.search(text):
+            lines.append(f"Открыть документ можно кнопкой «{document['label']}» под сообщением." if document
+                         else "Копия чека пока недоступна. Запросите её у клиники.")
         if multiple_payment_question(text) and len(paid) == 2:
             remaining = self.two_part_balance()
             if remaining is not None:
@@ -1139,7 +1159,7 @@ class BuyerTools:
                 if requested is not None:
                     return "Есть несколько оплат на эту сумму. Уточните дату списания, чтобы найти нужный чек."
                 return "В плане несколько подтверждённых оплат. Уточните сумму или дату списания, чтобы найти нужный чек."
-            return self.selected_payment_receipt(paid[0])
+            return self.selected_payment_receipt(paid[0], state)
         if topic == "refund_status":
             values = self.findings.get("get_refunds_list", self.findings.get("get_refund"))
             if values is None:

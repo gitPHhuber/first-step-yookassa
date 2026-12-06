@@ -230,7 +230,7 @@ MIGRATIONS = {
     "receipts": {"issued_at": "REAL"},
     "handoffs": {"reviewed_at": "REAL", "detail": "TEXT"},
     "attempts": {"description": "TEXT", "mandate_id": "INTEGER REFERENCES mandates(id)"},
-    "orders": {"approval_needed": "TEXT"},
+    "orders": {"approval_needed": "TEXT", "payment_test": "INTEGER"},
     "treatment_plans": {"telegram_queued": "REAL", "reason": "TEXT"},
     "buyer_tg_callbacks": {"chat_id": "TEXT REFERENCES chats(id) ON DELETE CASCADE", "notice_id": "TEXT"},
     "clock": {"origin": "REAL"},

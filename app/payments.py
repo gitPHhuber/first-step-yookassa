@@ -93,6 +93,7 @@ class Operation:
     card_last4: str | None
     decline: str | None = None
     captured_at: float | None = None
+    test: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,7 @@ class Receipt:
     payment_id: str | None
     refund_id: str | None
     number: str | None
+    document: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -161,7 +163,9 @@ def normalize_operation(data: dict, kind: str, demo: bool = False) -> Operation:
                 captured_at = stamp.timestamp()
         except (ValueError, OverflowError, OSError):
             pass
-    return Operation(id_, status, amount, currency, description, url, method_id, related_id, last4, decline, captured_at)
+    test = data.get("test")
+    test = test if type(test) is bool else True if demo else None
+    return Operation(id_, status, amount, currency, description, url, method_id, related_id, last4, decline, captured_at, test)
 
 
 def normalize_receipt(data: dict) -> Receipt:
@@ -178,7 +182,33 @@ def normalize_receipt(data: dict) -> Receipt:
             number = str(number)
         if not re.fullmatch(r"[0-9]{1,24}", number):
             raise ValueError
-    return Receipt(ident(data["id"]), status, kind, payment_id, refund_id, number)
+    # Keep only fields needed for a patient copy; never persist the customer,
+    # merchant credentials or arbitrary provider metadata in a public document.
+    document = {"type": kind, "payment_id": payment_id, "refund_id": refund_id,
+                "fiscal_document_number": number}
+    for key in ("fiscal_storage_number", "fiscal_attribute", "registered_at", "fiscal_provider_id",
+                "tax_system_code", "timezone"):
+        value = data.get(key)
+        if (isinstance(value, str) and len(value) <= 128) or type(value) is int:
+            document[key] = value
+    for key, allowed in (
+        ("items", ("description", "quantity", "amount", "vat_code", "payment_mode", "payment_subject", "measure")),
+        ("settlements", ("type", "amount")),
+    ):
+        items = data.get(key)
+        if isinstance(items, list) and len(items) <= 100:
+            document[key] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                kept = {field: item[field] for field in allowed if field in item
+                        and (type(item[field]) in (int, float) or isinstance(item[field], str) and len(item[field]) <= 512)}
+                amount = item.get("amount")
+                if isinstance(amount, dict) and all(isinstance(amount.get(field), str) and len(amount[field]) <= 32
+                                                    for field in ("value", "currency")):
+                    kept["amount"] = {field: amount[field] for field in ("value", "currency")}
+                document[key].append(kept)
+    return Receipt(ident(data["id"]), status, kind, payment_id, refund_id, number, document)
 
 
 class Gateway:

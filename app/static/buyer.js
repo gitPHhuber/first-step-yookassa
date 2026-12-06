@@ -576,6 +576,15 @@ function paymentLink() {
   }
 }
 
+function receiptDocumentLink(receipt) {
+  if (!receipt || !/^\/receipts\/[A-Za-z0-9_-]{32,256}$/.test(receipt.url || "")) return null;
+  const link = node("a", "chip receipt-document-link", receipt.label || "Открыть чек");
+  link.href = receipt.url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
 function paymentRow(link) {
   const fallback = firstPaid() && view.schedule?.find(part => part.status === "pending");
   const part = view.payment_part || fallback || {name: view.plan?.name || "Оплата", amount: view.plan?.now};
@@ -609,7 +618,8 @@ function renderHistory() {
   const list = $("messages");
   const messages = view.messages || [];
   const reset = messageRows.length > messages.length ||
-    messageRows.some(({role, text}, i) => role !== messages[i]?.role || text !== messages[i]?.text);
+    messageRows.some(({role, text, receipt_document}, i) => role !== messages[i]?.role || text !== messages[i]?.text
+      || JSON.stringify(receipt_document) !== JSON.stringify(messages[i]?.receipt_document));
   if (reset) for (const old of messageRows.splice(0)) old.node.remove();
   for (const item of messages.slice(messageRows.length)) {
     const buyer = ["user", "buyer"].includes(item.role);
@@ -621,6 +631,10 @@ function renderHistory() {
         isClinicChat() ? "Помощник клиники" : "Помощник по оплате"));
     }
     row.append(document.createTextNode(item.text));
+    if (!buyer) {
+      const receipt = receiptDocumentLink(item.receipt_document);
+      if (receipt) row.append(receipt);
+    }
     list.append(row);
     messageRows.push({...item, node: row});
   }
@@ -653,6 +667,8 @@ function renderHistory() {
       : receipt.status === "canceled" ? "Чек не зарегистрирован" : "Чек готовится";
     if (!presentation && receipt.number) rowWithIcon(row, "receipt", title + " " + detail, "");
     else rowWithIcon(row, "receipt", title, detail);
+    const documentLink = receiptDocumentLink(receipt.document);
+    if (documentLink) row.append(documentLink);
     return row;
   }));
 
