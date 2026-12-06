@@ -122,7 +122,7 @@ test("a polling failure marks the displayed amount as stale until data returns",
   const amount = page.locator("#show-amount");
   const alert = page.getByRole("alert");
   response = null;
-  await status.waitFor({timeout: 4000});
+  await status.waitFor({timeout: 6000});
   assert.equal(await status.getAttribute("role"), "status");
   assert.equal(await amount.textContent(), "20 000");
   assert.equal(await alert.textContent(), notice);

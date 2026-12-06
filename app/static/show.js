@@ -275,9 +275,16 @@ async function command(action) {
   }
 }
 
+let failedReads = 0;
+
 function update() {
   if (document.hidden || busy || reading || !follow && !preview && !scene?.chat_id) return;
-  reading = request().then(render).catch(() => {
+  reading = request().then(data => {
+    failedReads = 0;
+    render(data);
+  }).catch(() => {
+    // A single slow or dropped poll is retried silently 1,7 seconds later.
+    if (++failedReads < 2) return;
     const status = $("show-sync");
     if (!status.textContent) status.textContent = "Данные не обновились. Показано последнее полученное состояние.";
   }).finally(() => { reading = null; });
