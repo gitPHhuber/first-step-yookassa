@@ -78,3 +78,15 @@
 .jury-steps { margin: 16px 0 20px; padding-left: 22px; display: grid; gap: 14px; max-width: 74ch; }
 .jury-steps li { padding-left: 4px; }
 .jury-steps pre { margin: 8px 0 0; padding: 10px 12px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--soft); font-size: 13px; line-height: 1.45; }
+
+.jury-chats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; align-items: start; }
+.jury figure.jury-chat { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 14px; background: #e7ecea; }
+.jury-chat figcaption { padding: 0 0 2px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.jury-chat figcaption ~ figcaption { margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.jury-chat p { margin: 0; max-width: 92%; padding: 8px 11px; border-radius: 14px; font-size: 14px; line-height: 1.4; }
+.jury-chat .bot { align-self: flex-start; background: #fff; border-bottom-left-radius: 4px; }
+.jury-chat .me { align-self: flex-end; background: #12a394; color: #fff; border-bottom-right-radius: 4px; }
+.jury-chat .keys { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; padding: 0; background: none; }
+.jury-chat .keys span { padding: 6px 10px; border: 1px solid #b9c6c2; border-radius: 9px; background: #f6f8f7; font-size: 13px; }
+@media (max-width: 860px) { .jury-chats { grid-template-columns: minmax(0, 1fr); } }
+.jury-section > h2 + .jury-links { margin-top: 16px; }

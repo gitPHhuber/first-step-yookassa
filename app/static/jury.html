@@ -32,18 +32,33 @@
 
     <section class="jury-section" aria-labelledby="tg-title">
       <h2 id="tg-title">2. Так это выглядит у пациента в Telegram</h2>
-      <div class="jury-gallery jury-gallery-payments">
-        <figure>
-          <a href="jury/telegram-objection.webp"><img src="jury/telegram-objection.webp" width="682" height="285" alt="Ответ помощника на «Дорого» с графиком оплаты по этапам"></a>
-          <figcaption>«Дорого» → рассрочка по этапам</figcaption>
+      <div class="jury-chats">
+        <figure class="jury-chat">
+          <figcaption>Назавтра после консультации помощник пишет сам</figcaption>
+          <p class="bot"><b>Анна, здравствуйте.</b><br>Вчера вы были у нас на консультации, доктор Смирнов составил план: имплантация, <b>340 000 ₽</b>. Что решили?</p>
+          <p class="me">Пока нет</p>
+          <p class="bot">Понимаю. Что останавливает?</p>
+          <p class="me">Дорого</p>
+          <p class="bot">Платить всё сразу не нужно, есть два варианта.<br><b>1. Рассрочка по этапам без процентов:</b> сейчас <b>20 000 ₽</b>, <b>100 000 ₽</b> перед операцией, <b>220 000 ₽</b> перед коронками<br><b>2. Рассрочка от банка на 12–24 месяца:</b> от <b>14 200 ₽</b> в месяц</p>
+          <p class="keys"><span>💳 Начать с 20 000 ₽</span><span>🏦 Рассрочка от банка</span><span>⏳ Подумаю</span></p>
         </figure>
-        <figure>
-          <a href="jury/telegram-repeat.webp"><img src="jury/telegram-repeat.webp" width="464" height="105" alt="Помощник подтвердил, что 20 000 рублей уже оплачены"></a>
-          <figcaption>«Я вроде платил» → помощник проверил: 20 000 ₽ получены</figcaption>
+        <figure class="jury-chat">
+          <figcaption>Пациент молчит: одно предложение клиники со сроком</figcaption>
+          <p class="bot">🎁 Клиника просила передать: скидка 10 % на весь план. План будет стоить <b>306 000 ₽</b> вместо <b>340 000 ₽</b>. Предложение действует 24 часа. Больше предложений не будет.</p>
+          <p class="keys"><span>🎁 Принять предложение</span></p>
+          <figcaption>«Некогда» и «страшно»</figcaption>
+          <p class="me">Нет времени</p>
+          <p class="bot">Хорошо. Когда вам написать?</p>
+          <p class="keys"><span>📅 Через неделю</span><span>📅 Через месяц</span></p>
+          <p class="me">Страшно</p>
+          <p class="bot">Понимаю, вы переживаете. Могу передать врачу ваши вопросы об операции через администратора.</p>
         </figure>
-        <figure>
-          <a href="jury/telegram-receipt.webp"><img src="jury/telegram-receipt.webp" width="464" height="63" alt="Помощник нашёл чек прежней операции"></a>
-          <figcaption>«Пришлите чек» → помощник нашёл чек</figcaption>
+        <figure class="jury-chat">
+          <figcaption>После оплаты помощник сам сверяется с ЮKassa</figcaption>
+          <p class="me">Я вчера вроде платил, а мне опять пишут</p>
+          <p class="bot">Проверил в ЮKassa. <b>20 000 ₽</b> от 6 декабря получены, чек № 2116735779.<br>Сообщение было про следующую оплату, <b>100 000 ₽</b> до 17 декабря.<br>Сегодня платить ничего не нужно.</p>
+          <p class="me">Пришлите чек</p>
+          <p class="bot">🧾 Чек № 2116735779. Чек отправляется на контакт, указанный при оплате. Если его нет на почте, обратитесь в клинику.</p>
         </figure>
       </div>
     </section>
