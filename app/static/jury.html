@@ -18,20 +18,18 @@
 
   <main class="jury">
     <header class="jury-intro">
-      <h1>Пациент сказал «я подумаю» и ушёл. Помощник клиники сам пишет ему и доводит до оплаты</h1>
-      <p>Администратору не нужно перезванивать. Дорого: помощник предложит рассрочку по этапам. Некогда: напомнит. Страшно: передаст вопросы врачу</p>
-      <p>Посмотреть можно за минуту, без входа и без оплаты</p>
+      <h1>Пациент сказал «я подумаю». Помощник клиники сам пишет ему и доводит до оплаты</h1>
+      <p>Смотреть минуту, без входа и без оплаты</p>
+      <div class="jury-links">
+        <a class="btn main" href="/show?demo=1" target="_blank" rel="noopener">1. Открыть живую сцену</a>
+        <a class="btn" href="https://t.me/stom_clinic_demo_bot" target="_blank" rel="noopener">2. Написать боту в Telegram</a>
+        <a class="btn" href="https://github.com/gitPHhuber/first-step-yookassa/blob/main/docs/presentation.pdf" target="_blank" rel="noopener">3. Презентация</a>
+      </div>
+      <p>В сцене: план на 340 000 ₽, рассрочка по этапам, оплата 20 000 ₽ и чек. Кнопка «Лента» внизу показывает обращения к ЮKassa через MCP</p>
     </header>
 
-    <section class="jury-section" aria-labelledby="scene-title">
-      <h2 id="scene-title">1. Живая сцена</h2>
-      <p>План лечения на 340 000 ₽. Помощник предложил рассрочку по этапам, пациентка внесла 20 000 ₽ и получила чек</p>
-      <p>Внизу сцены нажмите «Лента»: там видно, как помощник сам проверяет платежи и чеки в ЮKassa через MCP</p>
-      <a class="btn main" href="/show?demo=1" target="_blank" rel="noopener">Открыть сцену</a>
-    </section>
-
     <section class="jury-section" aria-labelledby="tg-title">
-      <h2 id="tg-title">2. Так это выглядит у пациента в Telegram</h2>
+      <h2 id="tg-title">Так это выглядит у пациента в Telegram</h2>
       <div class="jury-chats">
         <figure class="jury-chat">
           <figcaption>Назавтра после консультации помощник пишет сам</figcaption>
@@ -64,36 +62,17 @@
     </section>
 
     <section class="jury-section" aria-labelledby="connect-title">
-      <h2 id="connect-title">3. Клиника подключается за три шага</h2>
+      <h2 id="connect-title">Клиника подключается за три шага</h2>
       <ol class="jury-steps">
-        <li><strong>Подключить магазин через форму.</strong> Сотрудник добавляет токен MCP ЮKassa и прайс, проверяет предложенные правила и нажимает «Включить помощника». Для работы в Telegram можно подключить бота клиники.</li>
-        <li><strong>Добавить чат на сайт.</strong> После подключения скопируйте «Код для вставки на сайт» и вставьте его в HTML-блок сайта. В готовом iframe уже указан адрес чата вашей клиники.</li>
-        <li><strong>Выдать план из программы клиники.</strong> Сервер CRM передаёт утверждённый план и получает личную ссылку для пациента. Пример для тестового магазина (даты замените на даты лечения):
-          <pre><code>POST /api/plan
-Content-Type: application/json
-X-Seller-Key: &lt;код доступа к кабинету клиники&gt;
-
-{"external_id": "visit-example-01",
- "patient": "Учебный пациент", "doctor": "Учебный врач",
- "service": "Имплантация", "total": 340000, "advance": 20000,
- "require_sandbox": true,
- "stages": [{"name": "Операция", "date": "2027-03-10", "amount": 100000},
-            {"name": "Коронки", "date": "2027-06-10", "amount": 220000}]}</code></pre>
-          Сервер получает <code>201</code> и поле <code>url</code>. Пациенту передают эту ссылку. Для напоминаний через собственный бот клиника отдельно привязывает Telegram пациента и настраивает доставку.</li>
+        <li><strong>Форма.</strong> Токен MCP ЮKassa, прайс и бот клиники</li>
+        <li><strong>Сайт.</strong> Готовый код чата вставляется в страницу</li>
+        <li><strong>Программа клиники.</strong> План уходит одним запросом <code>POST /api/plan</code></li>
       </ol>
       <div class="jury-links">
-        <a class="btn" href="/connect" target="_blank" rel="noopener">Открыть форму подключения</a>
+        <a class="btn" href="/connect" target="_blank" rel="noopener">Форма подключения</a>
         <a class="btn" href="/static/embed-example.html" target="_blank" rel="noopener">Пример чата на сайте</a>
-      </div>
-    </section>
-
-    <section class="jury-section" aria-labelledby="more-title">
-      <h2 id="more-title">4. Остальное</h2>
-      <div class="jury-links">
-        <a class="btn" href="https://github.com/gitPHhuber/first-step-yookassa/blob/main/docs/presentation.pdf">Презентация</a>
-        <a class="btn" href="https://t.me/stom_clinic_demo_bot">Бот клиники в Telegram</a>
-        <a class="btn" href="https://github.com/gitPHhuber/first-step-yookassa">Код на GitHub</a>
-        <a class="btn" href="/static/guide.html#integration">Руководство по подключению</a>
+        <a class="btn" href="/static/guide.html#integration" target="_blank" rel="noopener">Подробно для разработчика</a>
+        <a class="btn" href="https://github.com/gitPHhuber/first-step-yookassa" target="_blank" rel="noopener">Код на GitHub</a>
       </div>
     </section>
   </main>
