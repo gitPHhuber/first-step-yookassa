@@ -18,15 +18,17 @@ from fastapi.responses import FileResponse
 from agent import journal_story
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 
+from clinic_notices import notice_id, reminder_notice
 from config import Money, Rules, Slug, WorkloadMinutes
 from http_policy import demo_view, public_origin, require_admin
+from mandates import details_match, reconfirm_label
 from model import ModelLimit
-from patient_copy import decline_summary
+from patient_copy import consent_text, decline_summary
 from plan_media import MEDIA_ERROR, MEDIA_LIMIT, accepts_plan_media, parse_plan_media
 from sales import BLOCKING, REASONS, REVIEWABLE, TOOL_INFO, handoff_version
 from seller_demo import demo_office
-from service import moscow_day, quote, rub
-from telegram_buyer import START as TELEGRAM_START, TelegramDialog, UNAVAILABLE
+from service import iso, moscow_day, quote, rub
+from telegram_buyer import PAY_BY_LINK, START as TELEGRAM_START, TelegramDialog, UNAVAILABLE
 from telegram_seller import seller_notifications
 from treatment import (
     PHONE, PLAN_CODE, PlanDraft, VisitTime, draft_preview, issue_plan, known_patient, list_plans, native_offer_window,
@@ -464,6 +466,12 @@ class ClinicNotifications(Rules):
     plan_id: Annotated[str, Field(pattern=PLAN_CODE)]
     telegram_chat: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,15}$")]
     require_sandbox: Literal[True] = True
+    include_payment_actions: bool = Field(default=False, strict=True)
+
+
+class ClinicNotificationAck(ClinicNotifications):
+    event_id: Annotated[str, Field(pattern=r"^(consent|reminder):[a-f0-9]{64}$")]
+    telegram_message_id: Annotated[int, Field(strict=True, gt=0, lt=2**63 - 1)]
 
 
 class ClinicTelegramTurn(Rules):
@@ -609,7 +617,7 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         shop = clinic_shop(request)
         return {"shop": shop.id, "sandbox": clinic_sandbox(shop), "clinic_followup": True,
                 "verified_telegram_chat": True, "clinic_web_chat": True, "native_telegram": True,
-                "native_notifications": True}
+                "native_notifications": True, "native_notification_ack": True}
 
     def clinic_bound_plan(db, shop, code, telegram):
         row = db.execute(
@@ -625,6 +633,61 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             raise HTTPException(404, "План не найден")
         return row
 
+    def clinic_payment_actions(db, shop, plan, state, now):
+        """Produce only current payment notices. Fetching a notice is not delivery."""
+        if (plan["chat_id"] is None or state.get("contact_opt_out") or state.get("closed")
+                or state.get("training") or not json.loads(plan["draft"]).get("clinic_native_telegram")):
+            return [], []
+        sales = service.dialog.orders.sales
+        root = sales.root(plan["chat_id"])
+        schedule = sales._plan(root["id"]) if root else None
+        if (not root or root["verified_at"] is None or root["verified_at"] > now or not schedule
+                or schedule["status"] != "active" or not sales._booked(root["id"])
+                or sales._blocked(plan["chat_id"]) or not sales.terms_match(schedule, shop)):
+            return [], []
+        events, actions = [], []
+
+        def button(event, label, turn):
+            encoded = json.dumps(turn, ensure_ascii=False, sort_keys=True)
+            code = hashlib.sha256(f"{event['id']}:{encoded}".encode()).hexdigest()[:32]
+            actions.append((code, shop.id, int(plan["telegram_chat"]), encoded, plan["chat_id"], event["id"]))
+            return {"text": label, "callback": code}
+
+        rows = sales._plan_mandates(db, root["id"])
+        pending = [m for m in rows if m["status"] == "pending"]
+        if (pending and all(m["due"] > now for m in pending) and schedule["first_mode"] == "first_save"
+                and schedule["automatic"] and not schedule["auto_disabled"]
+                and schedule["method_id"] and schedule["card_last4"]
+                and all(details_match(m, sales._part(m["part_id"]), sales.order(m["part_id"]), schedule) for m in pending)):
+            values = [dict(m, due=iso(m["due"]), requires_reply=m["amount"] >= shop.large_payment_rub) for m in pending]
+            source = json.dumps([dict(m) for m in pending], sort_keys=True)
+            event = {"id": notice_id(shop.id, plan["code"], "consent", source), "kind": "consent",
+                     "text": consent_text(values)}
+            event["buttons"] = [
+                [button(event, "Да, списывайте по плану", {"op": "send", "text": "Да",
+                                                         "mandate_ids": [m["id"] for m in pending]})],
+                [button(event, "Буду платить по ссылке", {"op": "send", "text": PAY_BY_LINK})],
+            ]
+            events.append(event)
+        part = next((p for p in sales.parts(root["id"]) if p["verified_at"] is None), None)
+        if part and part["reminded"] and part["reminded_at"] is not None and part["reminded_at"] <= now < part["due"]:
+            mandate = sales._active_mandate(part["id"])
+            event, automatic = reminder_notice(plan, state, part, mandate)
+            if event:
+                event["buttons"] = []
+                if automatic:
+                    if mandate["amount"] >= shop.large_payment_rub:
+                        turn = {"op": "reconfirm", "text": reconfirm_label(mandate), "mandate_ids": [mandate["id"]]}
+                    else:
+                        turn = {"op": "send", "text": "Хорошо"}
+                    event["buttons"].append([button(event, "Хорошо", turn)])
+                    if not part["moved"] and sales._movable(part, shop):
+                        event["buttons"].append([button(event, "Перенести", {"op": "send", "text": "Перенесите списание"})])
+                if mandate and schedule["automatic"] and not schedule["auto_disabled"]:
+                    event["buttons"].append([button(event, "Отключить списания", {"op": "send", "text": "стоп"})])
+                events.append(event)
+        return events, actions
+
     @routes.post("/api/clinic-integration/notifications")
     def clinic_notifications(data: ClinicNotifications, request: Request):
         shop = clinic_shop(request)
@@ -637,9 +700,10 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
             digest = hashlib.sha256(f"{shop.id}:{data.plan_id}:{kind}:{source}".encode()).hexdigest()
             return {"id": f"{kind}:{digest}", "kind": kind, "text": text}
 
-        with store.lock, store.db() as db:
+        with store.lock, store.db(write=data.include_payment_actions) as db:
             # Keep ownership, receipt rows, and cancellation flags in one read snapshot.
-            db.execute("BEGIN")
+            if not data.include_payment_actions:
+                db.execute("BEGIN")
             plan = clinic_bound_plan(db, shop, data.plan_id, data.telegram_chat)
             draft = json.loads(plan["draft"])
             if not draft.get("clinic_native_telegram") or draft.get("demo"):
@@ -696,7 +760,51 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
                 ))
                 if saved and not re.search(r"https?://|www\.|t\.me/", proposal["text"], re.I):
                     events.append(event("offer", "single", proposal["text"]))
+            if data.include_payment_actions:
+                extra, actions = clinic_payment_actions(db, shop, plan, state, now)
+                events.extend(extra)
+                if actions:
+                    # A web checkout can precede the first turn in the clinic bot.
+                    # Do not replace a different current plan until its own notice is clicked.
+                    db.execute("INSERT OR IGNORE INTO buyer_tg_chats(shop,telegram_chat,chat_id) VALUES(?,?,?)",
+                               (shop.id, int(data.telegram_chat), plan["chat_id"]))
+                    db.executemany(
+                        "INSERT OR IGNORE INTO buyer_tg_callbacks(code,shop,telegram_chat,turn,chat_id,notice_id) "
+                        "VALUES(?,?,?,?,?,?)", actions,
+                    )
             return {"events": events}
+
+    @routes.post("/api/clinic-integration/notifications/ack")
+    def clinic_notification_ack(data: ClinicNotificationAck, request: Request):
+        shop = clinic_shop(request)
+        if data.expected_shop != shop.id:
+            raise HTTPException(404, "План не найден")
+        if not clinic_sandbox(shop):
+            raise HTTPException(409, "Для интеграции нужен тестовый магазин")
+        with store.lock, store.db(write=True) as db:
+            plan = clinic_bound_plan(db, shop, data.plan_id, data.telegram_chat)
+            draft = json.loads(plan["draft"])
+            if not draft.get("clinic_native_telegram") or draft.get("demo"):
+                raise HTTPException(404, "План не найден")
+            delivered = db.execute(
+                "SELECT telegram_message_id FROM clinic_notification_deliveries "
+                "WHERE event_id=? AND plan_code=? AND telegram_chat=?",
+                (data.event_id, data.plan_id, data.telegram_chat),
+            ).fetchone()
+            if delivered:
+                if delivered["telegram_message_id"] != data.telegram_message_id:
+                    raise HTTPException(409, "Доставка уже подтверждена другим сообщением")
+                return {"delivered": True}
+            chat = db.execute("SELECT state FROM chats WHERE id=? AND shop=?", (plan["chat_id"], shop.id)).fetchone()
+            state = json.loads(chat["state"]) if chat else {}
+            with service.chat_time(plan["chat_id"]):
+                now = service.now()
+                events, _ = clinic_payment_actions(db, shop, plan, state, now)
+            if data.event_id not in {e["id"] for e in events}:
+                raise HTTPException(409, "Уведомление устарело. Получите актуальное состояние")
+            db.execute("INSERT INTO clinic_notification_deliveries VALUES(?,?,?,?,?)",
+                       (data.event_id, data.plan_id, data.telegram_chat, now, data.telegram_message_id))
+            return {"delivered": True}
 
     @routes.post("/api/clinic-integration/web-chat")
     def clinic_web_chat(data: ClinicWebChat, request: Request):
@@ -740,6 +848,7 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
                 selected = db.execute("SELECT chat_id FROM buyer_tg_chats WHERE shop=? AND telegram_chat=?",
                                       (shop.id, telegram)).fetchone()
                 bind_text = data.text is not None and (selected is None or data.select_plan)
+                notice_action = False
                 # An update ID belongs to this clinic and Telegram user, even across their different plans.
                 receipts = db.execute(receipt_query, receipt_args).fetchall()
                 if receipts:
@@ -751,16 +860,25 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
                     if not selected or selected["chat_id"] != plan["chat_id"]:
                         raise HTTPException(409, UNAVAILABLE)
                     return receipt["response"]
-                if not opening and not bind_text and (not selected or selected["chat_id"] != plan["chat_id"]):
-                    raise HTTPException(409, UNAVAILABLE)
                 if data.callback is not None:
                     action = db.execute(
-                        "SELECT turn FROM buyer_tg_callbacks WHERE code=? AND shop=? AND telegram_chat=? "
+                        "SELECT turn,notice_id FROM buyer_tg_callbacks WHERE code=? AND shop=? AND telegram_chat=? "
                         "AND chat_id=? AND message_id IS NULL",
                         (data.callback, shop.id, telegram, plan["chat_id"]),
                     ).fetchone()
                     if action is None or json.loads(action["turn"])["op"] in {"demo_plan", "demo_tomorrow", "preview"}:
                         raise HTTPException(409, UNAVAILABLE)
+                    if action["notice_id"]:
+                        state = json.loads(db.execute("SELECT state FROM chats WHERE id=?", (plan["chat_id"],)).fetchone()[0])
+                        with service.chat_time(plan["chat_id"]):
+                            notices, _ = clinic_payment_actions(db, shop, plan, state, service.now())
+                        if action["notice_id"] not in {notice["id"] for notice in notices}:
+                            raise HTTPException(409, UNAVAILABLE)
+                        notice_action = True
+                if not opening and not bind_text and not notice_action and (
+                    not selected or selected["chat_id"] != plan["chat_id"]
+                ):
+                    raise HTTPException(409, UNAVAILABLE)
             bot = TelegramDialog(service.dialog, shop.id, public_origin(request), native=True)
             chat_id = plan["chat_id"]
             if chat_id is None:
