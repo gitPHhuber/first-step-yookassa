@@ -28,7 +28,7 @@
       <div class="show-title">
         <b>Первый шаг</b>
         <span>клиника доктора Смирнова</span>
-        <time id="today" aria-label="Дата стенда"></time>
+        <time id="today" aria-label="Дата сценария"></time>
         <span class="show-environment">Учебный стенд</span>
       </div>
       <p class="show-step">Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату</p>
@@ -80,8 +80,14 @@
     <section id="screen" aria-label="Телефон пациента">
       <iframe id="buyer" title="Чат пациента"></iframe>
       <section id="telegram-mirror" class="app is-presentation" aria-label="Разговор в Telegram" hidden>
-        <header class="shop"><h2 class="h2" id="mirror-title">Telegram</h2></header>
-        <div class="chat"><ol class="chat-history" id="mirror-messages" aria-label="Сообщения"></ol></div>
+        <header class="shop"><div>
+          <h2 class="h2" id="mirror-title">История разговора</h2>
+          <p class="small" id="mirror-context" hidden>«Вчера» и «завтра» относятся к дню отправки сообщения.</p>
+        </div></header>
+        <div class="chat">
+          <ol class="chat-history" id="mirror-messages" aria-label="Сообщения"></ol>
+          <aside class="small" id="mirror-receipts" aria-label="Чеки по этому плану" hidden></aside>
+        </div>
       </section>
       <section id="confirmed-plan" class="app is-presentation" hidden>
         <header class="shop"><h2 class="h2">План лечения</h2></header>

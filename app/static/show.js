@@ -160,7 +160,7 @@ function renderControls() {
 
 function renderMirror(data) {
   const username = data.telegram_username;
-  $("mirror-title").textContent = preview ? "Разговор с пациентом" : username ? "Telegram · @" + username : "Telegram";
+  $("mirror-title").textContent = preview ? "История разговора" : username ? "Telegram · @" + username : "Telegram";
   const qr = $("telegram-qr");
   const url = data.telegram_url || (username ? "https://t.me/" + username : "");
   if (url && (!qr.firstChild || qr.href !== url)) {
@@ -168,14 +168,40 @@ function renderMirror(data) {
     qr.replaceChildren(shareQr(qr.href, "QR-код Telegram-бота"));
   }
   qr.hidden = !url;
-  const messages = [...(data.view?.messages || [])];
-  const receipts = (data.view?.receipts || []).filter(item => item.status === "succeeded" && item.number);
-  if (receipts.length) messages.push({role: "assistant", text: "Чеки: " + receipts.map(item => item.number).join(", ")});
-  const key = JSON.stringify([data.chat_id, messages]);
+  const messages = data.view?.messages || [];
+  const receipts = [...new Set((data.view?.receipts || [])
+    .filter(item => item.status === "succeeded" && item.number).map(item => String(item.number)))];
+  const key = JSON.stringify([data.chat_id, messages, receipts]);
   if (key === lastMirror) return;
   lastMirror = key;
+  $("mirror-context").hidden = !messages.some(message =>
+    /(?:^|[^\p{L}])(?:вчера|завтра)(?=$|[^\p{L}])/iu.test(message.text));
   const list = $("mirror-messages");
-  list.replaceChildren(...messages.map(message => el("li", "msg" + (message.role === "user" ? " me" : ""), message.text)));
+  let previousUser = "";
+  list.replaceChildren(...messages.map(message => {
+    const item = el("li", "msg" + (message.role === "user" ? " me" : ""));
+    if (message.role === "user") {
+      // Explain repeated sends without changing the conversation or matching different amounts.
+      const normalized = message.text.toLocaleLowerCase("ru-RU").replace(/\s+/gu, " ").trim()
+        .replace(/[.!?,;:…]+$/u, "").trim();
+      if (normalized && normalized === previousUser) {
+        item.append(el("small", "small", "Пациент повторил сообщение"), el("br"));
+      }
+      previousUser = normalized;
+    }
+    item.append(el("span", "message-text", message.text));
+    return item;
+  }));
+  const extraReceipts = receipts.filter(number => {
+    const escaped = number.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const mention = new RegExp("(?:^|[^\\p{L}])(?:чек(?:и)?|квитанци[яи])\\s*[№:]?\\s*" +
+      "(?:[^\\s,]+,\\s*)*" + escaped + "(?=$|[^\\p{L}\\p{N}_])", "iu");
+    return !messages.some(message => message.role === "assistant" && mention.test(message.text));
+  });
+  const summary = $("mirror-receipts");
+  summary.hidden = !extraReceipts.length;
+  summary.textContent = extraReceipts.length
+    ? "Чеки по этому плану: " + extraReceipts.map(number => "№ " + number).join(", ") : "";
   list.parentElement.scrollTop = list.parentElement.scrollHeight;
 }
 
@@ -198,7 +224,8 @@ function render(data) {
   document.querySelector(".show-environment").textContent = preview ? "Гостевой просмотр"
     : data.live ? "Тестовый магазин ЮKassa" : "Учебный стенд";
   $("today").dateTime = data.date;
-  $("today").textContent = formatDay(data.date, calendar);
+  $("today").setAttribute("aria-label", follow ? "Дата чата" : "Дата сценария");
+  $("today").textContent = (follow ? "Дата чата: " : "Дата сценария: ") + formatDay(data.date, calendar);
   $("telegram-mirror").hidden = !follow && (!preview || Boolean(data.opening));
   buyer.hidden = follow || preview || Boolean(data.opening);
   renderOpening(data.opening);
