@@ -12,13 +12,13 @@ const follow = !preview && query.get("follow") === "tg";
 const PH = {vw: 390, vh: 859, m: "matrix3d(0.882051,0,0,0,0,0.882421,0,0,0,0,1,0,141,58,0,1)", out: [500, 418]};
 const SVG = "http://www.w3.org/2000/svg";
 const screen = $("screen");
-screen.style.width = PH.vw + "px";
-screen.style.height = PH.vh + "px";
-screen.style.transform = PH.m;
+screen.style.setProperty("--phone-width", PH.vw + "px");
+screen.style.setProperty("--phone-height", PH.vh + "px");
+screen.style.setProperty("--phone-transform", PH.m);
 
 function fit() {
   const scale = Math.min(innerWidth / 1600, innerHeight / 900);
-  $("stage").style.transform = "translate(-50%, -50%) scale(" + scale + ")";
+  $("stage").style.setProperty("--stage-scale", scale);
 }
 window.addEventListener("resize", fit);
 fit();

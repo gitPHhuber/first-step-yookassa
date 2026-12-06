@@ -5,15 +5,19 @@ html:has(body.show), .show { height: 100%; margin: 0; overflow: hidden; backgrou
 .show-loading p { color: var(--mist); }
 .photo-stage {
   position: absolute; left: 50%; top: 50%; width: 1600px; height: 900px;
+  transform: translate(-50%, -50%) scale(var(--stage-scale, 1));
   overflow: hidden; isolation: isolate; background: var(--surface);
 }
-#screen { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: var(--paper); }
+#screen {
+  position: absolute; left: 0; top: 0; width: var(--phone-width); height: var(--phone-height);
+  transform: var(--phone-transform); transform-origin: 0 0; overflow: hidden; background: var(--paper);
+}
 #screen iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 #screen .app { height: 100%; color: var(--ink); }
 #plan-fields { display: grid; grid-template-columns: auto 1fr; gap: 12px; }
 #plan-fields dt { color: var(--ink-2); }
 #plan-fields dd { margin: 0; }
-.stage-photo, .stage-veil { position: absolute; inset: 0; pointer-events: none; }
+.stage-photo, .stage-veil { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .stage-photo { width: 100%; height: 100%; object-fit: cover; mix-blend-mode: multiply; }
 .stage-veil {
   background: linear-gradient(90deg, transparent 34%, color-mix(in srgb, var(--deep) 46%, transparent) 62%,
@@ -23,7 +27,7 @@ html:has(body.show), .show { height: 100%; margin: 0; overflow: hidden; backgrou
 }
 .show-header, .tell { position: absolute; right: 56px; }
 .show-header {
-  top: 12px; left: 56px; z-index: 2; display: flex; align-items: center;
+  top: 12px; left: 56px; z-index: 3; display: flex; align-items: center;
   justify-content: space-between; gap: 24px; font-size: 20px; color: var(--mist); white-space: nowrap;
 }
 .show-title, .show-actions { display: flex; align-items: center; gap: 20px; }
@@ -52,10 +56,10 @@ html:has(body.show), .show { height: 100%; margin: 0; overflow: hidden; backgrou
 #telegram-qr svg { display: block; width: 100px; height: 100px; }
 .show-header :focus-visible, .action-line:focus-visible { outline-color: var(--mist); }
 .show-error {
-  position: absolute; z-index: 3; right: 0; top: 0; max-width: 90%; margin: 0;
-  padding: 10px 16px; border-radius: 14px; background: var(--stop-wash); color: var(--ink); font-size: 20px;
+  position: absolute; right: 0; bottom: calc(100% + 6px); max-width: 90%; margin: 0;
+  padding: 7px 16px; border-radius: 14px; background: var(--stop-wash); color: var(--ink); font-size: 18px;
 }
-.tell { top: 137px; left: 640px; }
+.tell { top: 137px; left: 640px; z-index: 2; }
 .headline {
   margin: 0; color: var(--paper);
   font: 300 50px/1.08 var(--display); letter-spacing: -.035em; overflow-wrap: anywhere;
@@ -81,7 +85,7 @@ html:has(body.show), .show { height: 100%; margin: 0; overflow: hidden; backgrou
 #latest-tools code { color: var(--light); font: 400 20px/1.3 var(--mono); }
 .source { color: var(--light); font-size: 19px; text-underline-offset: 3px; }
 .money-path { pointer-events: none; }
-.route, .route-stops { position: absolute; inset: 0; width: 1600px; height: 900px; }
+.route, .route-stops { position: absolute; inset: 0; z-index: 2; width: 1600px; height: 900px; }
 .route { fill: none; }
 .route-base { stroke: color-mix(in srgb, var(--paper) 35%, transparent); stroke-width: 1.4; }
 .route-paid { stroke: var(--light); stroke-width: 2; stroke-linecap: round; }
@@ -115,3 +119,45 @@ html:has(body.show), .show { height: 100%; margin: 0; overflow: hidden; backgrou
 .show-panel .event-cost { display: block; color: var(--ink-2); font-size: 13px; text-align: right; }
 .show-panel code { color: var(--teal-ink); overflow-wrap: anywhere; }
 .show-panel .is-error code { color: var(--stop); }
+
+@media (max-width: 760px) {
+  html:has(body.show), .show { height: auto; overflow: visible; }
+  .photo-stage {
+    position: relative; inset: auto; width: auto; height: auto; min-height: 100dvh;
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-content: start;
+    padding: 16px; transform: none; background: var(--deep);
+  }
+  .stage-photo, .stage-veil, .route { display: none; }
+  .show-header, .tell, .show-step, .show-error, .route-stops { position: static; }
+  .show-header {
+    flex-direction: column; align-items: stretch; gap: 12px; font-size: 16px; white-space: normal;
+  }
+  .show-title, .show-actions { flex-wrap: wrap; gap: 4px 12px; }
+  .show-title b { font-size: 20px; }
+  .show-step { margin: 0; font-size: 15px; line-height: 1.4; }
+  .show-link, .show .show-header .btn {
+    min-width: 44px; min-height: 44px; display: inline-flex; align-items: center;
+    justify-content: center; padding: 8px; font-size: 16px;
+  }
+  .show .show-header .btn { padding-inline: 12px; }
+  .show-more { position: static; }
+  .more-actions { inset: auto 0 auto 0; width: max-content; max-width: 100%; margin-top: 8px; }
+  .show-error { max-width: none; margin: 0 0 12px; padding: 10px 16px; font-size: 15px; }
+  .headline { font-size: clamp(28px, 7vw, 42px); }
+  .show-sum { margin-left: 0; font-size: clamp(42px, 13vw, 84px); white-space: normal; }
+  .show-caption, .show-total, .action-line, #latest-tools code { font-size: 16px; }
+  .action-line { min-height: 44px; align-items: center; margin-top: 12px; }
+  #latest-tools { flex-wrap: wrap; }
+  .route-stops { display: grid; gap: 12px; width: auto; height: auto; }
+  .route-stops .stop {
+    position: static; width: auto; padding: 12px; border: 1px solid rgb(255 255 255 / 22%);
+    border-radius: 14px; text-align: left; transform: none;
+  }
+  .route-stops b { font-size: 24px; }
+  .route-stops span { font-size: 15px; }
+  #screen {
+    position: relative; inset: auto; width: 100%; height: clamp(360px, 65dvh, 640px);
+    border-radius: 16px; transform: none;
+  }
+  #plan-fields { grid-template-columns: auto minmax(0, 1fr); overflow-wrap: anywhere; }
+}
