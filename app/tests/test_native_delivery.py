@@ -110,7 +110,8 @@ class NativeDeliveryTests(unittest.TestCase):
         self.prepare()
         event = self.notice("reminder")
         self.assertIn("100 000 ₽", event["text"])
-        self.assertIn("спишу", event["text"])
+        self.assertIn("списать", event["text"])
+        self.assertIn("Если автоматическая оплата недоступна", event["text"])
         self.assertEqual(self.notice("reminder"), event)
         order, plan, part = self.worker.order(self.part), self.worker._plan(self.root), self.worker._part(self.part)
         mandate = self.worker._active_mandate(self.part)
@@ -157,7 +158,7 @@ class NativeDeliveryTests(unittest.TestCase):
         self.worker.tick(self.chat)
         updated = self.notice("reminder")
         self.assertNotEqual(updated["id"], old["id"])
-        self.assertIn("спишу", updated["text"])
+        self.assertIn("списать", updated["text"])
         order, plan, part = self.worker.order(self.part), self.worker._plan(self.root), self.worker._part(self.part)
         shop, mandate = self.stand.service.shops["quiet"], self.worker._active_mandate(self.part)
         self.assertFalse(self.worker._can_auto(order, plan, part, shop, self.due, mandate))
@@ -268,6 +269,9 @@ class NativeDeliveryTests(unittest.TestCase):
             db.execute("UPDATE buyer_tg_chats SET chat_id=? WHERE shop='quiet' AND telegram_chat=42", (other,))
         self.native(5, callback=callback)
         self.assertTrue(self.worker._plan(self.root)["auto_disabled"])
+        with self.store.db() as db:
+            state = json.loads(db.execute("SELECT state FROM chats WHERE id=?", (self.chat,)).fetchone()[0])
+        self.assertFalse(state.get("contact_opt_out"))
         clock(self.stand, self.due)
         self.worker.tick(self.chat)
         attempt = self.worker.attempt(self.part)
@@ -275,6 +279,11 @@ class NativeDeliveryTests(unittest.TestCase):
         with self.store.db() as db:
             other_state = json.loads(db.execute("SELECT state FROM chats WHERE id=?", (other,)).fetchone()[0])
         self.assertFalse(other_state.get("contact_opt_out"))
+        self.assertIsNotNone(self.worker.payment_url(self.part))
+        self.assertEqual(self.client.post(self.worker.payment_url(self.part), data={"card": "4444"}).status_code, 303)
+        self.worker.check(self.part)
+        self.worker.check_receipts(self.part)
+        self.assertTrue(any(e["kind"] == "receipt" and "100 000 ₽" in e["text"] for e in self.events()))
 
 
 if __name__ == "__main__":
