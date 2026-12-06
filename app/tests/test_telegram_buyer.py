@@ -437,7 +437,7 @@ class BuyerTelegramTests(unittest.TestCase):
             stand.app.state.sales.tick(chat)
             before = len(fake.sent)
             bot.notify()
-            self.assertEqual(sum("Завтра должно пройти списание" in message["text"] for message in fake.sent[before:]), 1)
+            self.assertEqual(sum("должно пройти списание" in message["text"] for message in fake.sent[before:]), 1)
             turn(callback=callback(fake.sent[-1:], "Да, списать 100 000 ₽ 7 марта"))
             due = stand.app.state.sales.parts(view["order_id"])[0]["due"]
             stand.app.state.showroom.live = True

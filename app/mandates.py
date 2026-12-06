@@ -387,16 +387,17 @@ class AutoWorker(Worker):
         when = "Через минуту" if shop.demo_minutes else (
             "Завтра" if moscow_day(now) < moscow_day(part["due"]) else "Сегодня"
         )
+        if not shop.demo_minutes:
+            # Anchor "завтра" to a date: the chat history is read later, on another scenario day.
+            when = f"{when}, {date_label(moscow_day(part['due']))},"
         with self.store.db() as db:
             root = db.execute(
                 "SELECT o.offer,COALESCE(json_extract(p.draft,'$.clinic_native_telegram'),0) AS native "
                 "FROM orders o LEFT JOIN treatment_plans p ON p.chat_id=o.chat_id WHERE o.id=?", (plan["id"],),
             ).fetchone()
         if json.loads(root["offer"]).get("treatment"):
-            due = date_label(moscow_day(part["due"]))
             before = stage_words(service_name(part["name"]))[1]
             card = card_reference(mandate["card_last4"], "•")
-            when = f"{when}, {due}," if not shop.demo_minutes else when
             if part["stage_confirmed"]:
                 action = "подтвердите оплату кнопкой «Хорошо»" if order["amount"] >= shop.large_payment_rub else None
                 verb = "могу списать" if action or root["native"] else "спишу"

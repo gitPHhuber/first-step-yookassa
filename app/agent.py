@@ -1222,7 +1222,7 @@ class BuyerTools:
     def reminder_answer(self, item):
         order = self.checked_orders.get(item.id) or self.payments[item.id]
         stamp = item.captured_at or order["verified_at"]
-        prefix = "" if item.captured_at is not None else "сверено "
+        prefix = "" if item.captured_at is not None else "оплачено "
         day = f" · {prefix}{date_label(moscow_day(stamp))}" if stamp is not None else ""
         with self.service.store.db(write=True) as db:
             db.execute("DELETE FROM reminder WHERE chat_id=? AND sent=0", (self.chat_id,))
