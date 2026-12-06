@@ -76,7 +76,7 @@
 }
 
 .jury-steps { margin: 16px 0 20px; padding-left: 22px; display: grid; gap: 14px; max-width: 74ch; }
-.jury-steps li { padding-left: 4px; }
+.jury-steps li { min-width: 0; padding-left: 4px; }
 .jury-steps pre { margin: 8px 0 0; padding: 10px 12px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--soft); font-size: 13px; line-height: 1.45; }
 
 .jury-chats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; align-items: start; }
