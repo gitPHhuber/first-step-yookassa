@@ -1,3 +1,4 @@
+import os
 import unittest
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -31,6 +32,26 @@ class ClinicNameTests(unittest.TestCase):
                 service = Service(Store(Path(directory) / "clinic.sqlite3"), demo=True)
                 service.initialize()
                 self.assertEqual(service.shops["quiet"].name, original["quiet"].name)
+
+    def test_unset_override_keeps_configured_name(self):
+        original = load_shops(HERE / "shops")
+        with patch.dict(os.environ, {"YOOKASSA_MCP_SHOP": "quiet"}):
+            os.environ.pop("PRIMARY_CLINIC_NAME", None)
+            with TemporaryDirectory() as directory:
+                service = Service(Store(Path(directory) / "clinic.sqlite3"), demo=True)
+                service.initialize()
+                self.assertEqual(service.shops["quiet"].name, original["quiet"].name)
+
+    def test_optional_override_allows_startup_without_a_connected_shop(self):
+        for name in (None, "", "   "):
+            env = {"YOOKASSA_MCP_TOKEN": "", "YOOKASSA_MCP_TOKENS": "{}"}
+            if name is not None:
+                env["PRIMARY_CLINIC_NAME"] = name
+            with self.subTest(name=name), patch.dict(os.environ, env, clear=True):
+                with TemporaryDirectory() as directory:
+                    service = Service(Store(Path(directory) / "clinic.sqlite3"), demo=False)
+                    service.initialize()
+                    self.assertEqual(service.shops, {})
 
     def test_invalid_name_or_unavailable_shop_fails_at_startup(self):
         for shop, name in (("quiet", "а" * 101), ("missing", "АТЛАС")):
