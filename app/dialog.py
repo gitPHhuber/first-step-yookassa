@@ -643,13 +643,17 @@ class Dialog:
             card = CARD.search(display)
             cleaned = CARD.sub("[скрыто]", display)
             previous = state["history"]
+            state.pop("receipt_delivery", None)
             if card:
                 reply = "Пожалуйста, не отправляйте реквизиты карты. Их можно вводить только на странице оплаты."
             else:
                 reply = self.reply(chat, shop, state, turn, folded(turn.text), button=button or turn.op == "pay")
             _, _, persisted = self.chat(chat_id)
             concurrent = persisted["history"][len(previous):]
-            previous.extend(({"role": "user", "text": cleaned, "op": turn.op}, {"role": "assistant", "text": reply}))
+            answer = {"role": "assistant", "text": reply}
+            if receipt := state.pop("receipt_delivery", None):
+                answer.update(receipt_order=receipt["order_id"], receipt_number=receipt["number"])
+            previous.extend(({"role": "user", "text": cleaned, "op": turn.op}, answer))
             previous.extend(concurrent)
             state["last_patient_at"] = self.service.now()
             with self.store.db(write=True) as db:

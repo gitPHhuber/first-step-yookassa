@@ -280,22 +280,40 @@ def validate_draft(shop, draft, now):
         raise ValueError(plan["reason"])
 
 
+def with_inferred_advance(shop, draft):
+    if draft.advance is not None or not draft.stages or any(stage.amount is None for stage in draft.stages):
+        return draft
+    standard = quote(shop, shop.default_stage)
+    advance = max(1, (draft.total * standard["minimum"] + standard["total"] // 2) // standard["total"])
+    first, *remaining = draft.stages
+    if sum(stage.amount for stage in draft.stages) != draft.total or first.amount < advance:
+        raise ValueError("Суммы этапов должны давать итог и покрывать аванс на первом этапе.")
+    first = first.model_copy(update={"amount": first.amount - advance})
+    return draft.model_copy(update={"advance": advance, "stages": [first, *remaining]})
+
+
 def issue_plan(service, shop_id, draft, *, code=None, telegram_chat=None, demo=False, request_digest=None):
     shop = service.shops[shop_id]
     now = service.now()
-    data = draft.model_dump(mode="json", exclude={"usage_ref"}, exclude_none=True)
-    if demo:
-        data["demo"] = True
     if code is None:
         code = token_urlsafe(24)
     elif not re.fullmatch(PLAN_CODE, code):
         raise ValueError("Код подтверждения недоступен.")
     with service.store.db(write=True) as db:
         if request_digest is not None:
-            existing = db.execute("SELECT code FROM clinic_plan_requests WHERE shop=? AND digest=?",
-                                  (shop_id, request_digest)).fetchone()
+            existing = db.execute(
+                """SELECT p.* FROM clinic_plan_requests r JOIN treatment_plans p
+                   ON p.code=r.code AND p.shop=r.shop WHERE r.shop=? AND r.digest=?""",
+                (shop_id, request_digest),
+            ).fetchone()
             if existing:
-                code = existing["code"]
+                if telegram_chat is not None and existing["telegram_chat"] != telegram_chat:
+                    raise ValueError("Код подтверждения недоступен.")
+                return plan_view(existing, shop, now, seller=True)
+            draft = with_inferred_advance(shop, draft)
+        data = draft.model_dump(mode="json", exclude={"usage_ref"}, exclude_none=True)
+        if demo:
+            data["demo"] = True
         row = db.execute("SELECT * FROM treatment_plans WHERE code=?", (code,)).fetchone()
         if row:
             if (row["shop"] != shop.id or json.loads(row["draft"]) != data

@@ -222,13 +222,14 @@ function showDraft(result, token) {
   byId("draft-identity").textContent = `${result.rules.name} · ${result.rules.kind}`;
   renderRules(result.rules);
   byId("connect-other").open = false;
+  byId("draft-rules").open = true;
   draftControls(result);
-  confirmButton.focus({preventScroll: true});
+  byId("draft-heading").focus();
 }
 
 function showEditor() {
   draft = null;
-  fields.token.placeholder = "Ключ проверен. Вставьте новый для замены";
+  fields.token.placeholder = "Токен проверен. Вставьте новый для замены";
   showCapabilities({});
   draftControls(null);
   fields.terms.focus();
@@ -356,7 +357,9 @@ function readyPreview(result) {
 
 function readyBot(result) {
   const bot = byId("ready-bot");
-  bot.textContent = result.telegram_url ? `✓ @${new URL(result.telegram_url).pathname.slice(1)} отвечает` : "Не подключён";
+  const username = result.telegram_url ? new URL(result.telegram_url).pathname.slice(1) : "";
+  const mode = result.telegram_mode === "external" ? "через API" : "подключён";
+  bot.textContent = username ? `✓ @${username} · ${mode}` : "Не подключён";
   bot.classList.toggle("ok", Boolean(result.telegram_url));
   bot.classList.toggle("wait", !result.telegram_url);
 }
@@ -443,7 +446,7 @@ confirmButton.addEventListener("click", async () => {
     alert("Связь прервалась. Попробуйте ещё раз.");
   } finally {
     confirmButton.disabled = edit.disabled = false;
-    confirmButton.textContent = "Включить помощника";
+    confirmButton.textContent = "Утвердить правила и включить помощника";
   }
 });
 byId("copy-iframe").addEventListener("click", async () => {

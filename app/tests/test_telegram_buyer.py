@@ -8,6 +8,7 @@ from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 from refunds import Poll
+from dialog import Turn
 from telegram_buyer import UNAVAILABLE, TelegramBuyer
 from telegram_seller import TelegramError
 from tests.showcase import checkout, http
@@ -112,6 +113,47 @@ class BuyerTelegramTests(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail("Фоновая проверка не завершилась за 5 секунд")
+
+    def test_requested_receipt_has_a_working_document_button_after_send_retry(self):
+        with Stand(consultation=True) as stand:
+            fake = FakeTelegram()
+            bot = self.open_bot(stand, fake)
+            issued = issue_plan(stand.service, "quiet", PlanDraft(
+                patient="Анна Соколова", doctor="Смирнов", service="имплантация", total=340_000,
+                stages=[{"name": "Операция", "date": "2027-03-10"}, {"name": "Коронки", "date": "2027-06-10"}],
+            ))
+            fake.message("/start " + issued["code"])
+            bot.poll_once()
+            chat = self.view(stand)["id"]
+            dialog = stand.app.state.dialog
+            quote = dialog.turn(chat, Turn(op="action", text="Начать с 20 000 ₽"))
+            payment = dialog.turn(chat, Turn(op="confirm", offer_id=quote["offer_id"],
+                                             email="buyer@example.test", mode="link"))
+            self.assertEqual(stand.client.post(payment["payment_url"], data={"card": "4444"}).status_code, 303)
+            stand.app.state.sales.check(payment["order_id"])
+            bot.notify(chat)
+            urls = []
+            for request in ("пришлите чек", "скиньте квитанцию", "нужен чек для вычета"):
+                with self.subTest(request=request):
+                    fake.fail_send = True
+                    fake.message(request)
+                    with self.assertRaises(TelegramError):
+                        bot.poll_once()
+                    fake.fail_send = False
+                    bot.poll_once()
+                    view = self.view(stand)
+                    document = view["messages"][-1]["receipt_document"]
+                    button = self.button(fake, document["label"])
+                    self.assertIn("Учебный чек", button["text"])
+                    self.assertEqual(button["url"], ORIGIN + document["url"])
+                    page = stand.client.get(urlsplit(button["url"]).path)
+                    self.assertEqual(page.status_code, 200)
+                    self.assertIn(document["number"], page.text)
+                    self.assertNotIn("Чек отправляется", fake.sent[-1]["text"])
+                    urls.append(button["url"])
+            self.assertEqual(len(set(urls)), 1)
+            with stand.store.db() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM demo_operations WHERE kind='payment'").fetchone()[0], 1)
 
     def test_issued_plan_quick_checkout_and_scheduled_telegram_debit(self):
         model = SimpleNamespace(configured=True, agent_tool=Mock(), choose_step=Mock())

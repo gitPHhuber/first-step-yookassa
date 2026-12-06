@@ -6,6 +6,7 @@ from agent import BuyerTools, Choice
 from dialog import date_label
 from patient_copy import CONTACT_QUESTION, NO_PAYMENT, payment_link_text, payment_received
 from payments import MCPError
+from receipt_documents import document_for_order
 from service import iso, moscow_day, quote, rub, schedule
 from treatment import demo_payment_note, treatment_quote
 
@@ -240,11 +241,36 @@ class OrderDialog:
                  "approved": bool(p["stage_confirmed"]), "stage_index": p["stage_index"],
                  "service_day": p["slot"]} for p in parts
             ])
-        view["receipts"] = [{k: row[k] for k in ("id", "status", "number", "refund_id")} for row in receipts]
+        # GET/polling only uses saved receipt data. Provider reads happen during
+        # reconciliation or an explicit patient request, never on every repaint.
+        documents = {}
+
+        def document(order_id, refund_id=None):
+            key = order_id, refund_id
+            if key not in documents:
+                documents[key] = document_for_order(self.service, chat["id"], order_id,
+                                                     refund_id=refund_id, refresh=False)
+            return documents[key]
+
+        view["receipts"] = []
+        for row in receipts:
+            receipt = {k: row[k] for k in ("id", "status", "number", "refund_id")}
+            item = document(row["order_id"], row["refund_id"]) if row["status"] == "succeeded" else None
+            if item and item["number"] == row["number"]:
+                receipt["document"] = item
+            view["receipts"].append(receipt)
         numbers = {row["order_id"]: row["number"] for row in receipts
                    if row["status"] == "succeeded" and row["number"] and not row["refund_id"]}
         for message in view["messages"]:
-            if number := numbers.get(message.get("payment_order")):
+            item = None
+            requested_order = message.get("receipt_order")
+            document_order = requested_order or message.get("payment_order")
+            if document_order and (item := document(document_order)) and (
+                not requested_order or item["number"] == message.get("receipt_number")
+            ):
+                message["receipt_document"] = item
+            if number := (item["number"] if item and message.get("payment_order")
+                          else numbers.get(message.get("payment_order"))):
                 old_text = payment_received(**message["payment_notice"])
                 message["text"] = message["text"].replace(
                     old_text, payment_received(**message["payment_notice"], receipt=number), 1,

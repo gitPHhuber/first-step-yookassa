@@ -653,8 +653,8 @@ class Sales:
                     if operation.status == "canceled" and (attempt is None or attempt["status"] != "canceled"):
                         self._after_canceled(db, order, plan, part, attempt, operation, now)
                     return
-                db.execute("UPDATE orders SET status='succeeded',payment_id=?,verified_at=? WHERE id=?",
-                           (operation.id, now, order_id))
+                db.execute("UPDATE orders SET status='succeeded',payment_id=?,verified_at=?,payment_test=? WHERE id=?",
+                           (operation.id, now, operation.test, order_id))
                 paid_notice = None
                 if not allowed:
                     self._handoff(db, chat_id, order_id, "terms_changed", now)
@@ -757,25 +757,32 @@ class Sales:
             db.execute("UPDATE installments SET due=?+seq*120 WHERE plan_id=?", (now, order["id"]))
         return bool(booked or db.execute("SELECT 1 FROM bookings WHERE order_id=?", (order["id"],)).fetchone())
 
-    def check_receipts(self, order_id: str, refund_id: str | None = None):
+    def check_receipts(self, order_id: str, refund_id: str | None = None, *, refresh: bool = False):
         with self.store.lock:
             order = self.order(order_id)
             if not order or order["verified_at"] is None:
                 return
             kind = "refund" if refund_id else "payment"
             external = refund_id or order["payment_id"]
+            payment_id = order["payment_id"]
             with self.store.db() as db:
+                if refund_id:
+                    refund = db.execute("SELECT duplicate_payment_id FROM refunds WHERE order_id=? AND remote_id=?",
+                                        (order_id, refund_id)).fetchone()
+                    if refund and refund["duplicate_payment_id"]:
+                        payment_id = refund["duplicate_payment_id"]
                 finished = db.execute(
                     "SELECT 1 FROM receipts WHERE order_id=? AND refund_id IS ? "
                     "AND (status='canceled' OR status='succeeded' AND number IS NOT NULL)",
                     (order_id, refund_id),
                 ).fetchone()
-            if finished or not external:
+            if (finished and not refresh) or not external:
                 return
             try:
                 entries = list(self.pages(
                     order["shop"], order["chat_id"], order_id, "get_receipts", {f"{kind}_id": external},
-                    page_filter=lambda item: item.type == kind and getattr(item, f"{kind}_id") == external,
+                    page_filter=lambda item: item.type == kind and getattr(item, f"{kind}_id") == external
+                    and (not item.payment_id or item.payment_id == payment_id),
                 ))
             except MCPError:
                 return
@@ -783,12 +790,20 @@ class Sales:
             with self.store.db(write=True) as db:
                 for entry in entries:
                     issued_at = now if entry.status == "succeeded" and entry.number else None
-                    db.execute(
+                    saved = db.execute(
                         "INSERT INTO receipts(id,order_id,refund_id,status,number,issued_at) VALUES(?,?,?,?,?,?) "
                         "ON CONFLICT(id) DO UPDATE SET status=excluded.status,number=excluded.number,"
                         "issued_at=COALESCE(receipts.issued_at,excluded.issued_at) "
                         "WHERE receipts.order_id=excluded.order_id AND receipts.refund_id IS excluded.refund_id",
                         (entry.id, order_id, refund_id, entry.status, entry.number, issued_at),
-                    )
+                    ).rowcount
+                    if saved and entry.document is not None:
+                        db.execute(
+                            "INSERT INTO receipt_documents(receipt_id,source_shop,payment_id,payload) VALUES(?,?,?,?) "
+                            "ON CONFLICT(receipt_id) DO UPDATE SET payload=excluded.payload "
+                            "WHERE receipt_documents.source_shop=excluded.source_shop "
+                            "AND receipt_documents.payment_id=excluded.payment_id",
+                            (entry.id, order["shop"], payment_id, dump(entry.document)),
+                        )
                     if entry.status == "canceled":
                         self._handoff(db, order["chat_id"], order_id, "receipt", now)

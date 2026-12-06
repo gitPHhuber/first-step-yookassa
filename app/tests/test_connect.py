@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import httpx
 
+from model import Model, ModelSettings
 from payments import Gateway
 from tests.stand import Stand
 from tests.test_live_mcp_contract import Wire, response as wire_response, tool_result
@@ -354,7 +355,9 @@ class ConnectTests(unittest.TestCase):
     def test_explicit_first_payment_matches_preview_and_activated_shop(self):
         price = RULES["stages"][0]["price"]
         first_payment = RULES["stages"][0]["minimum"] + 1500
-        with Stand(RecordedConnect()) as stand:
+        with Stand() as stand, patch.object(Model, "_call", return_value={"rules_json": json.dumps(RULES)}):
+            settings = ModelSettings(base_url="https://model.example.test", api_key="test-only", model="test")
+            stand.service.model = Model(stand.store, settings)
             response = send_draft(stand, first_payment_rub=price + 1)
             self.assertEqual(response.status_code, 422)
             self.assertIn("first_payment_rub", response.json()["fields"])
@@ -406,12 +409,13 @@ class ConnectTests(unittest.TestCase):
         with Stand(model) as stand, patch("connect.TelegramTransport") as transport:
             stand.app.state.public_base_url = "https://pay.example.test"
             stand.service.start_buyer_bot = lambda *args: starts.append(args)
-            transport.return_value.return_value = profile
+            transport.return_value.side_effect = lambda method, _: profile if method == "getMe" else {"url": ""}
             response = send_draft(stand, telegram_bot_token=token)
             self.assertEqual(response.status_code, 201)
             self.assertNotIn(token, response.text)
             self.assertNotIn("telegram_bot_token", model.calls[0][2])
-            transport.return_value.assert_called_once_with("getMe", {})
+            transport.return_value.assert_any_call("getMe", {})
+            transport.return_value.assert_any_call("getWebhookInfo", {})
             self.assertEqual(starts, [])
             value = response.json()
             confirmed = confirm(stand, value)
@@ -421,6 +425,72 @@ class ConnectTests(unittest.TestCase):
             self.assertEqual(duplicate.status_code, 409)
             self.assertNotIn(token, duplicate.text)
             self.assertEqual(len(merchant_rows(stand)), 1)
+
+    def test_managed_bot_with_a_webhook_requires_external_mode(self):
+        token = "123456789:TRAINING_BUYER_TOKEN"
+        profile = {"is_bot": True, "username": "firststep_test_bot"}
+        webhook_url = "https://bot.example.test/private-endpoint"
+        with Stand(RecordedConnect()) as stand, patch("connect.TelegramTransport") as transport:
+            stand.app.state.public_base_url = "https://pay.example.test"
+            transport.return_value.side_effect = lambda method, _: profile if method == "getMe" else {"url": webhook_url}
+
+            blocked = send_draft(stand, telegram_bot_token=token)
+            self.assertEqual(blocked.status_code, 422)
+            self.assertIn("webhook", blocked.json()["fields"]["telegram_bot_token"])
+            self.assertNotIn(webhook_url, blocked.text)
+            self.assertEqual(merchant_rows(stand), [])
+
+            transport.reset_mock()
+            draft = send_draft(stand, telegram_bot_token=token, telegram_bot_mode="external")
+            self.assertEqual(draft.status_code, 201)
+            transport.return_value.assert_called_once_with("getMe", {})
+
+    def test_webhook_set_after_preparation_prevents_managed_activation(self):
+        token = "123456789:TRAINING_BUYER_TOKEN"
+        profile = {"is_bot": True, "username": "firststep_test_bot"}
+        webhook_status = {"url": ""}
+        with Stand(RecordedConnect()) as stand, patch("connect.TelegramTransport") as transport:
+            stand.app.state.public_base_url = "https://pay.example.test"
+            starts = []
+            stand.service.start_buyer_bot = lambda *args: starts.append(args)
+            transport.return_value.side_effect = lambda method, _: profile if method == "getMe" else webhook_status
+            draft = send_draft(stand, telegram_bot_token=token).json()
+
+            webhook_status["url"] = "https://bot.example.test/private-endpoint"
+            blocked = confirm(stand, draft)
+            self.assertEqual(blocked.status_code, 422)
+            self.assertIn("webhook", blocked.json()["detail"])
+            self.assertEqual(merchant_rows(stand)[0]["enabled"], 0)
+            self.assertEqual(starts, [])
+
+            webhook_status["url"] = ""
+            self.assertEqual(confirm(stand, draft).status_code, 200)
+            self.assertEqual(len(starts), 1)
+
+    def test_connected_shop_cannot_attach_webhook_bot_in_managed_mode(self):
+        token = "123456789:TRAINING_BUYER_TOKEN"
+        profile = {"is_bot": True, "username": "firststep_test_bot"}
+        with Stand(RecordedConnect()) as stand, patch("connect.TelegramTransport") as transport:
+            stand.app.state.public_base_url = "https://pay.example.test"
+            starts = []
+            stand.service.start_buyer_bot = lambda *args, **kwargs: starts.append(kwargs)
+            transport.return_value.side_effect = lambda method, _: (
+                profile if method == "getMe" else {"url": "https://bot.example.test/private-endpoint"}
+            )
+            draft = send_draft(stand).json()
+            self.assertEqual(confirm(stand, draft).status_code, 200)
+            path = f"/api/seller/telegram/{draft['id']}/managed"
+            headers = {"X-Seller-Key": draft["owner"]}
+
+            result = stand.client.post(path, json={"token": token, "mode": "managed"}, headers=headers)
+            self.assertEqual(result.status_code, 422)
+            self.assertIn("webhook", result.json()["detail"])
+            self.assertEqual(starts, [])
+
+            result = stand.client.post(path, json={"token": token, "mode": "external"}, headers=headers)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json()["telegram_mode"], "external")
+            self.assertEqual(starts, [{"managed": False}])
 
     def test_invalid_buyer_bot_does_not_save_credentials(self):
         token = "123456789:TRAINING_BUYER_TOKEN"

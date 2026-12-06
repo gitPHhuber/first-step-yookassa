@@ -189,6 +189,23 @@ class ClinicSourceTests(unittest.TestCase):
         self.assertEqual(self.dialog.open_plan("quiet", plan["id"], telegram_chat=42)["id"], opened["id"])
         self.assertEqual(self.issue(verified_telegram_chat="42")["id"], plan["id"])
 
+    def test_replay_of_inferred_advance_uses_the_issued_plan_after_rule_change(self):
+        stages = [dict(DRAFT["stages"][0], amount=120000), dict(DRAFT["stages"][1], amount=220000)]
+        fields = {"external_id": "crm-visit-with-inferred-advance", "stages": stages}
+        plan = self.issue(**fields)
+        initial = json.loads(self.row(plan["id"])["draft"])
+        self.assertEqual(initial["advance"], 20000)
+
+        shop = self.stand.service.shops["quiet"]
+        stage = next(stage for stage in shop.stages if stage.id == shop.default_stage)
+        stage.minimum = 30000
+
+        self.assertEqual(self.issue(**fields), plan)
+        self.assertEqual(json.loads(self.row(plan["id"])["draft"]), initial)
+        fresh = self.issue(**(fields | {"external_id": "crm-later-visit"}))
+        self.assertNotEqual(fresh["id"], plan["id"])
+        self.assertEqual(json.loads(self.row(fresh["id"])["draft"])["advance"], 30000)
+
     def test_web_chat_requires_auth_sandbox_and_preclaim_binding(self):
         plan = self.issue(verified_telegram_chat="42")
         self.assertEqual(self.client.post("/api/clinic-integration/web-chat", json={

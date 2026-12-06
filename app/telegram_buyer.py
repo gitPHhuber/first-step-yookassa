@@ -55,6 +55,25 @@ def payment_link(origin, value, *, local_demo=False):
     return None
 
 
+def receipt_link(origin, document, *, local_demo=False):
+    """Use only the application's unguessable, verified document capability."""
+    value = (document or {}).get("url", "")
+    if not isinstance(value, str) or not re.fullmatch(r"/receipts/[A-Za-z0-9_-]{32,256}", value):
+        return None
+    target = origin.rstrip("/") + value
+    try:
+        url = urlsplit(target)
+        if url.username is not None or url.password is not None:
+            return None
+        if url.scheme == "https" and url.hostname:
+            return target
+        if local_demo and url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"}:
+            return target
+    except ValueError:
+        pass
+    return None
+
+
 def plan_lines(view):
     plan = view.get("plan")
     if not plan:
@@ -225,7 +244,20 @@ class TelegramDialog:
             seen = {row["event"] for row in db.execute(
                 "SELECT event FROM buyer_tg_events WHERE chat_id=?", (view["id"],),
             )}
-        texts, events, reminders = [], [], {}
+        texts, events, reminders, receipt_buttons = [], [], {}, []
+
+        def receipt_button(text, document):
+            url = receipt_link(self.origin, document, local_demo=self.native and self.dialog.service.demo)
+            if url and not any(button["url"] == url for _, button in receipt_buttons):
+                receipt_buttons.append((text, {"text": document["label"], "url": url}))
+
+        def attach_receipts(payloads):
+            for text, key in receipt_buttons:
+                if payloads:
+                    # Compact treatment chat has one payload per message; ordinary
+                    # chat may combine messages. Keep the document next to its reply.
+                    target = next((payload for payload in payloads if text in payload["text"]), payloads[-1])
+                    target.setdefault("buttons", []).append([key])
 
         def append(event, text):
             if event not in seen:
@@ -283,6 +315,8 @@ class TelegramDialog:
                 text = message["text"]
                 selected = len(texts)
                 append(event, text)
+                if len(texts) > selected and message.get("receipt_document"):
+                    receipt_button(text, message["receipt_document"])
                 if len(texts) > selected and message.get("event") == "telegram_reminder":
                     reminders[selected] = message
         if resume and history and "history:0" not in seen:
@@ -361,6 +395,9 @@ class TelegramDialog:
             for row in receipts if compact else ():
                 if not any(f"чек № {row['number']}" in text.lower() for text in texts):
                     texts.append(f"Чек № {row['number']}.")
+            for row in receipts:
+                if row.get("document"):
+                    receipt_button(next((text for text in texts if row["number"] in text), texts[-1]), row["document"])
         if compact:
             reminder = view.get("card_reminder")
             if reminder and texts and not view["closed"]:
@@ -377,6 +414,7 @@ class TelegramDialog:
                     button(DEMO_PREVIEWS[preview], op="preview", text=preview)
                 if keys:
                     payloads[-1]["buttons"] = keys
+            attach_receipts(payloads)
             if show_consent:
                 events.extend(f"mandate:{mandate['id']}" for mandate in pending)
                 agree = action_code({"op": "send", "text": "Да", "mandate_ids": [m["id"] for m in pending]})
@@ -389,6 +427,7 @@ class TelegramDialog:
         payloads = self._message_payloads(chat, view, texts, reminders)
         if keys and payloads:
             payloads[-1]["buttons"] = keys
+        attach_receipts(payloads)
         return chat, view["id"], payloads, actions if payloads else [], events
 
     def _message_payloads(self, chat, view, texts, reminders, *, compact=False):
