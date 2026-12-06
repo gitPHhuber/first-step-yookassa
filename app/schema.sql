@@ -130,6 +130,12 @@ CREATE TABLE IF NOT EXISTS buyer_tg_events (
     chat_id TEXT NOT NULL REFERENCES chats(id), event TEXT NOT NULL,
     PRIMARY KEY (chat_id, event)
 );
+CREATE TABLE IF NOT EXISTS buyer_tg_reminder_deliveries (
+    event_id TEXT PRIMARY KEY, shop TEXT NOT NULL,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    telegram_chat INTEGER NOT NULL, delivered_at REAL NOT NULL,
+    telegram_message_id INTEGER NOT NULL CHECK (telegram_message_id > 0)
+);
 CREATE TABLE IF NOT EXISTS buyer_tg_clock (
     chat_id TEXT PRIMARY KEY REFERENCES chats(id), stamp REAL NOT NULL, origin REAL NOT NULL
 );

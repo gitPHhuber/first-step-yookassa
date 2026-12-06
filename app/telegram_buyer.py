@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from clinic_notices import direct_notice_id, direct_recipient
 from dialog import ACCEPT_OFFER, DEMO_PREVIEWS, DOCTOR, FULL, PAY_BY_LINK, Turn, date_label, payment_action
 from patient_copy import CONTACT_QUESTION, plan_opening
 from service import rub
@@ -99,6 +100,7 @@ class TelegramDialog:
         self.shop = shop_id
         self.origin = origin
         self.native = native
+        self.server_delivery = False
 
     def require_channel(self, *, code=None, chat_id=None):
         with self.store.db() as db:
@@ -129,7 +131,19 @@ class TelegramDialog:
                    "SELECT 1 FROM treatment_plans p WHERE p.chat_id=buyer_tg_callbacks.chat_id "
                    "AND NOT COALESCE(json_extract(p.draft,'$.demo'),0))) "
                    "AND (NOT ? OR json_extract(turn,'$.op')!='demo_plan')", (self.shop, chat, chat_id, keep_demo))
+        self._remember_direct_bindings(db, chat, chat_id)
         db.execute("INSERT OR REPLACE INTO buyer_tg_chats VALUES(?,?,?,NULL)", (self.shop, chat, chat_id))
+
+    def _remember_direct_bindings(self, db, chat, chat_id):
+        if type(chat) is not int or not 0 < chat < 2**52:
+            return
+        # Preserve the old proven channel before selection moves, including a
+        # callback or entry into a native plan. Native plans retain their own bind.
+        db.execute("UPDATE chats SET state=json_set(state,'$.telegram_recipient',?) WHERE shop=? AND "
+                   "(id=? OR id=(SELECT chat_id FROM buyer_tg_chats WHERE shop=? AND telegram_chat=?)) "
+                   "AND NOT EXISTS(SELECT 1 FROM treatment_plans p WHERE p.chat_id=chats.id AND p.shop=chats.shop "
+                   "AND json_extract(p.draft,'$.clinic_native_telegram')=1)",
+                   (chat, self.shop, None if self.native else chat_id, self.shop, chat))
 
     def start(self, chat, code=None, *, first_name=None):
         service = self.dialog.service
@@ -207,7 +221,7 @@ class TelegramDialog:
             seen = {row["event"] for row in db.execute(
                 "SELECT event FROM buyer_tg_events WHERE chat_id=?", (view["id"],),
             )}
-        texts, events = [], []
+        texts, events, reminders = [], [], {}
 
         def append(event, text):
             if event not in seen:
@@ -251,6 +265,10 @@ class TelegramDialog:
         for index, message in enumerate(history):
             if message["role"] == "assistant" and not (opening and index == 0):
                 event = f"history:{index}"
+                if message.get("event") == "telegram_reminder" and not self.server_delivery:
+                    # Legacy HTTP clients do not own the server bot's reminders.
+                    # Do not mark these seen until the durable sender queues them.
+                    continue
                 if self.native and (resume or message.get("payment_order")
                                     or history_start is not None and index < history_start):
                     # The clinic outbox owns unsolicited receipts. A native turn only
@@ -259,7 +277,10 @@ class TelegramDialog:
                         events.append(event)
                     continue
                 text = message["text"]
+                selected = len(texts)
                 append(event, text)
+                if len(texts) > selected and message.get("event") == "telegram_reminder":
+                    reminders[selected] = message
         if resume and history and "history:0" not in seen:
             events.append("history:0")
         actions, keys = [], []
@@ -345,7 +366,7 @@ class TelegramDialog:
                     button("Хорошо", op="send", text="Хорошо")
                 if not reminder["moved"]:
                     button("Перенести", op="send", text="Перенесите списание")
-            payloads = [{"text": text} for text in filter(None, texts)]
+            payloads = self._message_payloads(chat, view, texts, reminders, compact=True)
             if payloads:
                 keys = keys[:max(3, len(view.get("actions", [])))]
                 if preview := view.get("demo_preview"):
@@ -361,10 +382,44 @@ class TelegramDialog:
                     [{"text": "Буду платить по ссылке", "callback": decline}],
                 ]})
             return chat, view["id"], payloads, actions if payloads else [], events
-        payloads = [{"text": part} for part in message_chunks("\n\n".join(filter(None, texts)))]
+        payloads = self._message_payloads(chat, view, texts, reminders)
         if keys and payloads:
             payloads[-1]["buttons"] = keys
         return chat, view["id"], payloads, actions if payloads else [], events
+
+    def _message_payloads(self, chat, view, texts, reminders, *, compact=False):
+        recipient = None
+        if reminders and self.server_delivery:
+            with self.store.db() as db:
+                recipient = direct_recipient(db, view["id"], self.shop)
+        payloads, pending = [], []
+
+        def flush():
+            payloads.extend({"text": part} for part in message_chunks("\n\n".join(pending)))
+            pending.clear()
+
+        for index, text in enumerate(texts):
+            if not text:
+                continue
+            if message := reminders.get(index):
+                flush()
+                if len(text) > 4096:
+                    # A split notice is not proof of complete delivery.
+                    payloads.extend({"text": part} for part in message_chunks(text))
+                    continue
+                payload = {"text": text}
+                if recipient == chat and text == message["text"] and message.get("reminder_key"):
+                    payload["_reminder_deliveries"] = [{
+                        "event_id": direct_notice_id(self.shop, view["id"], message),
+                        "chat_id": view["id"], "telegram_chat": chat,
+                    }]
+                payloads.append(payload)
+            elif compact:
+                payloads.append({"text": text})
+            else:
+                pending.append(text)
+        flush()
+        return payloads
 
     def respond(self, chat, text, *, first_name=None):
         if start := START.fullmatch(text):
@@ -424,6 +479,7 @@ class TelegramDialog:
         self.require_channel(chat_id=chat_id)
         if data["op"] != "demo_plan" and chat_id != row["chat_id"]:
             with self.store.db(write=True) as db:
+                self._remember_direct_bindings(db, chat, chat_id)
                 db.execute("UPDATE buyer_tg_chats SET chat_id=?,email=NULL WHERE shop=? AND telegram_chat=?",
                            (chat_id, self.shop, chat))
             email = None
@@ -576,6 +632,7 @@ def inline_keyboard(buttons):
 class TelegramBuyer(TelegramDialog):
     def __init__(self, dialog, shop_id, origin, transport, *, managed=True):
         super().__init__(dialog, shop_id, origin)
+        self.server_delivery = True
         self.transport = transport
         self.managed = managed
         self.stopping = Event()
@@ -637,11 +694,22 @@ class TelegramBuyer(TelegramDialog):
                 if not row:
                     return
                 payload = json.loads(row["payload"])
+                reminders = payload.pop("_reminder_deliveries", [])
                 sent = self.transport("sendMessage", payload)
                 if not isinstance(sent, dict) or type(sent.get("message_id")) is not int or sent["message_id"] <= 0:
                     raise TelegramError("Telegram не отправил сообщение")
+                if reminders and (private_chat(sent.get("chat")) != payload["chat_id"]
+                                  or any(r["telegram_chat"] != payload["chat_id"] for r in reminders)):
+                    raise TelegramError("Telegram не подтвердил получателя напоминания")
+                deliveries = []
+                for reminder in reminders:
+                    with self.dialog.service.chat_time(reminder["chat_id"]):
+                        delivered = self.dialog.service.now()
+                    deliveries.append((reminder["event_id"], self.shop, reminder["chat_id"],
+                                       reminder["telegram_chat"], delivered, sent["message_id"]))
                 keyboard = payload.get("reply_markup", {}).get("inline_keyboard", [])
                 with self.store.db(write=True) as db:
+                    db.executemany("INSERT OR IGNORE INTO buyer_tg_reminder_deliveries VALUES(?,?,?,?,?,?)", deliveries)
                     if self.managed:
                         db.executemany("UPDATE buyer_tg_callbacks SET message_id=? WHERE shop=? AND code=?", [
                             (sent["message_id"], self.shop, button["callback_data"])
@@ -658,6 +726,8 @@ class TelegramBuyer(TelegramDialog):
             ).fetchone()[0]
         for seq, message in enumerate(messages):
             payload = {"chat_id": chat, "text": message["text"]}
+            if message.get("_reminder_deliveries"):
+                payload["_reminder_deliveries"] = message["_reminder_deliveries"]
             if message.get("entities"):
                 payload["entities"] = message["entities"]
             if message.get("buttons"):

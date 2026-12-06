@@ -3,7 +3,7 @@ import re
 from dataclasses import replace
 from datetime import date, datetime
 
-from clinic_notices import delivered_reminder_at, reminder_key, reminder_notice
+from clinic_notices import delivered_reminder_at, direct_recipient, reminder_key, reminder_notice
 from patient_copy import stage_words
 from payments import money
 from sales import PaymentMismatch, date_label, receipt
@@ -347,6 +347,8 @@ class AutoWorker(Worker):
                         "WHERE p.chat_id=? AND p.shop=? AND json_extract(p.draft,'$.clinic_native_telegram')=1",
                         (order["chat_id"], shop.id),
                     ).fetchone()
+                    if issued is None and direct_recipient(db, order["chat_id"], shop.id):
+                        issued = db.execute("SELECT shop,id AS code,state FROM chats WHERE id=?", (order["chat_id"],)).fetchone()
                 if issued and reminder_notice(issued, json.loads(issued["state"]), part, mandate)[0] is None:
                     # A changed date, permission or stage needs its own truthful notice.
                     # The new timestamp must independently satisfy the advance-notice window.
@@ -366,14 +368,15 @@ class AutoWorker(Worker):
                 "SELECT 1 FROM treatment_plans WHERE chat_id=? AND shop=? "
                 "AND json_extract(draft,'$.clinic_native_telegram')=1", (order["chat_id"], shop.id),
             ).fetchone()
-        if not native:
+            recipient = None if native else direct_recipient(db, order["chat_id"], shop.id)
+        if not native and recipient is None:
             return {}
         mandate = self._active_mandate(order["id"])
         automatic = bool(mandate and mandate["agreed"] is not None and mandate["consent_text"]
                          and plan["automatic"] and not plan["auto_disabled"] and part["stage_confirmed"]
                          and details_match(mandate, part, order, plan))
-        return {"event": "native_reminder", "part_id": part["id"], "reminder_key": reminder_key(part, mandate),
-                "automatic_notice": automatic}
+        return {"event": "native_reminder" if native else "telegram_reminder", "part_id": part["id"],
+                "reminder_key": reminder_key(part, mandate), "automatic_notice": automatic}
 
     def _reminder_text(self, order, plan, part, shop, now):
         mandate = self._active_mandate(order["id"])
