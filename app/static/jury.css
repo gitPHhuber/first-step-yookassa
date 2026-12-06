@@ -87,6 +87,6 @@
 .jury-chat .bot { align-self: flex-start; background: #fff; border-bottom-left-radius: 4px; }
 .jury-chat .me { align-self: flex-end; background: #12a394; color: #fff; border-bottom-right-radius: 4px; }
 .jury-chat .keys { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; padding: 0; background: none; }
-.jury-chat .keys span { padding: 6px 10px; border: 1px solid #b9c6c2; border-radius: 9px; background: #f6f8f7; font-size: 13px; }
+.jury-chat .keys span, .jury-chat .keys a { padding: 6px 10px; border: 1px solid #b9c6c2; border-radius: 9px; background: #f6f8f7; font-size: 13px; }
 @media (max-width: 860px) { .jury-chats { grid-template-columns: minmax(0, 1fr); } }
 .jury-section > h2 + .jury-links { margin-top: 16px; }
