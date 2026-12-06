@@ -22,16 +22,13 @@
     <a class="source" href="/">Вернуться к чату</a>
   </div>
   <main id="stage" class="photo-stage" hidden>
-    <img class="stage-photo" src="/static/img/hand-phone.jpg" alt="">
-    <div class="stage-veil" aria-hidden="true"></div>
     <header class="show-header">
       <div class="show-title">
         <b>Первый шаг</b>
         <span>клиника доктора Смирнова</span>
-        <time id="today" aria-label="Дата сценария"></time>
-        <span class="show-environment">Учебный стенд</span>
+        <time id="today" class="show-chip" aria-label="Дата сценария"></time>
+        <span class="show-environment show-chip">Учебный стенд</span>
       </div>
-      <p class="show-step">Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату</p>
       <div class="show-actions" role="group" aria-label="Управление показом">
         <button type="button" id="open-feed" class="show-link" aria-haspopup="dialog" aria-keyshortcuts="L">Лента</button>
         <button type="button" id="open-payments" class="show-link" aria-haspopup="dialog">Платежи</button>
@@ -50,10 +47,10 @@
         </details>
       </div>
     </header>
+    <p id="show-sync" class="show-sync" role="status"></p>
     <section class="tell" aria-label="Состояние оплаты">
       <p id="action-error" class="show-error" role="alert" hidden></p>
       <h1 id="headline" class="headline"></h1>
-      <p id="show-sync" class="show-sync" role="status"></p>
       <p id="payment-status" class="show-caption" hidden></p>
       <p class="show-sum" id="show-sum" hidden><span id="show-amount"></span><span class="cur">&nbsp;₽</span></p>
       <p id="plan-total" class="show-total" hidden></p>
@@ -67,23 +64,25 @@
       </p>
     </section>
     <div id="plan-details" class="money-path" aria-label="План лечения" hidden>
-      <svg class="route" viewBox="0 0 1600 900" aria-hidden="true">
+      <p class="show-step">Шаг это часть оплаты перед своим этапом лечения. Первый шаг небольшой и закрепляет дату</p>
+      <svg class="route" viewBox="0 0 884 190" aria-hidden="true">
         <path class="route-base" id="route-base"></path>
         <path class="route-paid" id="route-paid"></path>
         <path class="route-failed" id="route-failed"></path>
         <path id="route-measure" visibility="hidden"></path>
         <g id="route-nodes"></g>
-        <circle id="route-point" class="route-point" cx="500" cy="418" r="4" hidden></circle>
+        <circle id="route-point" class="route-point" cx="0" cy="0" r="4" hidden></circle>
       </svg>
       <ol id="parts" class="route-stops"></ol>
     </div>
     <section id="screen" aria-label="Телефон пациента">
       <iframe id="buyer" title="Чат пациента"></iframe>
       <section id="telegram-mirror" class="app is-presentation" aria-label="Разговор в Telegram" hidden>
-        <header class="shop"><div>
-          <h2 class="h2" id="mirror-title">История разговора</h2>
-          <p class="small" id="mirror-context" hidden>«Вчера» и «завтра» относятся к дню отправки сообщения.</p>
-        </div></header>
+        <header class="tg-head">
+          <span class="tg-avatar" aria-hidden="true">С</span>
+          <div><b>Клиника доктора Смирнова</b><span>бот</span></div>
+          <h2 class="sr-only" id="mirror-title">История разговора</h2>
+        </header>
         <div class="chat">
           <ol class="chat-history" id="mirror-messages" aria-label="Сообщения"></ol>
           <aside class="small" id="mirror-receipts" aria-label="Чеки по этому плану" hidden></aside>
@@ -98,6 +97,7 @@
         </div>
       </section>
     </section>
+    <p class="phone-note" id="mirror-context" hidden>«Вчера» и «завтра» относятся к дню отправки сообщения.</p>
   </main>
   <dialog id="panel" class="show-panel" aria-labelledby="panel-title">
     <header><h2 id="panel-title" class="h2"></h2><button class="x" id="panel-close" aria-label="Закрыть" type="button">

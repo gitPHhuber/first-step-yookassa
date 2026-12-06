@@ -67,8 +67,8 @@ async function assertNoticeDoesNotOverlap(page) {
   const banner = await page.locator("#action-error").boundingBox();
   const intro = await page.locator(".show-step").boundingBox();
   const headline = await page.locator("#headline").boundingBox();
-  assert.ok(intro.y + intro.height <= banner.y, "the notice must follow the explanation");
   assert.ok(banner.y + banner.height <= headline.y, "the notice must finish before the headline starts");
+  assert.ok(headline.y + headline.height <= intro.y, "the explanation sits with the route below the headline");
 }
 
 test("the guest show scrolls at 390 px and its controls and schedule are readable", async t => {

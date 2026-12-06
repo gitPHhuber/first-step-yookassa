@@ -9,12 +9,9 @@ const more = $("more");
 const query = new URLSearchParams(location.search);
 const preview = query.get("demo") === "1";
 const follow = !preview && query.get("follow") === "tg";
-const PH = {vw: 390, vh: 859, m: "matrix3d(0.882051,0,0,0,0,0.882421,0,0,0,0,1,0,141,58,0,1)", out: [500, 418]};
+// The route strip is 884 by 190 stage pixels; its stops sit on one line at equal distances.
+const ROUTE = {width: 884, y: 70};
 const SVG = "http://www.w3.org/2000/svg";
-const screen = $("screen");
-screen.style.setProperty("--phone-width", PH.vw + "px");
-screen.style.setProperty("--phone-height", PH.vh + "px");
-screen.style.setProperty("--phone-transform", PH.m);
 
 function fit() {
   const scale = Math.min(innerWidth / 1600, innerHeight / 900);
@@ -331,7 +328,7 @@ function renderPath(parts, data) {
   const key = JSON.stringify([parts, data]);
   if (key === moneyRoute) return;
   moneyRoute = key;
-  let previous = PH.out;
+  let previous = null;
   let base = "";
   let paid = "";
   let failed = "";
@@ -339,26 +336,21 @@ function renderPath(parts, data) {
   const nodes = [];
   const labels = [];
   for (const [index, part] of parts.entries()) {
-    const ratio = parts.length === 1 ? 0 : index / (parts.length - 1);
-    const x = Math.round(800 + ratio * 700);
-    const y = Math.round(752 - ratio * 144);
-    const [oldX, oldY] = previous;
-    const midpoint = Math.round((oldX + x) / 2);
-    const endY = index ? y : y + 4;
-    const curve = "C " + midpoint + " " + oldY + ", " + midpoint + " " + endY + ", " + x + " " + y;
-    const segment = "M " + previous.join(" ") + " " + curve;
+    const x = Math.round(ROUTE.width * (2 * index + 1) / (2 * parts.length));
+    const y = ROUTE.y;
+    const segment = "M " + (previous || [x, y]).join(" ") + " L " + x + " " + y;
     const [style, status] = partStatus(part, data[part.id], index);
-    base += " " + segment;
+    if (previous) base += " " + segment;
     if (style === "paid") {
       paid += " " + segment;
       lastPaid = {x, y, segment};
     }
-    if (style === "fail") failed += " " + segment;
+    if (style === "fail" && previous) failed += " " + segment;
     previous = [x, y];
     nodes.push(routePoint(x, y, style));
-    const label = el("li", "stop " + style + (index ? " up" : ""));
-    label.style.left = (index ? x - 18 : x - 8) + "px";
-    label.style.top = (index ? y - 16 : y + 22) + "px";
+    const label = el("li", "stop " + style);
+    label.style.left = x + "px";
+    label.style.top = y + 22 + "px";
     label.append(el("b", "", showAmount(part.amount)), el("span", "part-state", status));
     labels.push(label);
   }
