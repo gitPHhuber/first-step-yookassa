@@ -169,10 +169,13 @@ class TelegramDialog:
         if re.search(r"\d{12}|(?:\d[ -]?){13}", patient):
             patient = "Анна"
         issued = self.dialog.public_demo_plan(self.shop, patient=patient, telegram_chat=str(chat), example=example)
-        view = self.dialog.open_plan(self.shop, issued["code"], telegram_chat=chat)
+        view = self.dialog.open_plan(self.shop, issued["code"], telegram_chat=chat, notify_opening=False)
         with self.store.db(write=True) as db:
             self.bind(db, chat, view["id"], keep_demo=True)
-        return self._reply(chat, view, None, opening=True)
+        # The demo starts the day after the consultation: the first message asks what the patient decided.
+        with self.dialog.service.chat_time(view["id"]):
+            view = self.dialog.turn(view["id"], Turn(op="preview", text="tomorrow"))
+        return self._reply(chat, view, None)
 
     def _native_history_start(self, chat_id):
         return len(self.dialog.chat(chat_id)[2]["history"]) if self.native else None

@@ -164,7 +164,7 @@ def transcripts(stand):
     case = opened()
     case.send("Дорого")
     assert "Сейчас 20 000 ₽" in case.telegram.sent[-1]["text"]
-    case.click("Пока думаю")
+    case.click("Подумаю")
     case.followup(date(2027, 3, 2))
     case.followup(date(2027, 3, 3))
     assert sum("Больше предложений не будет" in m["text"] for m in case.telegram.sent) == 1
@@ -284,7 +284,10 @@ def render(sections):
             assert 0 < len(lines) <= (5 if opening else 4), (title, entry)
             normal_buttons = [label for label in buttons if not label.startswith("Показать, что придёт")]
             assert len(normal_buttons) <= (4 if entry["text"] == REASON_QUESTION else 3), (title, buttons)
-            assert not FORBIDDEN.search("\n".join([entry["text"], *buttons])), (title, entry)
+            # Clinic offers may name a discount and both installment options. The model may not.
+            allowed = re.sub(r"рассрочк\w* (?:по этапам лечения без процентов|от банка\S*)|скидка \d+ %", "",
+                             "\n".join([entry["text"], *buttons]), flags=re.I)
+            assert not FORBIDDEN.search(allowed), (title, entry)
             blocks.extend(["> " + line for line in entry["text"].splitlines()])
             if buttons:
                 blocks.extend(("", "Кнопки — " + ", ".join(f"«{button}»" for button in buttons)))

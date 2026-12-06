@@ -410,5 +410,7 @@ def offer_message(rule, total, until):
         text = " ".join(rule.text.replace(";", ".").replace("·", ",").split())
         return f"Клиника предлагает подарок, {text}. Начнём?"
     discounted = discounted_total(total, rule.percent)
-    return (f"Клиника просила передать: если начнёте до {deadline}, план будет стоить "
-            f"{rub(discounted)} вместо {rub(total)}. Больше предложений не будет.")
+    limit = "24 часа" if rule.days == 1 else f"до {deadline}"
+    return (f"Клиника просила передать: скидка {rule.percent} % на весь план. "
+            f"План будет стоить {rub(discounted)} вместо {rub(total)}. "
+            f"Предложение действует {limit}. Больше предложений не будет.")
