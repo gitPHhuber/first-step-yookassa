@@ -1,12 +1,13 @@
 import json
 import unittest
 from dataclasses import replace
+from datetime import datetime
 from unittest.mock import patch
 
 from agent import MAX_STEPS, convert_schema, payment_amount
 from dialog import Turn
 from patient_copy import FORBIDDEN
-from payments import MCPError, Page
+from payments import MCPError, Operation, Page
 from tests.stand import AUTH, Stand, payment_args
 from tests.test_treatment import DRAFT
 from tests.test_workflow import open_chat, turn
@@ -48,8 +49,8 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.model.steps, [])
         return view["messages"][-1]["text"], view
 
-    def pay(self, *, status="succeeded", reconcile=True, mode="link", full=False):
-        draft = turn(self.stand, self.chat, "Оплатить всё сразу" if full else "Начать с 20 000 ₽", op="action")
+    def pay(self, *, status="succeeded", reconcile=True, mode="link", full=False, start="Начать с 20 000 ₽"):
+        draft = turn(self.stand, self.chat, "Оплатить всё сразу" if full else start, op="action")
         view = turn(self.stand, self.chat, op="confirm", offer_id=draft["offer_id"], email="own@example.com",
                     mode=mode)
         root = self.sales.root(self.chat)
@@ -133,6 +134,19 @@ class AgentTests(unittest.TestCase):
         self.assertIn("Чек", reply)
         self.assertIn("новую ссылку", reply)
         self.assertEqual(view["order_id"], root["id"])
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
+
+    def test_declined_amount_keeps_recovery_only_for_the_matching_attempt(self):
+        self.pay(status="canceled")
+        reply, _ = self.read("Я вчера вроде платил 20 тысяч, а мне опять пишут",
+                             ("finish", {"intent": "paid_dispute"}))
+        self.assertIn("Платёж отменён", reply)
+        self.assertIn("новую ссылку", reply)
+        self.assertNotIn("Чек №", reply)
+        reply, _ = self.read("Я вчера вроде платил 100 тысяч, а мне опять пишут",
+                             ("finish", {"intent": "paid_dispute"}))
+        self.assertIn("Нужна дополнительная сверка", reply)
+        self.assertNotIn("новую ссылку", reply)
         self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
 
     def test_agent_succeeded_payment_uses_the_existing_booking_check(self):
@@ -517,6 +531,181 @@ class AgentTests(unittest.TestCase):
                 self.assertNotIn("20 000 ₽", reply)
         self.assertEqual(len(self.rows("SELECT id FROM demo_operations")), 2)
         self.assertEqual(self.rows("SELECT id FROM refunds"), [])
+
+    def test_spoken_amount_keeps_all_millions_thousands_and_rubles(self):
+        for words, amount in (("два миллиона сто тысяч рублей", 2100000),
+                              ("один миллион сто тысяч", 1100000),
+                              ("два миллиона сто тысяч пятьсот рублей", 2100500),
+                              ("триста двадцать тысяч рублей", 320000),
+                              ("миллион рублей", 1000000)):
+            with self.subTest(words=words):
+                self.assertEqual(payment_amount("Где чек за " + words + "?"), amount)
+        for words in ("примерно два миллиона сто тысяч рублей", "два миллиона сто тысяч долларов",
+                      "два миллиона или сто тысяч рублей", "два миллиона сто сто тысяч рублей",
+                      "два с половиной миллиона рублей", "два полных миллиона рублей",
+                      "двадцати тысяч рублей", "ноль тысяч рублей"):
+            with self.subTest(words=words):
+                self.assertIsNone(payment_amount("Где чек за " + words + "?"))
+
+    def test_spoken_millions_select_the_exact_receipt_online_and_offline(self):
+        draft = DRAFT | {"total": 2400000, "advance": 200000, "stages": [
+            DRAFT["stages"][0] | {"amount": 100000}, DRAFT["stages"][1] | {"amount": 2100000},
+        ]}
+        self.chat = self.dialog.open_plan("quiet", issue_plan(
+            self.service, "quiet", PlanDraft.model_validate(draft),
+        )["code"])["id"]
+        # Keep this synthetic historical payment whole rather than splitting the schedule by card limits.
+        with patch("service.CARD_DAY", 3000000), patch("service.CARD_MONTH", 3000000):
+            root = self.pay(start="Начать с 200 000 ₽")
+        earlier = self.pay_next_part(root)
+        selected = self.pay_next_part(root)
+        self.assertEqual(earlier["amount"], 100000)
+        self.assertEqual(selected["amount"], 2100000)
+        numbers = {row["order_id"]: row["number"] for row in self.rows(
+            "SELECT order_id,number FROM receipts WHERE refund_id IS NULL AND status='succeeded'",
+        )}
+        for configured in (True, False):
+            with self.subTest(configured=configured), patch.object(self.model, "configured", configured):
+                steps = [("finish", {"intent": "receipt"})] if configured else []
+                reply, _ = self.read("Пришлите чек за два миллиона сто тысяч рублей", *steps)
+                self.assertIn(f"Чек № {numbers[selected['id']]}", reply)
+                self.assertNotIn(f"Чек № {numbers[earlier['id']]}", reply)
+                self.assertNotIn(f"Чек № {numbers[root['id']]}", reply)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 3)
+
+    def test_unclear_amount_does_not_fall_back_to_the_first_receipt(self):
+        self.pay()
+        for configured in (True, False):
+            for amount in ("два с половиной миллиона рублей", "двадцати тысяч рублей",
+                           "20 тысяч или 100 тысяч", "примерно 20 тысяч"):
+                with self.subTest(configured=configured, amount=amount), patch.object(
+                    self.model, "configured", configured,
+                ):
+                    steps = [("finish", {"intent": "receipt"})] if configured else []
+                    reply, _ = self.read("Пришлите чек за " + amount, *steps)
+                    self.assertNotIn("Чек №", reply)
+                    self.assertIn("Уточните", reply)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 1)
+
+    def test_receipt_amount_is_not_interpreted_as_a_date(self):
+        from agent import payment_date
+
+        self.assertIsNone(payment_date("Чек за 20.10 ₽"))
+        self.assertIsNone(payment_date("Чек за 20.00 ₽"))
+        self.assertEqual(payment_date("Чек за 20.10 ₽ от 7 марта"), "7 марта")
+        self.assertEqual(payment_date("Чек за 20 тысяч от 20.10"), "20.10")
+        self.assertEqual(payment_amount("Чек за 20 тысяч от 20.10"), 20000)
+        self.assertEqual(payment_amount("Чек за 100 тыс. руб."), 100000)
+        root = self.pay()
+        number = self.rows("SELECT number FROM receipts WHERE order_id=?", root["id"])[0]["number"]
+        for amount in ("20 000.00 ₽", "20 тысяч рублей", "20 тыс. руб."):
+            with self.subTest(amount=amount):
+                reply, _ = self.read("Чек за " + amount, ("finish", {"intent": "receipt"}))
+                self.assertIn(f"Чек № {number}", reply)
+                self.assertIn("20 000 ₽", reply)
+
+    def equal_payments_with_dates(self, *, second_date="2027-03-06T22:15:00+00:00", third_date=None):
+        draft = DRAFT | {"advance": 20000, "stages": [
+            DRAFT["stages"][0] | {"amount": 20000}, DRAFT["stages"][1] | {"amount": 300000},
+        ]}
+        self.chat = self.dialog.open_plan("quiet", issue_plan(
+            self.service, "quiet", PlanDraft.model_validate(draft),
+        )["code"])["id"]
+        root = self.pay()
+        part = self.pay_next_part(root)
+        captured = {root["payment_id"]: datetime.fromisoformat("2027-03-01T12:00:00+03:00").timestamp(),
+                    part["payment_id"]: datetime.fromisoformat(second_date).timestamp() if second_date else None}
+        if third_date:
+            third = self.pay_next_part(root)
+            captured[third["payment_id"]] = datetime.fromisoformat(third_date).timestamp()
+        real_mcp = self.sales.mcp
+
+        def dated_mcp(*args, **kwargs):
+            result = real_mcp(*args, **kwargs)
+            if args[3] == "get_payments_list":
+                return Page([replace(item, captured_at=captured.get(item.id)) for item in result.items],
+                            result.next_cursor)
+            if args[3] == "get_payment" and isinstance(result, Operation):
+                return replace(result, captured_at=captured.get(result.id))
+            return result
+
+        self.enterContext(patch.object(self.sales, "mcp", side_effect=dated_mcp))
+        numbers = {row["order_id"]: row["number"] for row in self.rows(
+            "SELECT order_id,number FROM receipts WHERE refund_id IS NULL AND status='succeeded'",
+        )}
+        return root, part, numbers
+
+    def test_equal_receipts_use_the_requested_moscow_capture_date(self):
+        root, part, numbers = self.equal_payments_with_dates()
+        for when in ("7 марта 2027", "07.03.2027", "2027-03-07", "7 марта"):
+            with self.subTest(when=when):
+                reply, _ = self.read("Чек за 20 тысяч от " + when,
+                                     ("get_receipts", {"payment_id": "first"}),
+                                     ("finish", {"intent": "receipt"}))
+                self.assertIn(f"Чек № {numbers[part['id']]}", reply)
+                self.assertNotIn(f"Чек № {numbers[root['id']]}", reply)
+        reply, _ = self.read("За что списали 20 тысяч 1 марта 2027?",
+                             ("finish", {"intent": "paid_dispute"}))
+        self.assertIn(f"Чек № {numbers[root['id']]}", reply)
+        self.assertNotIn(f"Чек № {numbers[part['id']]}", reply)
+
+    def test_receipt_date_can_follow_the_clarifying_question(self):
+        root, part, numbers = self.equal_payments_with_dates(third_date="2027-03-07T16:00:00+03:00")
+        reply, _ = self.read("Где чек за 20 тысяч?", ("finish", {"intent": "receipt"}))
+        self.assertIn("Уточните дату", reply)
+        self.assertNotIn("Чек №", reply)
+        with patch.object(self.model, "agent_tool", return_value=(
+            {"id": "date-call"}, "finish", {"intent": "dates"}, 100,
+        )) as classify:
+            reply, _ = self.read("8 марта")
+            self.assertNotIn("Чек №", reply)
+            reply, _ = self.read("7 марта")
+            self.assertEqual(classify.call_count, 0)
+        self.assertIn(f"Чек № {numbers[part['id']]}", reply)
+        for order_id, number in numbers.items():
+            if order_id != part["id"]:
+                self.assertNotIn(f"Чек № {number}", reply)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 3)
+
+    def test_relative_receipt_date_can_follow_the_clarifying_question(self):
+        root, part, numbers = self.equal_payments_with_dates()
+        self.read("Где чек за 20 тысяч?", ("finish", {"intent": "receipt"}))
+        with patch.object(self.service, "now", return_value=datetime.fromisoformat("2027-03-08T12:00:00+03:00").timestamp()):
+            reply, _ = self.read("вчера")
+        self.assertIn(f"Чек № {numbers[part['id']]}", reply)
+        self.assertNotIn(f"Чек № {numbers[root['id']]}", reply)
+
+    def test_relative_receipt_dates_are_explicit_and_unambiguous(self):
+        from agent import payment_date
+
+        today = datetime(2027, 3, 8).date()
+        self.assertEqual(payment_date("Чек от вчера", today), "2027-03-07")
+        for text in ("Чек за вчера или позавчера", "вчера или позавчера"):
+            with self.subTest(text=text):
+                self.assertEqual(payment_date(text, today), "")
+        self.assertIsNone(payment_date("Я вчера вроде платил, а мне снова пишут", today))
+
+    def test_receipt_date_must_match_one_known_capture(self):
+        self.equal_payments_with_dates(second_date="2027-03-01T15:00:00+03:00")
+        for when in ("1 марта", "8 марта", "31.02.2027", "1 марта или 7 марта"):
+            with self.subTest(when=when):
+                reply, _ = self.read("Чек за 20 тысяч от " + when, ("finish", {"intent": "receipt"}))
+                self.assertNotIn("Чек №", reply)
+
+    def test_receipt_unknown_capture_date_cannot_select_another_payment(self):
+        self.equal_payments_with_dates(second_date=None)
+        reply, _ = self.read("Чек за 20 тысяч от 1 марта", ("finish", {"intent": "receipt"}))
+        self.assertNotIn("Чек №", reply)
+        self.assertIn("сверка", reply.lower())
+
+    def test_offline_receipt_date_requires_capture_confirmation(self):
+        self.equal_payments_with_dates()
+        with patch.object(self.model, "configured", False), patch.object(
+            self.service, "gateway", side_effect=AssertionError("Offline reply must not call MCP"),
+        ):
+            reply, _ = self.read("Где чек за 20 тысяч от 1 марта?")
+        self.assertNotIn("Чек №", reply)
+        self.assertIn("сверка", reply.lower())
 
     def test_two_plan_payments_explain_both_receipts_and_the_confirmed_balance(self):
         root = self.pay()
