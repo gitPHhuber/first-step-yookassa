@@ -24,12 +24,13 @@ class SellerExportTests(unittest.TestCase):
             self.assertEqual(header[0], "Пациент")
             self.assertIn("Что ответил пациент", header)
             rows = [row for row in patients.iter_rows(min_row=2, values_only=True) if row[1]]
-            self.assertGreaterEqual(len(rows), 8)
+            self.assertGreaterEqual(len(rows), 12)
             self.assertEqual(rows[0][0], "Анна Соколова")
-            self.assertEqual(rows[0][4], 340000)
+            money = [header.index(name) for name in ("Сумма плана", "Оплачено", "Остаток")]
+            self.assertEqual(rows[0][money[0]], 340000)
             answer = header.index("Что ответил пациент")
             self.assertTrue(any(row[answer] for row in rows))
-            self.assertTrue(all(isinstance(row[col], int) for row in rows for col in (4, 5, 6)))
+            self.assertTrue(all(isinstance(row[col], int) for row in rows for col in money))
             pays = [row for row in book["Платежи"].iter_rows(min_row=2, values_only=True) if row[1]]
             self.assertTrue(pays and all(isinstance(row[3], int) for row in pays))
             self.assertIn(stand.client.get(URL).status_code, {401, 403})
