@@ -148,6 +148,7 @@ NUMERIC_RUBLES = re.compile(
     r"(?:\s+(?:руб(?:лей|ля|ль)?\.?|₽)(?!\w))?", re.I,
 )
 RUBLE_UNIT = re.compile(r"\b(?:тысяч\w*|тыс\.?|(?:пол)?миллион\w*|миллиард\w*|руб\w*|р\.)|₽", re.I)
+RECEIPT_REQUEST = re.compile(r"\bчек(?:а|и|ов|у|ом|е)?\b|\bквитанци\w*|\bбумажк\w*", re.I)
 PAYMENT_DATE = re.compile(
     r"(?<![\w./-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?|"
     r"\d{1,2}\s+(?:" + "|".join(MONTHS) + r")(?:\s+\d{4})?)(?![\w./-])", re.I,
@@ -221,6 +222,14 @@ def payment_date(text, today=None):
     return matches[0] if len(matches) == 1 else "" if matches else None
 
 
+def unclear_receipt_amount(text, amount):
+    # A numeric amount without a currency is not permission to select another payment.
+    without_dates = PAYMENT_DATE.sub("", text)
+    return amount is None and bool(
+        RUBLE_UNIT.search(text) or re.search(r"\b(?:за|на|сумм[ауе])\s+[+-]?\d", without_dates, re.I)
+    )
+
+
 def multiple_payment_question(text):
     if re.search(r"\b(?:верн\w*|возврат\w*|отмен\w*)", text, re.I):
         return False
@@ -232,16 +241,19 @@ def multiple_payment_question(text):
     ))
 
 
-def local_payment_answer(service, sales, shop, chat_id, root, treatment, text):
+def local_payment_answer(service, sales, shop, chat_id, root, treatment, text, state=None):
     """Explain recorded charges without triggering a model, gateway or payment reconciliation."""
-    receipt = re.search(r"\bчек(?:а|и|ов|у|е)?\b", text, re.I) and not re.search(
+    receipt = RECEIPT_REQUEST.search(text) and not re.search(
         r"\b(?:верн\w*|возврат\w*|отмен\w*)", text, re.I,
     )
-    if not receipt and not multiple_payment_question(text) and not re.search(
+    multiple = multiple_payment_question(text)
+    if receipt and not multiple and not RUBLE_UNIT.search(text) and payment_date(text) is None:
+        return None
+    if not receipt and not multiple and not re.search(
         r"\bза\s+что\b.{0,80}\b(?:списа\w*|снял\w*|оплати\w*|заплати\w*)", text, re.I,
     ):
         return None
-    return BuyerTools(service, sales, shop, chat_id, root, treatment).saved_payment_answer(text)
+    return BuyerTools(service, sales, shop, chat_id, root, treatment).saved_payment_answer(text, state)
 
 
 def convert_schema(schema):
@@ -412,11 +424,6 @@ class Agent:
 
     def choose(self, model, sales, shop, chat_id, state, text, root, treatment, rule_hint):
         scope = BuyerTools(self.service, sales, shop, chat_id, root, treatment)
-        if scope.payment_date_continuation(text, state):
-            choice = Choice("receipt")
-            scope.patient_check(choice, "receipt", text, state)
-            scope.log("decision", "Проверил уточнённую дату оплаты", source="program")
-            return choice
         steps, topic = [], None
         stage_list = [{"id": item.id, "name": item.name, "aliases": item.aliases} for item in shop.stages]
         minimum = (treatment_quote(self.service, chat_id, shop).get("now") if treatment is not None
@@ -757,7 +764,7 @@ class BuyerTools:
         self.recheck_completed()
         paid = self.first_observed_payment()
         complaint = bool(re.search(r"напом|опять пиш|снова пиш", text, re.I))
-        if complaint and paid is not None and choice.intent == "check":
+        if complaint and paid is not None and choice.intent == "check" and topic != "receipt":
             topic = "payment"
         if paid is not None and choice.intent in {"offer", "invoice", "expired", "check"}:
             if paid.status == "canceled" and rule_intent == "expired":
@@ -802,19 +809,19 @@ class BuyerTools:
         receipt = choice.intent == "receipt"
         multiple = multiple_payment_question(text)
         requested, day = self.payment_selector(text, state)
-        if receipt and not multiple and requested is None and RUBLE_UNIT.search(text):
+        if receipt and not multiple and unclear_receipt_amount(text, requested):
             state.pop("payment_lookup", None)
             choice.answer = UNCLEAR_AMOUNT
             return "receipt"
         reason = "receipt" if receipt else "dispute"
         try:
             if self.root is not None:
-                if (not receipt or multiple or requested is not None or day is not None) and "get_payments_list" not in self.findings:
+                if "get_payments_list" not in self.findings:
                     self.read("get_payments_list", {}, source="program")
                 if "get_payment" not in self.findings:
                     self.read("get_payment", {"id": "first"}, source="program")
                 paid = self.first_observed_payment()
-                if (paid and paid.status == "succeeded" and "get_receipts" not in self.findings
+                if ((not receipt or multiple) and paid and paid.status == "succeeded" and "get_receipts" not in self.findings
                         and requested is None and day is None):
                     self.read("get_receipts", {"payment_id": paid.id}, source="program")
                 choice.answer = (self.duplicate_answer(review=topic == "duplicate", text=text)
@@ -825,7 +832,7 @@ class BuyerTools:
                     self.recheck_completed()
                     topic = "receipt" if receipt else "payment"
                     reminder = not receipt and (bool(re.search(r"напом|(?:опять|снова)\s+(?:пиш|треб)", text, re.I))
-                                                or self.treatment["follow_sent"] is not None)
+                                                or self.treatment is not None and self.treatment["follow_sent"] is not None)
                     choice.answer = self.answer(topic, state, reminder=reminder, text=text)
                     if receipt and choice.answer and "Чек №" in choice.answer:
                         choice.answer += " Чек отправляется на контакт, указанный при оплате. Если его нет на почте, обратитесь в клинику."
@@ -920,10 +927,20 @@ class BuyerTools:
         return bool(self.pending_payment_query(state) and day is not None
                     and re.fullmatch(r"(?:[\s.,!?…]|\b(?:от|за|или|либо|и)\b)*", remainder, re.I))
 
-    def remember_payment_query(self, state, amount):
+    def continue_payment_query(self, text, state):
+        if not self.payment_date_continuation(text, state):
+            return None
+        pending = self.pending_payment_query(state)
+        topic = "receipt" if pending.get("topic") == "receipt" else "payment"
+        choice = Choice("receipt" if topic == "receipt" else "paid_dispute")
+        self.patient_check(choice, topic, text, state)
+        self.log("decision", "Проверил уточнённую дату оплаты", source="program")
+        return choice
+
+    def remember_payment_query(self, state, amount, topic):
         # Only the next patient turn may continue this lookup. Other topics cannot reuse it later.
         state["payment_lookup"] = {
-            "root": self.root_id, "amount": str(amount) if amount is not None else None,
+            "root": self.root_id, "amount": str(amount) if amount is not None else None, "topic": topic,
             "after_user_turns": 1 + sum(item.get("role") == "user" for item in state.get("history", [])),
         }
 
@@ -947,7 +964,7 @@ class BuyerTools:
                 return [], "Дата списания подтверждена не для всех оплат. Нужна дополнительная сверка в клинике."
             paid = [item for item in paid if date_in(moscow_day(item.captured_at), day)]
         condition = "с указанной суммой и датой" if day is not None and amount is not None else (
-            "с указанной датой" if day is not None else "с указанной суммой"
+            "с указанной датой" if day is not None else "с указанной суммой" if amount is not None else "по этому плану"
         )
         error = None if paid else f"Не нашёл подтверждённого платежа {condition}. Нужна дополнительная сверка."
         return paid, error
@@ -974,11 +991,11 @@ class BuyerTools:
             return "Чек ещё регистрируется."
         return "Чек пока не найден."
 
-    def saved_payment_answer(self, text):
+    def saved_payment_answer(self, text, state=None):
         paid = [order for order in self.orders.values()
                 if order["verified_at"] is not None and order["currency"] == "RUB"]
         requested = payment_amount(text)
-        if requested is None and RUBLE_UNIT.search(text):
+        if unclear_receipt_amount(text, requested):
             return UNCLEAR_AMOUNT
         if payment_date(text) is not None:
             # verified_at records reconciliation time, not the provider's capture date.
@@ -987,6 +1004,10 @@ class BuyerTools:
             paid = [order for order in paid if order["amount"] == requested]
         if not paid:
             return "Сохранённого подтверждения этой оплаты нет. Нужна сверка с ЮKassa. Обратитесь в клинику."
+        if len(paid) > 1 and RECEIPT_REQUEST.search(text) and not multiple_payment_question(text):
+            if state is not None:
+                self.remember_payment_query(state, requested, "receipt")
+            return "Уточните дату списания." if requested is not None else "Уточните сумму или дату списания."
         lines = ["По сохранённой проверке в кабинете:"]
         with self.service.store.db() as db:
             for order in paid:
@@ -1104,36 +1125,21 @@ class BuyerTools:
         state.pop("payment_lookup", None)
         selected = requested is not None or day is not None
         unclear_amount = requested is None and RUBLE_UNIT.search(text)
-        if topic == "receipt" and unclear_amount:
+        if topic == "receipt" and unclear_receipt_amount(text, requested):
             return UNCLEAR_AMOUNT
         if topic == "receipt":
-            if selected:
-                paid, error = self.payments_for_amount(requested, day)
-                if error:
-                    self.remember_payment_query(state, requested)
-                    return error
-                if len(paid) > 1:
-                    self.remember_payment_query(state, requested)
-                    if day is not None:
-                        return "В эту дату есть несколько подходящих оплат. Уточните номер платежа в клинике, чтобы получить нужный чек."
+            paid, error = self.payments_for_amount(requested, day)
+            if error:
+                self.remember_payment_query(state, requested, topic)
+                return error
+            if len(paid) > 1:
+                self.remember_payment_query(state, requested, topic)
+                if day is not None:
+                    return "В эту дату есть несколько подходящих оплат. Уточните номер платежа в клинике, чтобы получить нужный чек."
+                if requested is not None:
                     return "Есть несколько оплат на эту сумму. Уточните дату списания, чтобы найти нужный чек."
-                return self.selected_payment_receipt(paid[0])
-            if "get_receipts" not in self.findings:
-                return None
-            receipts = self.findings["get_receipts"].values()
-            registered = [item for item in receipts if item.status == "succeeded" and item.number]
-            if registered:
-                answers = []
-                for item in registered:
-                    payment = self.payments.get(item.payment_id) if item.type == "payment" else None
-                    amount = f" за оплату {rub(payment['amount'])}" if payment is not None else ""
-                    answers.append(f"Чек № {item.number}{amount}.")
-                return "\n".join(dict.fromkeys(answers))
-            if "get_receipts" in self.incomplete:
-                return "Чек пока не нашёл. Проверка ещё не закончена."
-            if any(item.status == "pending" for item in receipts):
-                return "Чек ещё регистрируется."
-            return "Чек по первой оплате пока не зарегистрирован."
+                return "В плане несколько подтверждённых оплат. Уточните сумму или дату списания, чтобы найти нужный чек."
+            return self.selected_payment_receipt(paid[0])
         if topic == "refund_status":
             values = self.findings.get("get_refunds_list", self.findings.get("get_refund"))
             if values is None:
@@ -1174,11 +1180,11 @@ class BuyerTools:
         if selected and not matching_unpaid_attempt and not self.human:
             paid, error = self.payments_for_amount(requested, day)
             if error:
-                self.remember_payment_query(state, requested)
+                self.remember_payment_query(state, requested, topic)
                 return error
             item = paid[0]
         if len(paid) > 1 and not self.human:
-            self.remember_payment_query(state, requested)
+            self.remember_payment_query(state, requested, topic)
             if any((checked := self.checked_orders.get(payment.id)) is not None and checked["verified_at"] is None
                    for payment in paid):
                 return "В плане несколько платежей. Продолжу сверку, чтобы уточнить назначение списания."

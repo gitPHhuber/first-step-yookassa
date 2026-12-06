@@ -1134,6 +1134,219 @@ class AgentTests(unittest.TestCase):
                          [{"status": "proposed", "approved_at": None}])
         self.assertEqual(self.rows("SELECT id FROM demo_operations WHERE kind='refund'"), [])
 
+    def test_generic_receipt_uses_all_confirmed_payments_before_selecting_one(self):
+        self.pay_next_part(self.pay())
+        original_operations = self.rows("SELECT id FROM demo_operations")
+        original_creations = self.rows("SELECT id FROM mcp_log WHERE tool LIKE 'create_%'")
+        requests = (
+            "пришлите чек за оплату плиз",
+            "скиньте квитанцию мне бухгалтерия требует",
+            "Мне для налогового вычета нужен чек за взнос",
+            "платёж прошёл а бумажка где",
+        )
+        for text in requests:
+            for configured in (True, False):
+                with self.subTest(text=text, configured=configured), patch.object(self.model, "configured", configured):
+                    steps = (("get_receipts", {"payment_id": "first"}),
+                             ("finish", {"intent": "check", "topic": "receipt"})) if configured else ()
+                    reply, view = self.read(text, *steps)
+                    self.assertIn("Уточните", reply)
+                    self.assertNotIn("Чек №", reply)
+                    self.assertIsNone(view["offer_id"])
+        self.assertEqual(self.rows("SELECT id FROM demo_operations"), original_operations)
+        self.assertEqual(self.rows("SELECT id FROM mcp_log WHERE tool LIKE 'create_%'"), original_creations)
+        self.assertEqual(self.rows("SELECT id FROM refunds"), [])
+
+    def test_saved_ambiguous_receipt_asks_for_date_before_showing_a_number(self):
+        root, part, numbers = self.equal_payments_with_dates()
+        with patch.object(self.model, "configured", False), patch.object(
+            self.service, "gateway", side_effect=AssertionError("Historical lookup should use saved confirmation"),
+        ):
+            reply, _ = self.read("Где чек за 20 тысяч?")
+        self.assertIn("Уточните дату", reply)
+        self.assertNotIn("Чек №", reply)
+        with patch.object(self.model, "configured", False):
+            reply, _ = self.read("7 марта")
+        self.assertIn(f"Чек № {numbers[part['id']]} за оплату 20 000 ₽", reply)
+        self.assertNotIn(f"Чек № {numbers[root['id']]}", reply)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 2)
+        self.assertEqual(self.rows("SELECT id FROM refunds"), [])
+
+    def test_ambiguous_receipt_does_not_need_the_first_receipt_service(self):
+        self.pay_next_part(self.pay())
+        original_operations = self.rows("SELECT id FROM demo_operations")
+        original_mcp = self.sales.mcp
+
+        def mcp(*args, **kwargs):
+            if args[3] == "get_receipts":
+                raise MCPError("Receipt service unavailable")
+            return original_mcp(*args, **kwargs)
+
+        with patch.object(self.sales, "mcp", side_effect=mcp) as calls:
+            reply, _ = self.read("Пришлите чек", ("finish", {"intent": "receipt"}))
+        self.assertIn("Уточните сумму или дату", reply)
+        self.assertNotIn("Чек №", reply)
+        self.assertFalse(any(call.args[3] == "get_receipts" for call in calls.call_args_list))
+        self.assertEqual(self.rows("SELECT id FROM demo_operations"), original_operations)
+
+    def test_receipt_without_currency_does_not_guess_another_amount(self):
+        self.pay()
+        original_operations = self.rows("SELECT id FROM demo_operations")
+        for text in ("Пришлите чек за 100000", "Чек на 100000", "Квитанцию на сумму 100000"):
+            for finish in ({"intent": "receipt"}, {"intent": "check", "topic": "receipt"}, None):
+                with self.subTest(text=text, finish=finish), patch.object(self.model, "configured", finish is not None):
+                    steps = (("finish", finish),) if finish else ()
+                    reply, _ = self.read(text, *steps)
+                    self.assertRegex(reply, "Уточните.*сумму в рублях")
+                    self.assertNotIn("Чек №", reply)
+        self.assertEqual(self.rows("SELECT id FROM demo_operations"), original_operations)
+
+    def test_payment_date_followup_keeps_the_original_topic_without_model(self):
+        root, part, numbers = self.equal_payments_with_dates()
+        reply, _ = self.read("За что списали 20 тысяч?", ("finish", {"intent": "paid_dispute"}))
+        self.assertIn("Уточните дату", reply)
+        _, _, state = self.dialog.chat(self.chat)
+        self.assertEqual(state["payment_lookup"]["topic"], "payment")
+        with patch.object(self.model, "configured", False):
+            reply, _ = self.read("7 марта")
+        self.assertIn("Назначение:", reply)
+        self.assertIn(f"Чек № {numbers[part['id']]}", reply)
+        self.assertNotIn(f"Чек № {numbers[root['id']]}", reply)
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 2)
+
+    def test_receipt_date_followup_does_not_survive_an_unrelated_turn(self):
+        self.equal_payments_with_dates()
+        self.read("Где чек за 20 тысяч?", ("finish", {"intent": "receipt"}))
+        with patch.object(self.model, "configured", False):
+            self.read("Мне нужно подумать")
+            with patch.object(self.sales, "mcp", wraps=self.sales.mcp) as calls:
+                reply, _ = self.read("7 марта")
+        self.assertNotIn("Чек №", reply)
+        self.assertFalse(any(call.args[3] == "get_receipts" for call in calls.call_args_list))
+
+    def test_receipt_date_followup_does_not_override_move_stop_or_medical(self):
+        self.equal_payments_with_dates()
+        requests = (
+            "Перенесите оплату на 7 марта",
+            "7 марта мне было больно, передайте врачу",
+            "Хочу возврат за 7 марта",
+            "7 марта остановите списания",
+        )
+        for text in requests:
+            with self.subTest(text=text):
+                self.read("Где чек за 20 тысяч?", ("finish", {"intent": "receipt"}))
+                with patch.object(self.model, "configured", False), patch.object(
+                    self.sales, "mcp", wraps=self.sales.mcp,
+                ) as calls:
+                    reply, _ = self.read(text)
+                self.assertNotIn("Чек №", reply)
+                self.assertFalse(any(call.args[3] == "get_receipts" for call in calls.call_args_list))
+        self.assertEqual(len(self.rows("SELECT id FROM demo_operations WHERE kind='payment'")), 2)
+
+    def test_receipt_lookup_filters_other_payment_and_refund_documents(self):
+        self.pay()
+        original_operations = self.rows("SELECT id FROM demo_operations")
+        real_gateway = self.service.gateway
+
+        def gateway(shop):
+            actual = real_gateway(shop)
+            real_call = actual.call
+
+            def call(tool, args=None):
+                result = real_call(tool, args)
+                if tool == "get_receipts" and result.items:
+                    receipt = result.items[0]
+                    return Page([
+                        replace(receipt, id="different-payment-receipt", payment_id="different-payment", number="receipt-foreign"),
+                        replace(receipt, id="refund-document", type="refund", refund_id="unknown-refund", number="receipt-refund"),
+                    ], None)
+                return result
+
+            actual.call = call
+            return actual
+
+        for configured in (True, False):
+            with self.subTest(configured=configured), patch.object(self.model, "configured", configured), patch.object(
+                self.service, "gateway", side_effect=gateway,
+            ):
+                steps = (("finish", {"intent": "receipt"}),) if configured else ()
+                reply, _ = self.read("пришлите чек", *steps)
+            self.assertNotIn("Чек №", reply)
+            self.assertNotIn("receipt-foreign", reply)
+            self.assertNotIn("receipt-refund", reply)
+        self.assertEqual(self.rows("SELECT id FROM demo_operations"), original_operations)
+
+    def test_receipt_lookup_requires_payment_amount_and_currency_to_match(self):
+        self.pay()
+        original_operations = self.rows("SELECT id FROM demo_operations")
+        real_gateway = self.service.gateway
+        for changes in ({"amount": 1}, {"currency": "USD"}):
+            def gateway(shop):
+                actual = real_gateway(shop)
+                real_call = actual.call
+
+                def call(tool, args=None):
+                    result = real_call(tool, args)
+                    if tool == "get_payment":
+                        return replace(result, **changes)
+                    if tool == "get_payments_list":
+                        return Page([replace(item, **changes) for item in result.items], result.next_cursor)
+                    return result
+
+                actual.call = call
+                return actual
+
+            with self.subTest(changes=changes), patch.object(self.service, "gateway", side_effect=gateway):
+                reply, _ = self.read("пришлите чек", ("finish", {"intent": "receipt"}))
+                self.assertNotIn("Чек №", reply)
+        self.assertEqual(self.rows("SELECT id FROM demo_operations"), original_operations)
+
+
+    def test_receipt_with_reminder_complaint_still_selects_the_requested_receipt(self):
+        root = self.pay()
+        part = self.pay_next_part(root)
+        numbers = {row["order_id"]: row["number"] for row in self.rows(
+            "SELECT order_id,number FROM receipts WHERE refund_id IS NULL AND status='succeeded'",
+        )}
+        original_operations = self.rows("SELECT id FROM demo_operations")
+        for configured in (True, False):
+            with self.subTest(configured=configured), patch.object(self.model, "configured", configured):
+                steps = (("get_receipts", {"payment_id": "first"}),
+                         ("finish", {"intent": "check", "topic": "receipt"})) if configured else ()
+                reply, _ = self.read("Я платил 100 тысяч, а мне опять пишут, пришлите чек", *steps)
+                self.assertIn(f"Чек № {numbers[part['id']]}", reply)
+                self.assertIn("100 000 ₽", reply)
+                self.assertNotIn(f"Чек № {numbers[root['id']]}", reply)
+        self.assertEqual(self.rows("SELECT id FROM demo_operations"), original_operations)
+
+    def test_payment_date_followup_works_without_an_issued_treatment(self):
+        root, part, numbers = self.equal_payments_with_dates()
+        self.read("За что списали 20 тысяч?", ("finish", {"intent": "paid_dispute"}))
+        with self.stand.store.db(write=True) as db:
+            db.execute("DELETE FROM treatment_plans WHERE chat_id=?", (self.chat,))
+        with patch.object(self.model, "configured", False):
+            reply, _ = self.read("7 марта")
+        self.assertIn("Назначение:", reply)
+        self.assertIn(f"Чек № {numbers[part['id']]}", reply)
+        self.assertNotIn(f"Чек № {numbers[root['id']]}", reply)
+
+    def test_receipt_does_not_use_a_loaded_scoped_refund_receipt(self):
+        root = self.pay()
+        self.service.refunds.request(root["id"])
+        proposal, = self.rows("SELECT id,amount FROM refunds WHERE status='proposed'")
+        self.service.refunds.approve(proposal["id"], root["amount"] * 100, {})
+        refund, = self.rows("SELECT remote_id FROM refunds WHERE status='succeeded'")
+        numbers = self.rows("SELECT number,refund_id FROM receipts WHERE order_id=?", root["id"])
+        payment_number = next(item["number"] for item in numbers if item["refund_id"] is None)
+        refund_number = next(item["number"] for item in numbers if item["refund_id"] is not None)
+        original_operations = self.rows("SELECT id FROM demo_operations")
+        reply, _ = self.read("Пришлите чек за оплату",
+                            ("get_refunds_list", {}),
+                            ("get_receipts", {"refund_id": refund["remote_id"]}),
+                            ("finish", {"intent": "check", "topic": "receipt"}))
+        self.assertIn(f"Чек № {payment_number} за оплату 20 000 ₽", reply)
+        self.assertNotIn(f"Чек № {refund_number}", reply)
+        self.assertEqual(self.rows("SELECT id FROM demo_operations"), original_operations)
 
 if __name__ == "__main__":
     unittest.main()

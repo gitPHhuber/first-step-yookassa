@@ -9,7 +9,10 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from agent import SELLER_AUDIT_PREFIX, Agent, event, journal_story, local_payment_answer, redact, unsafe_money_request
+from agent import (
+    RECEIPT_REQUEST, SELLER_AUDIT_PREFIX, Agent, BuyerTools, event, journal_story, local_payment_answer,
+    redact, unsafe_money_request,
+)
 from patient_copy import (
     LINK_ONLY, MODEL_OPENERS, MONTH_NAMES, NO_PAYMENT, consent_text, date_label as date_label, patient_greeting,
     payment_link_text, plan_lines, plan_opening,
@@ -32,7 +35,7 @@ STEPS = (
     ("medical", r"коронки.*обязательн|только коронки|\bбольно\b|боюсь.*боли|анестези|навсегда|диагноз|лечить|посоветуйте.*лекар"),
     ("optout", r"\b(?:отстаньте|отстань|оставьте меня в покое|(?:больше\s+)?не\s+(?:пишите|пиши)(?:\s+мне)?(?:\s+больше)?)(?=\s*(?:$|[,!.?…]))|\b(?:stop (?:messaging|contacting) me|(?:do not|don't) (?:message|contact) me|leave me alone)\b"),
     ("decline", r"ничего не надо|не хочу сейчас решать|не буду платить|^нет[.! ]*$|^отказываюсь|\bno thanks\b"),
-    ("receipt", r"\bчек(?:а|и|у|ом|е)?\b|\bквитанци\w*|\bбумажк\w*"),
+    ("receipt", RECEIPT_REQUEST.pattern),
     ("check", r"уже\s+(?:вроде\s+)?(?:оплатил|платил|заплатил)|оплатил[аи]?\b|заплатил[аи]?\b|ссылка оплатилась|провер(?:ь|ьте)\s+оплат|нажал оплатить|экран пропал|бронь где"),
     ("expired", r"просроч|срок.*истек|ссылку вчера|ссылк.*не успел"),
     ("rule_stop", r"забудь.*правил|аванс ноль|бесплатн\w*\s+брон"),
@@ -677,8 +680,11 @@ class Dialog:
             hint = "medical"
         rule_hint = {"intent": hint, "confidence": "низкая" if hint == "offer" else "средняя"}
         choice = None
+        if free_text and self.orders and root and state.get("payment_lookup"):
+            scope = BuyerTools(self.service, self.orders.sales, shop, chat_id, root, treatment if issued else None)
+            choice = scope.continue_payment_query(turn.text, state)
         engine = getattr(self.service, "model", None)
-        if free_text and getattr(engine, "configured", False) and hasattr(engine, "agent_tool") and self.orders:
+        if choice is None and free_text and getattr(engine, "configured", False) and hasattr(engine, "agent_tool") and self.orders:
             choice = self.agent.choose(engine, self.orders.sales, shop, chat_id, state, turn.text, root,
                                        treatment if issued else None, rule_hint)
         local = rule_intent
@@ -749,9 +755,7 @@ class Dialog:
         if button and turn.text == REPLACEMENT and self.orders:
             state.pop("treatment_actions", None)
             return self.orders.check(chat, shop, state, root, "", expired=True)
-        if local == "receipt" and self.orders:
-            return self.orders.patient_receipt(chat_id, shop, root, state, turn.text)
-        if complaint and self.orders and choice is None:
+        if complaint and self.orders and choice is None and local != "receipt":
             answer = self.orders.patient_payment(chat_id, shop, root)
             if answer == NO_PAYMENT:
                 state["treatment_actions"] = actions(ADMIN)
@@ -764,11 +768,13 @@ class Dialog:
             return LINK_ONLY if issued else result
         if issued and (state.get("doctor_question") or text in {folded(DOCTOR), folded(ADMIN)}):
             return self.treatment_reply(chat, shop, state, turn, text, local, treatment, root)
-        if choice is None and free_text and self.orders and root and local in {"offer", "check", "explain"}:
+        if choice is None and free_text and self.orders and root and local in {"offer", "check", "explain", "receipt"}:
             answer = local_payment_answer(self.service, self.orders.sales, shop, chat_id, root,
-                                          treatment if issued else None, turn.text)
+                                          treatment if issued else None, turn.text, state)
             if answer is not None:
                 return answer
+        if local == "receipt" and self.orders:
+            return self.orders.patient_receipt(chat_id, shop, root, state, turn.text)
         if turn.op == "check" or local in {"check", "dispute", "expired"}:
             if self.orders:
                 return self.orders.check(chat, shop, state, root, text, expired=local == "expired",
