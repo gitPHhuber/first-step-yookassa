@@ -365,6 +365,8 @@ function renderPlan() {
   const canceled = view?.plan_status === "canceled";
   const canceling = view?.plan_status === "cancel_requested";
   const paymentAction = view?.actions?.find(action => action.op === "pay");
+  const pendingOffer = view?.issued_plan?.offer_status === "made"
+    && paymentAction?.amount != null && !view?.order_id;
   const payable = view?.offer_id || paymentAction;
   const due = !scene.opening && !canceled && !canceling && !view?.closed
     ? view?.payment_part?.amount ?? (payable ? paymentAction?.amount ?? view.plan?.now : null)
@@ -386,7 +388,8 @@ function renderPlan() {
   $("payment-status").textContent = due ? "К оплате сейчас"
     : canceled && returned ? "Возвращено" : "Получено по плану";
   $("plan-total").hidden = total == null;
-  $("plan-total").textContent = total == null ? "" : "План целиком · " + showAmount(total);
+  $("plan-total").textContent = total == null ? ""
+    : (pendingOffer ? "График до принятия предложения" : "План целиком") + " · " + showAmount(total);
   $("plan-details").hidden = !ready;
   if (ready) {
     const data = scene.parts || {};
