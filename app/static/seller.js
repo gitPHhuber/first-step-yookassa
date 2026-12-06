@@ -156,7 +156,7 @@ function renderMoney(data) {
   update("money", [e, waiting, actions], () => [
     [`Получено за ${e.days} дней`, rub(e.received), paymentNote],
     ["Ждём по планам", rub(e.waiting), counted(waiting, "пациент ждёт", "пациента ждут", "пациентов ждут") + " следующий этап"],
-    ["Вернулись после «подумаю»", price.format(e.returned_after_deferral), "Оплатили первый платёж", "из " + price.format(e.deferred)],
+    ...(e.deferred ? [["Вернулись после «подумаю»", price.format(e.returned_after_deferral), "Оплатили первый платёж", "из " + price.format(e.deferred)]] : []),
     ["Помощник сделал сам", price.format(actions), "Сообщения, сверки, чеки, напоминания",
       {one: "действие", few: "действия", many: "действий"}[plurals.select(actions)]]
   ].map(([label, value, note, unit]) => {
@@ -192,7 +192,8 @@ function renderWorkload(data) {
       return item;
     }));
     get("workload-value").textContent =
-      `Вернулись после «подумаю»: ${price.format(report.returned_patients)} пациентов, оплачено ${rub(report.returned_paid)} · Ждём по планам: ${rub(report.waiting)}`;
+      (report.returned_patients ? `Вернулись после «подумаю»: ${price.format(report.returned_patients)} пациентов, оплачено ${rub(report.returned_paid)} · ` : "")
+      + `Ждём по планам: ${rub(report.waiting)}`;
     get("workload-total").textContent = `Сделано без администратора: ${price.format(report.automatic_actions)} действий`;
     update("workload-fields", [select.value, report.minutes], () => Object.entries(report.minutes).map(([key, value]) => {
       const [wrapper, input] = field(workloadActions[key][1], "number", value);

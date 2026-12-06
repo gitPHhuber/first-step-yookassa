@@ -44,58 +44,45 @@ def scene_office(snapshot, shop):
 
 
 def demo_office(shop):
-    day = date(2027, 3, 7)
+    # Same patient, plan and money as the guest scene in /show?demo=1.
+    day = date(2027, 3, 8)
     now = at_ten(day)
-    implant = {"chat_id": None, "patient": "Анна Соколова", "service": "имплантация", "stages": 2}
-    vision = {"chat_id": "vision", "patient": "Олег Дроздов", "service": DEMO_EXAMPLES["vision"][0].lower(), "stages": 2}
-    beauty = {"chat_id": "cosmetology", "patient": "Марина Ким",
-              "service": DEMO_EXAMPLES["cosmetology"][0].lower(), "stages": 4}
-    implant_total = DEMO_EXAMPLES["implant"][1]
-    vision_total = DEMO_EXAMPLES["vision"][1]
-    beauty_total, advance = DEMO_EXAMPLES["cosmetology"][1:]
-    expires = at_ten(day + 14 * DAY)
-    issued = [
-        dict(plan, total=total, shop=shop.id, doctor="Смирнов", created=now, expires=expires, stopped=False)
-        for plan, total in ((implant, implant_total), (vision, vision_total), (beauty, beauty_total))
-    ]
-    plans = [
-        {"id": plan["chat_id"], "chat_id": plan["chat_id"], "shop": shop.id, "status": "active",
-         "stage_payments": [paid] * plan["stages"]}
-        for plan, paid in ((vision, True), (beauty, False))
-    ]
-    orders = [
-        {"id": plan["chat_id"], "chat_id": plan["chat_id"], "shop": shop.id, "created": now,
-         "status": "succeeded", "verified_at": now, "declined_at": None, "amount": amount}
-        for plan, amount in ((vision, vision_total), (beauty, advance))
-    ]
-    waiting = beauty_total - advance
-    amount = waiting // beauty["stages"]
-    refusal = decline_summary(beauty["patient"], beauty["service"], amount, now, True)
-    for index in range(beauty["stages"]):
-        appointment = day + (1 + 7 * index) * DAY
+    paid_at = at_ten(date(2027, 3, 5))
+    declined = at_ten(date(2027, 3, 7))
+    total, advance = DEMO_EXAMPLES["implant"][1:]
+    implant = {"chat_id": "implant", "patient": "Анна Соколова", "service": "имплантация", "stages": 2}
+    issued = [dict(implant, total=total, shop=shop.id, doctor="Смирнов", created=paid_at,
+                   expires=at_ten(day + 14 * DAY), stopped=False)]
+    plans = [{"id": "implant", "chat_id": "implant", "shop": shop.id, "status": "active",
+              "stage_payments": [False, False]}]
+    orders = [{"id": "implant", "chat_id": "implant", "shop": shop.id, "created": paid_at,
+               "status": "succeeded", "verified_at": paid_at, "declined_at": None, "amount": advance}]
+    refusal = decline_summary(implant["patient"], implant["service"], 100_000, declined, True)
+    for index, (name, amount, service_day) in enumerate((
+        ("Операция", 100_000, date(2027, 3, 10)), ("Коронки", 220_000, date(2027, 6, 10)),
+    )):
         orders.append({
-            "id": f"procedure-{index + 1}", "plan_id": beauty["chat_id"], "chat_id": beauty["chat_id"],
-            "shop": shop.id, "created": now, "status": "pending" if index == 0 else "scheduled", "verified_at": None,
-            "declined_at": None,
-            "seq": index + 1, "stage_index": index, "name": f"Процедура {index + 1}", "amount": amount,
-            "service_day": appointment.isoformat(), "due": at_ten(appointment - DAY),
+            "id": f"stage-{index + 1}", "plan_id": "implant", "chat_id": "implant", "shop": shop.id,
+            "created": paid_at, "status": "pending" if index == 0 else "scheduled", "verified_at": None,
+            "declined_at": None, "seq": index + 1, "stage_index": index, "name": name, "amount": amount,
+            "service_day": service_day.isoformat(), "due": at_ten(service_day - 3 * DAY),
         })
-        if index == 0:
-            orders[-1].update(declined_at=now, waiting_for_link=True, decline_summary=refusal)
-    received = vision_total + advance
-    counts = dict.fromkeys(ACTION_COUNTS, 0) | {"links": 3, "reconciliations": 2, "receipts": 2}
+    orders[1].update(declined_at=declined, waiting_for_link=True, decline_summary=refusal)
+    received = advance
+    waiting = total - advance
+    counts = dict.fromkeys(ACTION_COUNTS, 0) | {"links": 2, "reconciliations": 2, "receipts": 1}
     return {
         "now": now, "demo": False, "training_data": True, "shops": {shop.id: shop.name},
         "issued_plans": issued, "plans": plans, "orders": orders,
-        "economics": {"days": 30, "model_rub": 0, "waiting": waiting, "paid_plans": 2, "received": received,
-                      "payments": 2, "deferred": 0, "returned_after_deferral": 0},
+        "economics": {"days": 30, "model_rub": 0, "waiting": waiting, "paid_plans": 1, "received": received,
+                      "payments": 1, "deferred": 0, "returned_after_deferral": 0},
         "money": {"received": received, "returned": 0, "waiting": waiting},
         "workload": {shop.id: {"counts": counts, "minutes": WorkloadMinutes().model_dump(), "returned_patients": 0,
                                "returned_paid": 0, "waiting": waiting, "waiting_patients": 1,
                                "automatic_actions": sum(counts.values())}},
-        "journal": {"payments": 2, "refunds": 0, "receipts": 2},
+        "journal": {"payments": 1, "refunds": 0, "receipts": 1},
         "usage": {"usd": None, "calls": 0, "input": 0, "output": 0},
-        "mcp_log": [{"tool": "create_payment", "result": "canceled", "created": now, "payment_summary": refusal}],
+        "mcp_log": [{"tool": "create_payment", "result": "canceled", "created": declined, "payment_summary": refusal}],
         "model_conversations": {"conversations": 0, "average_tokens": 0, "average_kopeks": None, "latest": []},
         "refunds": [], "approvals": [], "handoffs": [], "fulfillable": [], "installments": [], "bookings": [],
         "objections": [], "notifications": [], "summary": None,

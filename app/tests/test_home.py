@@ -84,7 +84,7 @@ class HomeTests(unittest.TestCase):
             assert stand.client.post("/api/show", json={"action": "reset", "chat": chat}, auth=AUTH).status_code == 200
 
 
-    def test_demo_office_shows_three_sample_patients_before_any_scene_runs(self):
+    def test_demo_office_shows_scene_patient_before_any_scene_runs(self):
         with Stand(consultation=True) as stand:
             issue_plan(stand.service, "quiet", PlanDraft(
                 patient="Личный пациент", doctor="Смирнов", service="имплантация", total=340_000,
@@ -94,14 +94,14 @@ class HomeTests(unittest.TestCase):
             with stand.store.db() as db:
                 assert db.execute("SELECT COUNT(*) FROM treatment_plans").fetchone()[0] == 1
                 assert db.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
-            assert {plan["service"] for plan in office["issued_plans"]} == {
-                "имплантация", "лазерная коррекция зрения", "курс косметологии",
-            }
-            assert len({plan["patient"] for plan in office["issued_plans"]}) == 3
+            assert [(plan["patient"], plan["service"], plan["total"]) for plan in office["issued_plans"]] == [
+                ("Анна Соколова", "имплантация", 340_000),
+            ]
+            assert office["economics"]["received"] == 20_000
+            assert [order["amount"] for order in office["orders"] if order["declined_at"]] == [100_000]
             assert all(plan["patient"] != "Личный пациент" for plan in office["issued_plans"])
             assert any(order["declined_at"] for order in office["orders"])
             assert any(order["verified_at"] for order in office["orders"])
-            assert any(plan["chat_id"] is None for plan in office["issued_plans"])
 
     def test_model_shop_ceiling_still_allows_plain_language_and_shows_shop_in_office(self):
         with Stand(consultation=True) as stand:

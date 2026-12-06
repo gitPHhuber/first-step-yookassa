@@ -123,7 +123,7 @@ class ShowGuestCabinetTests(unittest.TestCase):
                     self.assertNotIn(private_chat, response.text)
                     self.assertNotIn(plan["code"], response.text)
             generic = stand.client.get("/api/seller?demo=1").json()
-            self.assertEqual(len(generic["issued_plans"]), 3)
+            self.assertEqual(len(generic["issued_plans"]), 1)
             self.assertNotIn("scene", generic)
             self.assertEqual(stand.client.get("/api/seller?scene=1").status_code, 401)
             self.assertEqual(stand.client.get("/seller?scene=1").status_code, 401)
