@@ -12,7 +12,7 @@
 .qr-mini .q { padding: 8px; border: 1px solid var(--line); border-radius: 10px; }
 .qr-mini svg { width: 132px; height: 132px; display: block; }
 .qr-mini .cap { max-width: 150px; text-align: center; }
-.site { display: inline-block; margin-top: 20px; }
+.site { display: inline-flex; align-items: center; margin-top: 20px; }
 
 .sec { margin-top: 48px; }
 .sec h2 { margin-bottom: 12px; }
