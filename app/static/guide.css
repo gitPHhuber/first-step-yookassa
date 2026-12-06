@@ -1,0 +1,35 @@
+.guide {
+  max-width: 880px;
+}
+
+.guide-nav,
+.guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+}
+
+.guide-section {
+  margin-top: 16px;
+  padding: clamp(16px, 4vw, 28px);
+  scroll-margin-top: 16px;
+}
+
+.guide-section > * + * {
+  margin-top: 12px;
+}
+
+.guide-section ol {
+  padding-inline-start: 24px;
+}
+
+.guide-section li + li {
+  margin-top: 8px;
+}
+
+.guide-note {
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: var(--soft);
+}

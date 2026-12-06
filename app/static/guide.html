@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Как посмотреть демо, оплатить этап лечения и подключить клинику к Первому шагу.">
+  <title>Руководство · Первый шаг</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/light.css">
+  <link rel="stylesheet" href="/static/guide.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19h5v-5h5V9h6"/></svg></span>
+      Первый шаг
+    </a>
+  </header>
+  <main class="page guide">
+    <header class="page-head">
+      <div>
+        <h1>Руководство</h1>
+        <p class="lead">Как проверить демо, оплатить этап и подключить клинику.</p>
+      </div>
+    </header>
+    <nav class="guide-nav" aria-label="Разделы руководства">
+      <a href="#demo">Демо</a>
+      <a href="#patient">Пациенту</a>
+      <a href="#clinic">Клинике</a>
+      <a href="#integration">Интегратору</a>
+    </nav>
+
+    <section class="box guide-section" id="demo" aria-labelledby="demo-title">
+      <h2 id="demo-title">Посмотреть демо</h2>
+      <p>Откройте сцену и сверьте план лечения и первый платёж. В «Ленте» видны решения помощника, в «Платежах» видны учебные операции, в «Кабинете» видны статусы планов. Сцена открывается в режиме просмотра.</p>
+      <div class="guide-actions">
+        <a class="btn main" href="/show?demo=1">Открыть демо</a>
+        <a class="btn" href="https://t.me/stom_clinic_demo_bot">Открыть учебный бот</a>
+      </div>
+    </section>
+
+    <section class="box guide-section" id="patient" aria-labelledby="patient-title">
+      <h2 id="patient-title">Пациенту</h2>
+      <p>В учебном боте нажмите «Запустить». Выберите план и изучите условия оплаты. Чтобы пройти сценарий сомнения, нажмите «Пока нет», затем «Дорого».</p>
+      <ol>
+        <li>Сверьте аванс и предстоящие этапы. В примере аванс составляет <strong>20 000 ₽</strong>, доплата перед операцией <strong>100 000 ₽</strong>, а платёж перед коронками <strong>220 000 ₽</strong>. Суммы сервис берёт из утверждённого плана врача.</li>
+        <li>Выберите первый платёж. Если бот запросит контакт для чека, передайте его перед переходом в кассу. Оплату подтверждает сам пациент на странице ЮKassa. Для будущих автоматических доплат требуется отдельное согласие пациента.</li>
+        <li>Вернитесь в чат после оплаты. Чек появится после регистрации. Если в плане несколько платежей, укажите в просьбе о чеке сумму, дату или этап, чтобы помощник сверил нужную операцию.</li>
+      </ol>
+      <p class="guide-note"><strong>Если результат пока неизвестен.</strong> Нажмите «Проверить оплату», если кнопка доступна, или попросите помощника проверить её в чате. Дождитесь сверки прежней операции перед повторной оплатой, чтобы избежать двойного платежа.</p>
+    </section>
+
+    <section class="box guide-section" id="clinic" aria-labelledby="clinic-title">
+      <h2 id="clinic-title">Клинике</h2>
+      <ol>
+        <li>На странице подключения добавьте токен MCP своего магазина ЮKassa, прайс и, если используется Telegram, токен бота клиники.</li>
+        <li>Нажмите «Подготовить правила». Сверьте цены, аванс, сроки доплат и данные для чека. Нажмите «Включить помощника» после проверки.</li>
+        <li>Выдайте утверждённый план и передайте пациенту личную ссылку. Помощник объяснит график, проверит оплату и найдёт чек. Возврат утверждает администратор клиники.</li>
+      </ol>
+      <div class="guide-actions">
+        <a class="btn main" href="/connect">Подключить клинику</a>
+        <a class="btn" href="/seller?demo=1">Учебный кабинет</a>
+      </div>
+    </section>
+
+    <section class="box guide-section" id="integration" aria-labelledby="integration-title">
+      <h2 id="integration-title">Интегратору</h2>
+      <p>Сервис сверяет статус через <code>get_payment</code> и ищет чек через <code>get_receipts</code> по подтверждённой операции плана. При неизвестном результате создания платежа сначала проверяет прежнюю попытку. Правила запуска, передачу плана через API и инструменты MCP описывает README.</p>
+      <div class="guide-actions">
+        <a href="/openapi.json">Схема OpenAPI</a>
+        <a href="https://github.com/gitPHhuber/first-step-yookassa/blob/main/README.md">README на GitHub</a>
+        <a href="https://github.com/gitPHhuber/first-step-yookassa/tree/main/atlas">Код сайта и бота «АТЛАС»</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
