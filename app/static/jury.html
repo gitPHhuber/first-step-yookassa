@@ -66,15 +66,20 @@
     <section class="jury-section" aria-labelledby="connect-title">
       <h2 id="connect-title">3. Клиника подключается за три шага</h2>
       <ol class="jury-steps">
-        <li><strong>Форма на сайте, без разработчика.</strong> Клиника вставляет ключ ЮKassa, присылает прайс и токен своего бота. Помощник начинает отвечать пациентам в её Telegram-боте</li>
-        <li><strong>Чат на сайте клиники.</strong> Одна строка кода
-          <pre><code>&lt;iframe src="https://shag.pribyl-est.ru/embed?shop=quiet"&gt;&lt;/iframe&gt;</code></pre></li>
-        <li><strong>План из программы клиники.</strong> Один запрос, и назавтра помощник сам напишет пациенту
+        <li><strong>Подключить магазин через форму.</strong> Сотрудник добавляет токен MCP ЮKassa и прайс, проверяет предложенные правила и нажимает «Включить помощника». Для работы в Telegram можно подключить бота клиники.</li>
+        <li><strong>Добавить чат на сайт.</strong> После подключения скопируйте «Код для вставки на сайт» и вставьте его в HTML-блок сайта. В готовом iframe уже указан адрес чата вашей клиники.</li>
+        <li><strong>Выдать план из программы клиники.</strong> Сервер CRM передаёт утверждённый план и получает личную ссылку для пациента. Пример для тестового магазина (даты замените на даты лечения):
           <pre><code>POST /api/plan
-{"patient": "Анна Соколова", "doctor": "Иван Смирнов",
- "service": "Имплантация", "total": 340000,
- "stages": [{"name": "Операция", "date": "2027-03-10"},
-            {"name": "Коронки", "date": "2027-06-10"}]}</code></pre></li>
+Content-Type: application/json
+X-Seller-Key: &lt;код доступа к кабинету клиники&gt;
+
+{"external_id": "visit-example-01",
+ "patient": "Учебный пациент", "doctor": "Учебный врач",
+ "service": "Имплантация", "total": 340000, "advance": 20000,
+ "require_sandbox": true,
+ "stages": [{"name": "Операция", "date": "2027-03-10", "amount": 100000},
+            {"name": "Коронки", "date": "2027-06-10", "amount": 220000}]}</code></pre>
+          Сервер получает <code>201</code> и поле <code>url</code>. Пациенту передают эту ссылку. Для напоминаний через собственный бот клиника отдельно привязывает Telegram пациента и настраивает доставку.</li>
       </ol>
       <div class="jury-links">
         <a class="btn" href="/connect" target="_blank" rel="noopener">Открыть форму подключения</a>
