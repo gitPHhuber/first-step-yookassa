@@ -56,17 +56,18 @@
           <p class="me">Я вчера вроде платил, а мне опять пишут</p>
           <p class="bot">Проверил в ЮKassa. <b>20 000 ₽</b> от 6 декабря получены, чек № 2116735779.<br>Сообщение было про следующую оплату, <b>100 000 ₽</b> до 17 декабря.<br>Сегодня платить ничего не нужно.</p>
           <p class="me">Пришлите чек</p>
-          <p class="bot">🧾 Чек № 2116735779. Чек отправляется на контакт, указанный при оплате. Если его нет на почте, обратитесь в клинику.</p>
+          <p class="bot">🧾 Учебная оплата <b>20 000 ₽</b> подтверждена. Кнопка под сообщением открывает документ этой операции.</p>
+          <p class="keys"><span>Учебный чек</span></p>
         </figure>
       </div>
     </section>
 
     <section class="jury-section" aria-labelledby="connect-title">
-      <h2 id="connect-title">Клиника подключается за три шага</h2>
+      <h2 id="connect-title">Как клиника подключает помощника</h2>
       <ol class="jury-steps">
-        <li><strong>Форма.</strong> Токен MCP ЮKassa, прайс и бот клиники</li>
+        <li><strong>Форма.</strong> Токен MCP ЮKassa и прайс. Бот по желанию. Сотрудник проверяет и утверждает правила</li>
         <li><strong>Сайт.</strong> Готовый код чата вставляется в страницу</li>
-        <li><strong>Программа клиники.</strong> План уходит одним запросом <code>POST /api/plan</code></li>
+        <li><strong>Программа клиники.</strong> CRM получает личную ссылку на план по одному запросу <code>POST /api/plan</code></li>
       </ol>
       <div class="jury-links">
         <a class="btn" href="/connect" target="_blank" rel="noopener">Форма подключения</a>
