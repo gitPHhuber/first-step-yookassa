@@ -23,7 +23,6 @@ AMOUNTS = {
 def transcript(stand):
     case = Conversation(stand)
     case.start(demo=True)
-    case.click(DEMO_PREVIEWS["tomorrow"])
     case.click("Пока нет")
     case.click("Дорого")
     case.transcript.append("Пациент не отвечает.")
@@ -52,6 +51,27 @@ class TreatmentR2Tests(unittest.TestCase):
         for value in ("Что останавливает?", "306 000 ₽ вместо 340 000 ₽", "Оплата 18 000 ₽ получена",
                       "Оплата 10 000 ₽ получена", "Оплата 16 000 ₽ получена"):
             self.assertIn(value, output)
+
+    def test_demo_bot_asks_decision_then_offers_two_installments(self):
+        with Stand(consultation=True) as stand:
+            case = Conversation(stand)
+            case.start(demo=True)
+            first = case.telegram.sent[-1]["text"]
+            self.assertIn("Вчера вы были у нас на консультации, доктор Смирнов составил план: имплантация, 340 000 ₽", first)
+            self.assertTrue(first.endswith("Что решили?"))
+            case.click("Пока нет")
+            self.assertEqual(case.telegram.sent[-1]["text"], REASON_QUESTION)
+            case.click("Дорого")
+            answer = case.telegram.sent[-1]["text"]
+            for value in ("Рассрочка по этапам лечения без процентов", "100 000 ₽", "220 000 ₽",
+                          "Рассрочка от банка на 12–24 месяца: от 14 200 ₽ в месяц"):
+                self.assertIn(value, answer)
+            self.assertNotIn("кредит", answer.casefold())
+            case.click("Рассрочка от банка")
+            self.assertIn("оформит рассрочку от банка-партнёра", case.telegram.sent[-1]["text"])
+            self.assertEqual(case.dialog.get(case.id)["handoffs"], ["Рассрочка от банка"])
+            case.click(DEMO_PREVIEWS["silence"])
+            self.assertIn("306 000 ₽ вместо 340 000 ₽", case.telegram.sent[-1]["text"])
 
     def test_web_examples_and_idempotent_demo_preview(self):
         with Stand(consultation=True) as stand:

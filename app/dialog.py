@@ -60,6 +60,7 @@ REASONS = {
     "receipt": "Чек не зарегистрирован", "refund": "Запрос возврата", "terms_changed": "Правила изменились",
     "retry_expired": "Истёк срок доплаты", "bank_decline": "Банк не провёл списание",
     "stop": "Пациент остановил списания и напоминания", "reschedule": "Просьба отложить оплату",
+    "bank_installment": "Рассрочка от банка",
 }
 OBJECTIONS = {"wait": "Нужно подумать", "budget": "Бюджет ниже аванса", "special": "Особые условия",
               "terms": "Не подходит срок доплаты", "installments": "Другой порядок оплаты",
@@ -76,7 +77,9 @@ NOT_NOW = "Не сейчас"
 NOT_YET = "Пока нет"
 WILL_START = "Буду лечиться"
 REASON_CHOICES = {"Дорого": "expensive", "Страшно": "scared", "Нет времени": "no_time", "Другое": "other"}
-REASON_QUESTION = "Понимаю. Что останавливает? Передам клинике, чтобы вам было удобнее"
+REASON_QUESTION = "Понимаю. Что останавливает? Выберите вариант или напишите своими словами"
+BANK = "Рассрочка от банка"
+THINK = "Подумаю"
 DEMO_PREVIEWS = {"tomorrow": "Показать, что придёт завтра",
                  "silence": "Показать, что придёт, если промолчать"}
 PAY_BY_LINK = "Буду платить по ссылке"
@@ -105,6 +108,10 @@ def treatment_followup(issued, now):
     visit_day = moscow_day(issued["created"])
     visit = "Вчера" if visit_day == moscow_day(now) - timedelta(days=1) else date_label(visit_day)
     author = f"доктор {issued['doctor']} составил" if issued.get("doctor") else "клиника составила"
+    if issued.get("demo"):
+        message = (f"{patient_greeting(issued.get('patient'))} {visit} вы были у нас на консультации, {author} план: "
+                   f"{issued['service']}, {rub(issued['total'])}. Что решили?")
+        return message, actions(f"Начать с {rub(issued['advance'])}", NOT_YET, DOCTOR)
     message = (f"{patient_greeting(issued.get('patient'))} {visit} вы были у нас на консультации, {author} план. "
                f"Напомню: {issued['service']}, {rub(issued['total'])}, "
                f"начать можно с {rub(issued['advance'])}. Что решили?")
@@ -1098,6 +1105,12 @@ class Dialog:
             self.handoff(chat_id, "human", state.pop("budget_request", None))
             state["treatment_actions"] = []
             return "Передал вашу просьбу администратору. Ответ придёт сюда."
+        if text == folded(BANK) and info.get("demo") and not root:
+            self.handoff(chat_id, "bank_installment", f"Пациент просит рассрочку от банка на {rub(info['total'])}.")
+            state.pop("draft", None)
+            state["treatment_actions"] = actions(advance)
+            return ("Передал заявку администратору клиники. Он свяжется с вами и оформит рассрочку от банка-партнёра.\n"
+                    "План сохранён.")
         if root and local == "explain":
             return self.treatment_payment_explanation(chat_id)
         if root and root["status"] != "canceled":
@@ -1255,6 +1268,13 @@ class Dialog:
             if reason == "expensive":
                 state.pop("draft", None)
                 advance = rub(plan["now"])
+                if info.get("demo"):
+                    monthly = rub(int(round(info["total"] / 24, -2)))
+                    state["treatment_actions"] = actions(f"Начать с {advance}", BANK, THINK)
+                    return "\n".join(("Понимаю, сумма большая. Платить всё сразу не нужно, есть два варианта.",
+                                      "1. Рассрочка по этапам лечения без процентов. " + " ".join(plan_lines(plan, shop, now)),
+                                      f"2. Рассрочка от банка на 12–24 месяца: от {monthly} в месяц.",
+                                      f"Начнём с {advance}?"))
                 state["treatment_actions"] = actions(f"Начать с {advance}", DOCTOR, LATER)
                 return "\n".join(("Понимаю, сумма большая. Всю её сразу платить не нужно.",
                                   *plan_lines(plan, shop, now), f"Начнём с {advance}?"))
@@ -1297,7 +1317,7 @@ class Dialog:
             with self.store.db(write=True) as db:
                 db.execute("UPDATE treatment_plans SET offer_at=COALESCE(offer_at,?) WHERE chat_id=?",
                            (next_day(now, shop.followup_hour), chat_id))
-        if text == folded(LATER) and issued["reason"]:
+        if text in {folded(LATER), folded(THINK)} and issued["reason"]:
             state["treatment_actions"] = []
             return "Хорошо, не тороплю. План сохранён. Если писать не нужно, ответьте «стоп»."
         state.update(pending_reason=True, treatment_actions=actions(*REASON_CHOICES))

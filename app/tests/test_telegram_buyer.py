@@ -199,15 +199,10 @@ class BuyerTelegramTests(unittest.TestCase):
             self.assertTrue(first["issued_plan"]["demo"])
             self.assertEqual(first["slot"], "2027-03-15")
             self.assertEqual(first["issued_plan"]["stages"][1]["date"], "2027-06-15")
-            self.assertTrue(fake.sent[-1]["text"].startswith("Илья, здравствуйте."))
-            self.assertEqual(fake.sent[-1]["entities"][0]["type"], "italic")
-            fake.click(self.button(fake, "Показать, что придёт завтра"))
-            bot.poll_once()
-            self.assertIn("Вчера вы были у нас на консультации, доктор Смирнов составил план.", fake.sent[-1]["text"])
+            self.assertEqual(fake.sent[-1]["text"], "Илья, здравствуйте. Вчера вы были у нас на консультации, "
+                             "доктор Смирнов составил план: имплантация, 340 000 ₽. Что решили?")
             self.assertEqual([x["text"] for row in fake.sent[-1]["reply_markup"]["inline_keyboard"] for x in row],
-                             ["Буду лечиться", "Пока нет", "Показать, что придёт, если промолчать"])
-            fake.click(self.button(fake, "Буду лечиться"))
-            bot.poll_once()
+                             ["Начать с 20 000 ₽", "Пока нет", "Вопрос врачу", "Показать, что придёт, если промолчать"])
             fake.click(self.button(fake, "Начать с 20 000 ₽"))
             bot.poll_once()
             self.assertTrue(self.button(fake, "Оплатить 20 000 ₽"))
