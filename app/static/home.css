@@ -60,3 +60,5 @@
 @media (max-width: 420px) {
   .cta .btn { white-space: normal; text-align: center; }
 }
+
+.chat-cap { margin: 0 0 12px; font-size: 13px; font-weight: 600; color: var(--muted, #5b6b66); text-transform: uppercase; letter-spacing: .04em; }
