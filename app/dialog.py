@@ -491,6 +491,9 @@ class Dialog:
                     offered = default
                 view["actions"] = [dict(action, op="pay") if payment_action(action["value"]) else action
                                    for action in (offered if offered is not None else default)]
+                for action in view["actions"]:
+                    if action["value"] == ACCEPT_OFFER and "offer_advance" in info:
+                        action["amount"] = info["offer_advance"]
                 if info.get("demo") and not info["stopped"] and not state.get("patient_reminder"):
                     if treatment["follow_sent"] is None and treatment["offer_at"] is None:
                         view["demo_preview"] = "tomorrow"

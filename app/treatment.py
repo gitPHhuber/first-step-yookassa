@@ -334,11 +334,17 @@ def plan_view(row, shop, now, *, seller=False, order_offer=None):
     if rule.kind == "discount" and row["accepted"] is not None and active:
         total = discounted_total(total, rule.percent)
     quoted = order_offer or quote(shop, shop.default_stage, treatment=dict(raw, total=total))
+    offer_advance = None
+    if offer_status == "made" and active:
+        offer_total = discounted_total(total, rule.percent) if rule.kind == "discount" else total
+        offer_advance = quote(shop, shop.default_stage, treatment=dict(raw, total=offer_total)).get("now")
     for stage, part in zip(raw["stages"], quoted.get("parts", []), strict=False):
         stage["amount"] = part["remaining"]
     info = dict(raw, total=quoted.get("total", total), advance=quoted.get("now"), offer_status=offer_status,
                 offer_until=row["offer_until"], offer_kind=rule.kind, created=row["created"],
                 follow_sent=row["follow_sent"], offer_at=row["offer_at"], stopped=bool(row["stopped"]))
+    if offer_advance is not None:
+        info["offer_advance"] = offer_advance
     if seller:
         info.update(code=row["code"], shop=row["shop"], chat_id=row["chat_id"], telegram_chat=row["telegram_chat"],
                     expires=row["expires"], follow_at=row["follow_at"], opened=row["chat_id"] is not None,

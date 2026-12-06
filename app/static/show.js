@@ -364,9 +364,10 @@ function renderPlan() {
   const total = view?.plan?.total ?? scene.plan_total ?? scene.opening?.total;
   const canceled = view?.plan_status === "canceled";
   const canceling = view?.plan_status === "cancel_requested";
-  const payable = view?.offer_id || view?.actions?.some(action => action.op === "pay");
+  const paymentAction = view?.actions?.find(action => action.op === "pay");
+  const payable = view?.offer_id || paymentAction;
   const due = !scene.opening && !canceled && !canceling && !view?.closed
-    ? view?.payment_part?.amount ?? (payable ? view.plan?.now : null)
+    ? view?.payment_part?.amount ?? (payable ? paymentAction?.amount ?? view.plan?.now : null)
     : null;
   const amount = due || (canceled && returned ? returned : received);
   $("stage").classList.toggle("is-declined", Boolean(failed));
