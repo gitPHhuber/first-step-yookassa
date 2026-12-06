@@ -513,7 +513,11 @@ function renderOperations() {
   const key = JSON.stringify([scene.chat_id, patient, scene.payments]);
   if (key === lastOperations) return;
   lastOperations = key;
-  $("operation-list").replaceChildren(...(scene.payments || []).map(payment => {
+  // Card and link attempts for one refused part share a summary; list that refusal once.
+  const seen = new Set();
+  const payments = (scene.payments || []).filter(payment =>
+    !payment.summary || !seen.has(payment.summary) && seen.add(payment.summary));
+  $("operation-list").replaceChildren(...payments.map(payment => {
     const row = el("li");
     const text = el("span", "", payment.summary || paymentModes[payment.mode] || "Оплата");
     const amount = el("span", "amount");
