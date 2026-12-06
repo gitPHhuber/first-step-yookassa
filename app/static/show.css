@@ -65,6 +65,8 @@ html:has(body.show), .show { height: 100%; margin: 0; overflow: hidden; backgrou
   font: 300 50px/1.08 var(--display); letter-spacing: -.035em; overflow-wrap: anywhere;
 }
 .is-declined .headline { color: var(--stop-lit); }
+.show-sync { margin: 0; color: var(--stop-lit); font-size: 17px; }
+.show-sync:not(:empty) { margin-top: 8px; }
 .show-sum {
   margin: 2px 0 0 -7px; font: 200 178px/.98 var(--display);
   letter-spacing: -.05em; white-space: nowrap; font-variant-numeric: tabular-nums;

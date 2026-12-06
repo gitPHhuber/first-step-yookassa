@@ -35,7 +35,7 @@ before(async () => {
 });
 after(async () => browser?.close());
 
-async function openShow(t, viewport) {
+async function openShow(t, viewport, showResponse = route => route.fulfill({json: scenario})) {
   const page = await browser.newPage({viewport, reducedMotion: "reduce"});
   t.after(() => page.close());
   const errors = [];
@@ -45,7 +45,7 @@ async function openShow(t, viewport) {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     if (url.pathname === "/show") return route.fulfill({path: path.join(staticDir, "show.html")});
-    if (url.pathname === "/api/show") return route.fulfill({json: scenario});
+    if (url.pathname === "/api/show") return showResponse(route);
     if (url.pathname.startsWith("/static/")) {
       return route.fulfill({path: path.join(__dirname, "..", url.pathname)});
     }
@@ -111,4 +111,25 @@ test("the wide show retains its fitted 16:9 stage without covering the headline"
   assert.ok(Math.abs(2 * stage.y + stage.height - 900) < 1);
   assert.ok(await page.locator(".route").isVisible());
   await assertNoticeDoesNotOverlap(page);
+});
+
+test("a polling failure marks the displayed amount as stale until data returns", async t => {
+  let response = scenario;
+  const page = await openShow(t, {width: 1365, height: 900}, route => {
+    return response ? route.fulfill({json: response}) : route.abort();
+  });
+  const status = page.getByText("Данные не обновились. Показано последнее полученное состояние.", {exact: true});
+  const amount = page.locator("#show-amount");
+  const alert = page.getByRole("alert");
+  response = null;
+  await status.waitFor({timeout: 4000});
+  assert.equal(await status.getAttribute("role"), "status");
+  assert.equal(await amount.textContent(), "20 000");
+  assert.equal(await alert.textContent(), notice);
+  await assertNoticeDoesNotOverlap(page);
+
+  response = {...scenario, view: {...scenario.view, received: 120_000}};
+  await status.waitFor({state: "hidden", timeout: 4000});
+  assert.equal(await amount.textContent(), "120 000");
+  assert.equal(await alert.textContent(), notice);
 });

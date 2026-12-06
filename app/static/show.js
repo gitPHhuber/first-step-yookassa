@@ -221,6 +221,8 @@ function render(data) {
   renderWorkload(data.workload);
   renderControls();
   if (panelType === "payments") renderOperations();
+  const status = $("show-sync");
+  if (status.textContent) status.textContent = "";
 }
 
 async function command(action) {
@@ -246,7 +248,10 @@ async function command(action) {
 
 function update() {
   if (document.hidden || busy || reading || !follow && !preview && !scene?.chat_id) return;
-  reading = request().then(render).catch(() => {}).finally(() => { reading = null; });
+  reading = request().then(render).catch(() => {
+    const status = $("show-sync");
+    if (!status.textContent) status.textContent = "Данные не обновились. Показано последнее полученное состояние.";
+  }).finally(() => { reading = null; });
 }
 
 function buyerQuote() {
