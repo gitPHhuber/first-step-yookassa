@@ -12,13 +12,13 @@ const follow = !preview && query.get("follow") === "tg";
 const PH = {vw: 390, vh: 859, m: "matrix3d(0.882051,0,0,0,0,0.882421,0,0,0,0,1,0,141,58,0,1)", out: [500, 418]};
 const SVG = "http://www.w3.org/2000/svg";
 const screen = $("screen");
-screen.style.width = PH.vw + "px";
-screen.style.height = PH.vh + "px";
-screen.style.transform = PH.m;
+screen.style.setProperty("--phone-width", PH.vw + "px");
+screen.style.setProperty("--phone-height", PH.vh + "px");
+screen.style.setProperty("--phone-transform", PH.m);
 
 function fit() {
   const scale = Math.min(innerWidth / 1600, innerHeight / 900);
-  $("stage").style.transform = "translate(-50%, -50%) scale(" + scale + ")";
+  $("stage").style.setProperty("--stage-scale", scale);
 }
 window.addEventListener("resize", fit);
 fit();
@@ -141,14 +141,14 @@ function nextStep() {
 function renderControls() {
   const active = Boolean(scene?.chat_id) && !busy;
   const step = nextStep();
-  nextButton.disabled = !active || !stepLabel[step];
+  nextButton.disabled = preview || !active || !stepLabel[step];
   nextButton.textContent = step === "due" ? "К дню списания" : "Дальше";
   nextButton.title = stepLabel[step] || buyerWait[step] || "";
   for (const button of controls) {
     const action = button.dataset.action;
     if (action === "drop" || action === "decline") button.hidden = follow || Boolean(scene?.live);
     if (action === "reset") button.hidden = follow;
-    button.disabled = !active ||
+    button.disabled = preview || !active ||
       (action === "stage" && (!scene.next_part || scene.next_part.stage_confirmed));
     if (action === "drop" || action === "decline") button.setAttribute("aria-pressed", String(Boolean(scene?.[action])));
   }
@@ -195,7 +195,8 @@ function renderOpening(plan) {
 function render(data) {
   const switched = scene?.chat_id !== data.chat_id;
   scene = data;
-  document.querySelector(".show-environment").textContent = data.live ? "Тестовый магазин ЮKassa" : "Учебный стенд";
+  document.querySelector(".show-environment").textContent = preview ? "Гостевой просмотр"
+    : data.live ? "Тестовый магазин ЮKassa" : "Учебный стенд";
   $("today").dateTime = data.date;
   $("today").textContent = formatDay(data.date, calendar);
   $("telegram-mirror").hidden = !follow && (!preview || Boolean(data.opening));
@@ -220,10 +221,12 @@ function render(data) {
   renderWorkload(data.workload);
   renderControls();
   if (panelType === "payments") renderOperations();
+  const status = $("show-sync");
+  if (status.textContent) status.textContent = "";
 }
 
 async function command(action) {
-  if (busy) return false;
+  if (busy || preview) return false;
   busy = true;
   setError();
   renderControls();
@@ -245,7 +248,10 @@ async function command(action) {
 
 function update() {
   if (document.hidden || busy || reading || !follow && !preview && !scene?.chat_id) return;
-  reading = request().then(render).catch(() => {}).finally(() => { reading = null; });
+  reading = request().then(render).catch(() => {
+    const status = $("show-sync");
+    if (!status.textContent) status.textContent = "Данные не обновились. Показано последнее полученное состояние.";
+  }).finally(() => { reading = null; });
 }
 
 function buyerQuote() {
@@ -357,20 +363,39 @@ function renderPlan() {
     const extra = scene.parts?.[part.id];
     return extra?.declined && !extra.verified_at;
   });
-  const recovered = scene.payments?.some(payment => payment.mode === "fallback" && payment.status === "succeeded");
+  const recovered = scene.payments?.findLast(payment => payment.status === "succeeded")?.mode === "fallback";
   const returned = Object.values(scene.parts || {}).reduce((sum, part) => sum + (part.returned || 0), 0);
   const received = view?.received;
-  const total = view?.plan?.total ?? scene.plan_total;
+  const total = view?.plan?.total ?? scene.plan_total ?? scene.opening?.total;
+  const canceled = view?.plan_status === "canceled";
+  const canceling = view?.plan_status === "cancel_requested";
+  const paymentAction = view?.actions?.find(action => action.op === "pay");
+  const pendingOffer = view?.issued_plan?.offer_status === "made"
+    && paymentAction?.amount != null && !view?.order_id;
+  const payable = view?.offer_id || paymentAction;
+  const due = !scene.opening && !canceled && !canceling && !view?.closed
+    ? view?.payment_part?.amount ?? (payable ? paymentAction?.amount ?? view.plan?.now : null)
+    : null;
+  const amount = due || (canceled && returned ? returned : received);
   $("stage").classList.toggle("is-declined", Boolean(failed));
   $("headline").textContent = scene.opening ? "Врач выдал план лечения"
-    : view?.plan_status === "cancel_requested" ? "Клиника проверяет возврат"
-    : view?.plan_status === "canceled" ? (returned ? "Возврат проведён" : "План отменён")
-    : failed ? "Банк отказал в списании" : recovered ? "Доплата пришла с другой карты"
+    : canceling ? "Клиника проверяет возврат"
+    : canceled ? (returned ? "Возврат проведён" : "План отменён")
+    : received && total != null && received >= total ? "План оплачен"
+    : failed ? "Банк отказал в списании"
+    : due && received ? "Следующий платёж"
+    : recovered ? "Доплата пришла с другой карты"
+    : received > view?.plan?.now ? "Доплата внесена"
     : received ? "Первый платёж внесён" : buyerQuote();
-  $("show-sum").hidden = total == null;
-  $("received").textContent = total == null ? "" : numbers.format(received || total);
+  $("show-sum").hidden = !amount;
+  $("show-amount").textContent = amount ? numbers.format(amount) : "";
+  $("payment-status").hidden = !amount;
+  $("payment-status").textContent = due ? "К оплате сейчас"
+    : canceled && returned ? "Возвращено" : "Получено по плану";
+  $("plan-total").hidden = total == null;
+  $("plan-total").textContent = total == null ? ""
+    : (pendingOffer ? "График до принятия предложения" : "План целиком") + " · " + showAmount(total);
   $("plan-details").hidden = !ready;
-  $("plan-status").textContent = total == null ? "" : received ? "получено из " + showAmount(total) : "вся сумма сразу";
   if (ready) {
     const data = scene.parts || {};
     const root = data[view.order_id];
@@ -614,7 +639,6 @@ async function initialize() {
       render(current);
     }
     $("stage").hidden = false;
-    if (preview) setError("В учебном входе действия выключены");
     setInterval(update, 1700);
     document.addEventListener("visibilitychange", update);
   } catch (error) {

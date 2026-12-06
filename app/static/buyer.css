@@ -88,6 +88,18 @@ dialog.sheet::backdrop{background:rgb(2 12 16 / 38%)}
 .patient-chat #open-plan svg{display:none}
 .patient-chat #open-plan-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .patient-chat #open-plan::after{content:"";width:3px;height:3px;border-radius:50%;background:currentColor;box-shadow:0 -6px currentColor,0 6px currentColor}
+.payment-progress{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 12px;
+  padding:0 12px;border-bottom:1px solid var(--line);background:var(--surface);
+}
+.payment-progress p{
+  margin:8px 0;font-size:14px;font-weight:600;line-height:1.35;font-variant-numeric:tabular-nums;
+}
+.payment-progress-plan{
+  min-height:44px;padding:0;border:0;background:transparent;color:var(--teal-ink);
+  font:600 14px/1.35 var(--text);text-align:left;text-decoration:underline;text-underline-offset:3px;
+  cursor:pointer;
+}
 
 .patient-chat .chat{
   padding:16px;gap:12px;background:var(--surface);border:0;border-radius:0;

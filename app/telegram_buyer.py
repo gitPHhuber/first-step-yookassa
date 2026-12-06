@@ -10,7 +10,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from dialog import DEMO_PREVIEWS, DOCTOR, FULL, PAY_BY_LINK, Turn, date_label, payment_action
+from dialog import ACCEPT_OFFER, DEMO_PREVIEWS, DOCTOR, FULL, PAY_BY_LINK, Turn, date_label, payment_action
 from patient_copy import CONTACT_QUESTION, plan_opening
 from service import rub
 from treatment import DEMO_EXAMPLES, DEMO_WELCOME, EMAIL, PHONE
@@ -23,6 +23,7 @@ DEMO_DESCRIPTION = f"{DEMO_NAME}. Учебный помощник по опла�
 DEMO_TIP = ("Можно отвечать своими словами, например: „дорого, я подумаю“ "
             "или „а можно начать с десяти тысяч?“")
 MODES = {"link": "По ссылке", "auto": "С сохранением карты", "invoice": "По счёту"}
+NATIVE_MODES = {"link": "Оплатить без сохранения карты", "auto": "Оплатить с сохранением карты"}
 START = re.compile(r"^/start(?:@[A-Za-z0-9_]{5,32})?(?:\s+([A-Za-z0-9_-]{1,64}))?$")
 
 
@@ -34,14 +35,18 @@ def private_chat(chat):
     return None
 
 
-def payment_link(origin, value):
+def payment_link(origin, value, *, local_demo=False):
     if not value or any(char.isspace() or ord(char) < 32 or char == "\\" for char in value):
         return None
-    if re.fullmatch(r"/demo/checkout/[a-f0-9]{32}", value):
+    demo = bool(re.fullmatch(r"/demo/checkout/[a-f0-9]{32}", value))
+    if demo:
         value = origin.rstrip("/") + value
     try:
         url = urlsplit(value)
         if url.scheme == "https" and url.hostname and url.username is None and url.password is None:
+            return value
+        if (demo and local_demo and url.scheme == "http" and url.hostname in {"127.0.0.1", "::1", "localhost"}
+                and url.port and url.username is None and url.password is None):
             return value
     except ValueError:
         pass
@@ -88,11 +93,21 @@ def message_chunks(text):
 
 
 class TelegramDialog:
-    def __init__(self, dialog, shop_id, origin):
+    def __init__(self, dialog, shop_id, origin, *, native=False):
         self.dialog = dialog
         self.store = dialog.store
         self.shop = shop_id
         self.origin = origin
+        self.native = native
+
+    def require_channel(self, *, code=None, chat_id=None):
+        with self.store.db() as db:
+            row = db.execute(
+                "SELECT COALESCE(json_extract(draft,'$.clinic_native_telegram'),0) AS native "
+                "FROM treatment_plans WHERE shop=? AND (code=? OR chat_id=?)", (self.shop, code, chat_id),
+            ).fetchone()
+        if (row is not None and bool(row["native"]) != self.native) or (row is None and self.native):
+            raise HTTPException(404, "Откройте план в боте вашей клиники")
 
     def link_chat(self, chat):
         with self.store.db() as db:
@@ -100,6 +115,7 @@ class TelegramDialog:
                 "SELECT chat_id,email FROM buyer_tg_chats WHERE shop=? AND telegram_chat=?", (self.shop, chat),
             ).fetchone()
         if row:
+            self.require_channel(chat_id=row["chat_id"])
             return row["chat_id"], row["email"]
         chat_id = self.dialog.new(self.shop)["id"]
         with self.store.db(write=True) as db:
@@ -108,6 +124,7 @@ class TelegramDialog:
 
     def bind(self, db, chat, chat_id, *, keep_demo=False):
         db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=? "
+                   "AND notice_id IS NULL "
                    "AND (chat_id IS NULL OR chat_id=? OR NOT EXISTS("
                    "SELECT 1 FROM treatment_plans p WHERE p.chat_id=buyer_tg_callbacks.chat_id "
                    "AND NOT COALESCE(json_extract(p.draft,'$.demo'),0))) "
@@ -117,6 +134,8 @@ class TelegramDialog:
     def start(self, chat, code=None, *, first_name=None):
         service = self.dialog.service
         demo = code in (None, "demo") and service.public_demo_for(self.shop)
+        if code and not demo:
+            self.require_channel(code=code)
         view = (self.dialog.open_plan(self.shop, code, telegram_chat=chat)
                 if code and not demo else self.dialog.new(self.shop))
         with self.store.db(write=True) as db:
@@ -141,7 +160,49 @@ class TelegramDialog:
             self.bind(db, chat, view["id"], keep_demo=True)
         return self._reply(chat, view, None, opening=True)
 
-    def _reply(self, chat, view, email, *, outgoing=False, opening=False):
+    def _native_history_start(self, chat_id):
+        return len(self.dialog.chat(chat_id)[2]["history"]) if self.native else None
+
+    def _resume_text(self, view):
+        plan = view["plan"]
+        lines = [f"Ваш план: {view['issued_plan']['service']}.",
+                 f"Оплачено {rub(view['received'])} из {rub(plan['total'])}."]
+        if view["refunded"]:
+            lines.append(f"Возвращено {rub(view['refunded'])}.")
+        if view["plan_status"] == "canceled":
+            lines.append("План отменён. Новых платежей по нему не ожидается.")
+        elif view["plan_status"] == "cancel_requested":
+            lines.append("Отмена плана у сотрудника клиники. Оплата приостановлена.")
+        else:
+            remaining = max(0, plan["total"] - view["received"])
+            lines.append(f"Остаток по плану {rub(remaining)}." if remaining else "План полностью оплачен.")
+            if view["payment_url"] and not view["closed"]:
+                part = view["payment_part"]
+                lines.append(f"К оплате сейчас: {part['name']}, {rub(part['amount'])}.")
+        if view.get("patient_stopped"):
+            lines.append("Напоминания отключены.")
+        if view["order_id"]:
+            # Receipt delivery can lag behind payment verification. Choose the most
+            # recent payment first, never an old receipt that happened to arrive last.
+            with self.store.db() as db:
+                paid = db.execute(
+                    "SELECT o.amount,COALESCE(i.name,json_extract(o.offer,'$.name')) AS name,r.number "
+                    "FROM orders o LEFT JOIN installments i ON i.id=o.id "
+                    "LEFT JOIN receipts r ON r.order_id=o.id AND r.refund_id IS NULL "
+                    "AND r.status='succeeded' AND r.number IS NOT NULL "
+                    "WHERE o.chat_id=? AND o.shop=? AND o.verified_at IS NOT NULL "
+                    "AND (o.id=? OR i.plan_id=?) "
+                    "ORDER BY o.verified_at DESC,o.rowid DESC,r.issued_at DESC,r.rowid DESC LIMIT 1",
+                    (view["id"], self.shop, view["order_id"], view["order_id"]),
+                ).fetchone()
+            if paid:
+                lines.append(f"Последняя оплата: {paid['name']}, {rub(paid['amount'])}.")
+                lines.append(f"Чек № {paid['number']}." if paid["number"] else "Чек последней оплаты готовится.")
+        lines.append("Полная история и чеки доступны в личном кабинете.")
+        return "\n".join(lines)
+
+    def _reply(self, chat, view, email, *, outgoing=False, opening=False, repeat_payment=False,
+               history_start=None):
         with self.store.db() as db:
             seen = {row["event"] for row in db.execute(
                 "SELECT event FROM buyer_tg_events WHERE chat_id=?", (view["id"],),
@@ -168,6 +229,8 @@ class TelegramDialog:
                     if issued.get("demo") else history[0]["text"])
             rows = [[(advance, {"op": "pay", "text": advance})],
                     [(DOCTOR, {"op": "send", "text": DOCTOR}), (FULL, {"op": "send", "text": FULL})]]
+            if self.native:
+                rows = [[button] for row in rows for button in row]
             if preview := view.get("demo_preview"):
                 rows.append([(DEMO_PREVIEWS[preview], {"op": "preview", "text": preview})])
             reply = callback_message(chat, view["id"], text, rows)
@@ -178,15 +241,27 @@ class TelegramDialog:
                      "length": len(DEMO_TIP.encode("utf-16-le")) // 2},
                 ]
             return reply
-        if opening and history:
+        resume = self.native and issued and opening
+        if resume:
+            texts.append(self._resume_text(view))
+        elif opening and history:
             texts.append(history[0]["text"])
             if "history:0" not in seen:
                 events.append("history:0")
         for index, message in enumerate(history):
             if message["role"] == "assistant" and not (opening and index == 0):
                 event = f"history:{index}"
+                if self.native and (resume or message.get("payment_order")
+                                    or history_start is not None and index < history_start):
+                    # The clinic outbox owns unsolicited receipts. A native turn only
+                    # answers this interaction; the full history remains in the web chat.
+                    if event not in seen:
+                        events.append(event)
+                    continue
                 text = message["text"]
                 append(event, text)
+        if resume and history and "history:0" not in seen:
+            events.append("history:0")
         actions, keys = [], []
 
         def action_code(turn):
@@ -231,9 +306,9 @@ class TelegramDialog:
                     button(mandate["reconfirm_text"], op="reconfirm", text=mandate["reconfirm_text"],
                            mandate_ids=[mandate["id"]])
             payment = view["payment_url"]
-            if payment and f"payment:{payment}" not in seen:
+            if payment and (f"payment:{payment}" not in seen or self.native and (opening or repeat_payment)):
                 events.append(f"payment:{payment}")
-                url = payment_link(self.origin, payment)
+                url = payment_link(self.origin, payment, local_demo=self.native and self.dialog.service.demo)
                 if url:
                     amount = rub(view["payment_part"]["amount"])
                     next_part = next((p for p in view["schedule"] if p["status"] != "succeeded"), None)
@@ -252,7 +327,7 @@ class TelegramDialog:
                     texts.append("Откройте веб-чат, чтобы перейти к оплате.")
             if view["order_id"] and not compact:
                 button("Проверить оплату", op="check")
-        receipts = [row for row in view["receipts"] if row["status"] == "succeeded" and row["number"]
+        receipts = [row for row in view["receipts"] if not self.native and row["status"] == "succeeded" and row["number"]
                     and f"receipt:{row['id']}" not in seen]
         if receipts:
             events.extend(f"receipt:{row['id']}" for row in receipts)
@@ -300,6 +375,11 @@ class TelegramDialog:
         with self.dialog.service.chat_time(chat_id):
             if re.search(r"\bпочт[ауыуе]\b", text, re.I):
                 view = self.dialog.get(chat_id)
+                if self.native and view["offer_id"] and not view["closed"]:
+                    pending = self._pending_contact(chat)
+                    if pending and pending[0] == chat_id:
+                        return self._native_contact_prompt(chat, view, pending[1], email_only=True)
+                    return self._native_checkout_modes(chat, view)
                 if view.get("patient_checkout"):
                     pending = json.dumps({"op": "contact", "offer_id": view["offer_id"]})
                     return chat, chat_id, [{"text": "Напишите адрес почты для чека."}], [(uuid4().hex, pending)], []
@@ -316,11 +396,13 @@ class TelegramDialog:
                 turn = Turn(text="Как указать почту для чека?")
             else:
                 turn = Turn(text=text)
+            history_start = self._native_history_start(chat_id)
             view = self.dialog.turn(chat_id, turn)
         if view["closed"]:
             self._clear_email(chat)
             email = None
-        return self._reply(chat, view, email)
+        check_payment = bool(re.search(r"провер[ьи]|проверь|проверка.*оплат|где.*ссыл|ссылк.*оплат", text, re.I))
+        return self._reply(chat, view, email, repeat_payment=check_payment, history_start=history_start)
 
     def _clear_email(self, chat):
         with self.store.db(write=True) as db:
@@ -339,6 +421,7 @@ class TelegramDialog:
         data = json.loads(row["turn"])
         email = row["email"]
         chat_id = row["target"]
+        self.require_channel(chat_id=chat_id)
         if data["op"] != "demo_plan" and chat_id != row["chat_id"]:
             with self.store.db(write=True) as db:
                 db.execute("UPDATE buyer_tg_chats SET chat_id=?,email=NULL WHERE shop=? AND telegram_chat=?",
@@ -357,34 +440,82 @@ class TelegramDialog:
                 return self.prepare_checkout(chat, chat_id, data["text"])
             case "pay_by_link":
                 data = {"op": "send", "text": PAY_BY_LINK}
+            case "checkout_mode":
+                if not self.native:
+                    return None
+                with self.dialog.service.chat_time(chat_id):
+                    return self._native_contact_prompt(chat, self.dialog.get(chat_id), data)
             case "contact":
                 return None
         if data["op"] == "pay":
             data["op"] = "send"
         with self.dialog.service.chat_time(chat_id):
             data.pop("preview", None)
+            history_start = self._native_history_start(chat_id)
             view = self.dialog.turn(chat_id, Turn.model_validate(data), button=True)
         if view["order_id"] and data["op"] == "confirm":
             self._clear_email(chat)
             email = None
-        return self._reply(chat, view, email)
+        return self._reply(chat, view, email, repeat_payment=data["op"] == "check", history_start=history_start)
 
     def prepare_checkout(self, chat, chat_id, text):
         with self.dialog.service.chat_time(chat_id):
-            view = self.dialog.turn(chat_id, Turn(op="pay", text=text), button=True)
+            history_start = self._native_history_start(chat_id)
+            # A pay turn can use the contact already stored in the treatment plan
+            # and immediately create first_save. Native patients must choose first.
+            view = self.dialog.turn(chat_id, Turn(op="action" if self.native else "pay", text=text), button=True)
+            if (self.native and text == ACCEPT_OFFER and not view["offer_id"] and not view["order_id"]
+                    and view.get("issued_plan", {}).get("offer_status") == "accepted"):
+                advance = f"Начать с {rub(view['plan']['now'])}"
+                view = self.dialog.turn(chat_id, Turn(op="send", text=advance), button=True)
+            if self.native and view["offer_id"] and not view["closed"]:
+                return self._native_checkout_modes(chat, view)
             if not view.get("patient_checkout"):
-                return self._reply(chat, view, None)
+                return self._reply(chat, view, None, history_start=history_start)
         code = uuid4().hex
         pending = json.dumps({"op": "contact", "offer_id": view["offer_id"]})
         events = [f"history:{len(view['messages']) - 1}"]
         return chat, chat_id, [{"text": CONTACT_QUESTION, "contact_button": "Отправить мой номер"}], [(code, pending)], events
+
+    def _native_checkout_modes(self, chat, view):
+        rows = [[(label, {"op": "checkout_mode", "offer_id": view["offer_id"], "mode": mode,
+                          "consent": view["consent"][mode]})]
+                for mode, label in NATIVE_MODES.items()
+                if mode in self.dialog.orders.sales.first_modes and (view.get("consent") or {}).get(mode)]
+        if not rows:
+            return self._reply(chat, view, None, history_start=len(view["messages"]))
+        reply = callback_message(chat, view["id"],
+                                 f"К оплате {rub(view['plan']['now'])}. Выберите способ оплаты:", rows)
+        reply[4].append(f"history:{len(view['messages']) - 1}")
+        return reply
+
+    def _native_mode_current(self, view, action):
+        mode = action.get("mode")
+        return (mode in NATIVE_MODES and mode in self.dialog.orders.sales.first_modes
+                and bool((view.get("consent") or {}).get(mode))
+                and action.get("consent") == view["consent"][mode])
+
+    def _native_contact_prompt(self, chat, view, action, *, email_only=False):
+        if not view["offer_id"] or view["offer_id"] != action.get("offer_id") or view["closed"]:
+            return None
+        if not self._native_mode_current(view, action):
+            # Older contact callbacks did not record a choice. They cannot imply
+            # consent to save a card; show the current choices before proceeding.
+            return self._native_checkout_modes(chat, view)
+        prompt = "Напишите адрес почты для чека." if email_only else CONTACT_QUESTION
+        message = {"text": action["consent"] + "\n\n" + prompt}
+        if not email_only:
+            message["contact_button"] = "Отправить мой номер"
+        pending = json.dumps({"op": "contact", "offer_id": view["offer_id"],
+                              "mode": action["mode"], "consent": action["consent"]}, ensure_ascii=False)
+        return chat, view["id"], [message], [(uuid4().hex, pending)], []
 
     def share_contact(self, chat, phone):
         if type(chat) is int and re.fullmatch(PHONE, phone):
             return self.contact_checkout(chat, phone=phone)
         return None
 
-    def contact_checkout(self, chat, *, email=None, phone=None):
+    def _pending_contact(self, chat):
         with self.store.db() as db:
             row = db.execute(
                 "SELECT c.chat_id,b.turn FROM buyer_tg_callbacks b JOIN buyer_tg_chats c USING(shop,telegram_chat) "
@@ -394,13 +525,24 @@ class TelegramDialog:
             ).fetchone()
         if not row:
             return None
-        chat_id, action = row["chat_id"], json.loads(row["turn"])
+        return row["chat_id"], json.loads(row["turn"])
+
+    def contact_checkout(self, chat, *, email=None, phone=None):
+        pending = self._pending_contact(chat)
+        if not pending:
+            return None
+        chat_id, action = pending
+        self.require_channel(chat_id=chat_id)
         with self.dialog.service.chat_time(chat_id):
             view = self.dialog.get(chat_id)
             if not view["offer_id"] or view["offer_id"] != action.get("offer_id") or view["closed"]:
                 return None
-            turn = Turn(op="confirm", mode=view["patient_checkout"], offer_id=view["offer_id"], email=email, phone=phone)
-            reply = self._reply(chat, self.dialog.turn(chat_id, turn, button=True), None)
+            if self.native and not self._native_mode_current(view, action):
+                return self._native_checkout_modes(chat, view)
+            mode = action["mode"] if self.native else view["patient_checkout"]
+            turn = Turn(op="confirm", mode=mode, offer_id=view["offer_id"], email=email, phone=phone)
+            reply = self._reply(chat, self.dialog.turn(chat_id, turn, button=True), None,
+                                history_start=len(view["messages"]) if self.native else None)
             for message in reply[2]:
                 button = next((b for row in message.get("buttons", []) for b in row if "url" in b), None)
                 if button and message["text"].endswith(button["text"]):
@@ -415,7 +557,8 @@ class TelegramDialog:
         chat, chat_id, _, actions, events = reply
         if replace and chat_id:
             db.execute("DELETE FROM buyer_tg_callbacks WHERE shop=? AND telegram_chat=? "
-                       "AND (chat_id IS NULL OR chat_id=?) AND json_extract(turn,'$.op')!='demo_plan'",
+                       "AND (chat_id IS NULL OR chat_id=?) AND notice_id IS NULL "
+                       "AND json_extract(turn,'$.op')!='demo_plan'",
                        (self.shop, chat, chat_id))
         db.executemany(
             "INSERT INTO buyer_tg_callbacks(code,shop,telegram_chat,turn,chat_id) VALUES(?,?,?,?,?)",
@@ -535,11 +678,14 @@ class TelegramBuyer(TelegramDialog):
                 recipients = db.execute(
                     """SELECT telegram_chat,chat_id,email FROM buyer_tg_chats
                        WHERE shop=? AND typeof(telegram_chat)='integer' AND (? IS NULL OR chat_id=?)
+                       AND NOT EXISTS(SELECT 1 FROM treatment_plans p WHERE p.chat_id=buyer_tg_chats.chat_id
+                           AND COALESCE(json_extract(p.draft,'$.clinic_native_telegram'),0))
                        UNION ALL
                        SELECT t.telegram_chat,p.chat_id,NULL FROM treatment_plans p JOIN buyer_tg_chats t
                        ON p.shop=t.shop AND p.telegram_chat=CAST(t.telegram_chat AS TEXT)
                        WHERE p.shop=? AND typeof(t.telegram_chat)='integer' AND p.chat_id<>t.chat_id
                        AND (? IS NULL OR p.chat_id=?) AND NOT COALESCE(json_extract(p.draft,'$.demo'),0)
+                       AND NOT COALESCE(json_extract(p.draft,'$.clinic_native_telegram'),0)
                        AND (p.expires>? OR p.telegram_queued IS NOT NULL OR EXISTS(
                            SELECT 1 FROM orders o WHERE o.chat_id=p.chat_id AND o.verified_at IS NOT NULL
                        ))""",
@@ -567,6 +713,7 @@ class TelegramBuyer(TelegramDialog):
                    JOIN chats c ON c.id=t.chat_id
                    WHERE p.shop=? AND typeof(t.telegram_chat)='integer' AND p.chat_id IS NULL
                    AND p.telegram_queued IS NOT NULL AND p.follow_at<=? AND p.expires>? AND p.stopped=0
+                   AND NOT COALESCE(json_extract(p.draft,'$.clinic_native_telegram'),0)
                    AND NOT COALESCE(json_extract(c.state,'$.contact_opt_out'),0)""",
                 (self.shop, now, now),
             ).fetchall()
@@ -582,6 +729,11 @@ class TelegramBuyer(TelegramDialog):
             self._send_issued_plan(chat, text, url, code)
 
     def _send_issued_plan(self, chat, text, url, code):
+        if code is not None:
+            try:
+                self.require_channel(code=code)
+            except HTTPException as error:
+                raise ValueError(error.detail) from None
         with self.store.db(write=True) as db:
             known = db.execute("SELECT 1 FROM buyer_tg_chats WHERE shop=? AND telegram_chat=?",
                                (self.shop, chat)).fetchone()

@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 from fastapi import HTTPException
 
 from plan_media import MEDIA_LIMIT, VOICE_SECONDS, accepts_plan_media, parse_plan_media
+from sales import handoff_version
 from service import DAY, MOSCOW, Store, moscow_day, rub
 from treatment import PlanDraft, draft_preview, issue_plan, parse_plan, validate_draft
 
@@ -76,7 +77,7 @@ def seller_notifications(store: Store, now: float, shop: str | None = None, *, r
                  AND i.due >= :start AND i.due < :tomorrow) AS waiting
         """, params).fetchone()
         handoffs = db.execute("""
-            SELECT h.id,h.reason,h.created,c.shop FROM handoffs h JOIN chats c ON c.id=h.chat_id
+            SELECT h.id,h.reason,h.created,h.detail,h.reviewed_at,c.shop FROM handoffs h JOIN chats c ON c.id=h.chat_id
             WHERE c.shop <> 'show-room' AND (:shop IS NULL OR c.shop=:shop)
         """, params).fetchall()
         refund_times = {
@@ -105,10 +106,17 @@ def seller_notifications(store: Store, now: float, shop: str | None = None, *, r
         "id": f"summary:{day.isoformat()}", "shop": shop, "kind": "summary", "text": text,
         "created": datetime.combine(day, time(9), MOSCOW).timestamp(),
     }]
-    notifications.extend({
-        "id": f"handoff:{item['id']}", "shop": item["shop"], "kind": "handoff",
-        "created": item["created"], "text": reason_text(item["reason"]),
-    } for item in handoffs)
+    for item in handoffs:
+        medical = item["reason"] in {"medical", "urgent"}
+        if medical and item["reviewed_at"] is not None:
+            continue
+        event_id = f"handoff:{item['id']}"
+        if medical:
+            event_id += ":" + handoff_version(item)
+        notifications.append({
+            "id": event_id, "shop": item["shop"], "kind": "handoff", "created": item["created"],
+            "text": reason_text(item["reason"]) + (". Прочитайте вопрос в очереди кабинета." if medical else ""),
+        })
     for item in refunds:
         refund_id, status, amount = item["id"], item["status"], item["amount"]
         if status not in REFUND_LABELS:

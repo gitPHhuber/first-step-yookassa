@@ -195,6 +195,44 @@ def next_day(now, hour):
     return datetime(day.year, day.month, day.day, hour, tzinfo=MOSCOW).timestamp()
 
 
+def native_offer_window(row, shop, state=None):
+    """Read the clinic's one scheduled offer, including before the patient opens a chat.
+
+    New native plans freeze the rule and its initial window at issue time. Existing
+    native plans use the same timing rule until their first ordinary claim/followup.
+    No clock, provider, or storage operation belongs in this calculation.
+    """
+    draft = json.loads(row["draft"])
+    clinic_followup = draft.get("clinic_follow_up_at")
+    if not (draft.get("clinic_native_telegram") and draft.get("clinic_telegram_bound") and clinic_followup):
+        return None
+    state = state or {}
+    if (draft.get("demo") or row["stopped"] or row["accepted"] is not None
+            or any(state.get(key) for key in ("closed", "contact_opt_out", "training", "patient_checkout",
+                                             "payment_deferred", "patient_reminder", "doctor_question"))
+            or (state.get("draft") or {}).get("ready")):
+        return None
+    if (row["chat_id"] is not None and row["offer_at"] is None
+            and (row["offer_rule"] is not None or row["offer_until"] is not None or row["offer_sent"] is not None)):
+        return None
+    rule = FollowupOffer.model_validate_json(row["offer_rule"]) if row["offer_rule"] else shop.followup_offer
+    if rule.kind == "none":
+        return None
+    baseline = max(row["created"], datetime.fromisoformat(clinic_followup).timestamp())
+    at = row["offer_at"] if row["offer_at"] is not None else next_day(baseline, shop.followup_hour)
+    original_at = at
+    if row["offer_sent"] is None and state.get("last_patient_at") is not None:
+        at = max(at, next_day(state["last_patient_at"], shop.followup_hour))
+    until = row["offer_until"] if row["offer_until"] is not None and at == original_at else at + rule.days * 86400
+    until = min(until, row["expires"])
+    total = discounted_total(draft["total"], rule.percent) if rule.kind == "discount" else draft["total"]
+    offer = quote(shop, shop.default_stage, treatment=dict(draft, total=total))
+    if not offer["allowed"]:
+        return None
+    return {"at": at, "until": until, "rule": rule, "amount": offer["now"],
+            "text": offer_message(rule, draft["total"], until)}
+
+
 def draft_preview(shop, draft):
     standard = quote(shop, shop.default_stage)
     stages = list(draft.stages)
@@ -264,11 +302,16 @@ def issue_plan(service, shop_id, draft, *, code=None, telegram_chat=None, demo=F
                 raise ValueError("Код подтверждения недоступен.")
         else:
             validate_draft(shop, draft, now)
+            native_followup = data.get("clinic_follow_up_at") if data.get("clinic_native_telegram") else None
+            offer_at = (next_day(max(now, datetime.fromisoformat(native_followup).timestamp()), shop.followup_hour)
+                        if native_followup else None)
+            offer_until = min(offer_at + shop.followup_offer.days * 86400, now + 14 * 86400) if offer_at else None
             db.execute(
-                "INSERT INTO treatment_plans(code,shop,draft,usage_ref,created,expires,follow_at,telegram_chat) "
-                "VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO treatment_plans(code,shop,draft,usage_ref,created,expires,follow_at,telegram_chat,"
+                "offer_at,offer_until,offer_rule) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (code, shop.id, json.dumps(data, ensure_ascii=False), draft.usage_ref, now,
-                 now + 14 * 86400, next_day(now, shop.followup_hour), telegram_chat),
+                 now + 14 * 86400, next_day(now, shop.followup_hour), telegram_chat, offer_at, offer_until,
+                 shop.followup_offer.model_dump_json() if native_followup else None),
             )
             if request_digest is not None:
                 db.execute("INSERT INTO clinic_plan_requests VALUES(?,?,?)", (shop_id, request_digest, code))
@@ -291,11 +334,17 @@ def plan_view(row, shop, now, *, seller=False, order_offer=None):
     if rule.kind == "discount" and row["accepted"] is not None and active:
         total = discounted_total(total, rule.percent)
     quoted = order_offer or quote(shop, shop.default_stage, treatment=dict(raw, total=total))
+    offer_advance = None
+    if offer_status == "made" and active:
+        offer_total = discounted_total(total, rule.percent) if rule.kind == "discount" else total
+        offer_advance = quote(shop, shop.default_stage, treatment=dict(raw, total=offer_total)).get("now")
     for stage, part in zip(raw["stages"], quoted.get("parts", []), strict=False):
         stage["amount"] = part["remaining"]
     info = dict(raw, total=quoted.get("total", total), advance=quoted.get("now"), offer_status=offer_status,
                 offer_until=row["offer_until"], offer_kind=rule.kind, created=row["created"],
                 follow_sent=row["follow_sent"], offer_at=row["offer_at"], stopped=bool(row["stopped"]))
+    if offer_advance is not None:
+        info["offer_advance"] = offer_advance
     if seller:
         info.update(code=row["code"], shop=row["shop"], chat_id=row["chat_id"], telegram_chat=row["telegram_chat"],
                     expires=row["expires"], follow_at=row["follow_at"], opened=row["chat_id"] is not None,

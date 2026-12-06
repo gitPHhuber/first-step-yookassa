@@ -232,7 +232,7 @@ MIGRATIONS = {
     "attempts": {"description": "TEXT", "mandate_id": "INTEGER REFERENCES mandates(id)"},
     "orders": {"approval_needed": "TEXT"},
     "treatment_plans": {"telegram_queued": "REAL", "reason": "TEXT"},
-    "buyer_tg_callbacks": {"chat_id": "TEXT REFERENCES chats(id) ON DELETE CASCADE"},
+    "buyer_tg_callbacks": {"chat_id": "TEXT REFERENCES chats(id) ON DELETE CASCADE", "notice_id": "TEXT"},
     "clock": {"origin": "REAL"},
     "model_usage": {"created": "REAL", "reserved_microrub": "INTEGER NOT NULL DEFAULT 0",
                     "cost_usd": "TEXT", "cost_rub": "TEXT", "chat_id": "TEXT", "operation": "TEXT"},
@@ -325,6 +325,12 @@ class Service:
                 raise ValueError("У каждого исходного и подключённого магазина должны быть свои код и MCP-токен")
             self.shops[row["id"]] = shop_rules(json.loads(row["settings"]))
             self.tokens[row["id"]] = row["token"]
+        clinic_name = os.getenv("PRIMARY_CLINIC_NAME", "").strip()
+        if clinic_name:
+            if self.primary_shop not in self.shops:
+                raise ValueError("Для PRIMARY_CLINIC_NAME нужен подключённый YOOKASSA_MCP_SHOP")
+            settings = self.shops[self.primary_shop].model_dump()
+            self.shops[self.primary_shop] = shop_rules(settings | {"name": clinic_name})
 
     def gateway(self, shop_id):
         primary = shop_id == self.primary_shop

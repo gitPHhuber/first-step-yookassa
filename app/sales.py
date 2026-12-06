@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 import time
@@ -63,6 +64,11 @@ class PaymentMismatch(ValueError):
 
 class CallLimit(MCPError):
     pass
+
+
+def handoff_version(item):
+    value = json.dumps([item["id"], item["created"], item["detail"]], ensure_ascii=False)
+    return hashlib.sha256(value.encode()).hexdigest()
 
 
 def dump(value) -> str:
@@ -164,6 +170,20 @@ class Sales:
             (chat_id, order_id, reason, now, detail),
         )
         if not cursor.rowcount:
+            if reason in {"medical", "urgent"} and detail is not None:
+                current = db.execute("SELECT detail,reviewed_at FROM handoffs WHERE chat_id=? AND reason=?",
+                                     (chat_id, reason)).fetchone()
+                previous = current["detail"] or ""
+                duplicate = f"\n\n{detail}\n\n" in f"\n\n{previous}\n\n"
+                if current["reviewed_at"] is None and previous and not duplicate:
+                    detail = previous + "\n\n" + detail
+                changed = current["reviewed_at"] is not None or not duplicate
+                db.execute(
+                    """UPDATE handoffs SET order_id=COALESCE(order_id,?), detail=?, reviewed_at=NULL,
+                       created=CASE WHEN ? THEN ? ELSE created END WHERE chat_id=? AND reason=?""",
+                    (order_id, previous if duplicate and not changed else detail, changed, now, chat_id, reason),
+                )
+                return False
             db.execute(
                 "UPDATE handoffs SET order_id=COALESCE(order_id,?),detail=COALESCE(?,detail) WHERE chat_id=? AND reason=?",
                 (order_id, detail, chat_id, reason),

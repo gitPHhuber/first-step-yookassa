@@ -3,17 +3,17 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from threading import Lock
 from uuid import uuid4
 
 from model import CARD_NUMBER, STEP_PROMPT, Step, function, json_text, recent_messages
-from patient_copy import MODEL_OPENERS, NO_PAYMENT, model_opener
+from patient_copy import MODEL_OPENERS, NO_PAYMENT, model_opener, stage_words
 from payments import BANK_REASONS, LIVE_NAMES, MCP_DEADLINE, TOOLS, MCPError, Operation, Receipt
 from sales import TOOL_INFO, date_label
 from service import iso, moscow_day, quote, rub
-from treatment import plan_view, treatment_quote
+from treatment import MONTHS, date_in, plan_view, treatment_quote
 
 MAX_STEPS = 4
 TURN_SECONDS = 24
@@ -118,6 +118,130 @@ def unsafe_money_request(text):
         r"цен[уы]\s+(?:на\s+)?\d[\d ]*\s*(?:руб|₽)|"
         r"верн\w*.{0,50}(?:\d[\d ]*\s*(?:тыс|₽|руб)|полтос)", text, re.I,
     ))
+
+
+RUBLE_NUMBERS = {
+    "ноль": 0, "один": 1, "одна": 1, "одну": 1, "одного": 1,
+    "два": 2, "две": 2, "двух": 2, "три": 3, "трех": 3, "четыре": 4, "четырех": 4,
+    "пять": 5, "пяти": 5, "шесть": 6, "шести": 6, "семь": 7, "семи": 7,
+    "восемь": 8, "восьми": 8, "девять": 9, "девяти": 9,
+    "десять": 10, "одиннадцать": 11, "двенадцать": 12, "тринадцать": 13,
+    "четырнадцать": 14, "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17,
+    "восемнадцать": 18, "девятнадцать": 19, "двадцать": 20, "тридцать": 30,
+    "сорок": 40, "пятьдесят": 50, "шестьдесят": 60, "семьдесят": 70,
+    "восемьдесят": 80, "девяносто": 90, "сто": 100, "ста": 100,
+    "сотня": 100, "сотню": 100, "сотне": 100, "сотней": 100, "сотнею": 100,
+    "двести": 200, "триста": 300, "четыреста": 400, "пятьсот": 500,
+    "шестьсот": 600, "семьсот": 700, "восемьсот": 800, "девятьсот": 900,
+}
+RUBLE_SCALES = {
+    **dict.fromkeys(("тысяча", "тысячу", "тысячи", "тысяч", "тысячам", "тысячами", "тысячах"), 1000),
+    **dict.fromkeys(("миллион", "миллиона", "миллионов"), 1000000),
+    **dict.fromkeys(("миллиард", "миллиарда", "миллиардов"), 1000000000),
+}
+RUBLE_WORD = "(?:" + "|".join((*RUBLE_NUMBERS, *RUBLE_SCALES)) + r")\b"
+SPOKEN_RUBLES = re.compile(r"\b(" + RUBLE_WORD + r"(?:\s+" + RUBLE_WORD + r")*)"
+                           r"(?:\s+(руб(?:лей|ля|ль)?\.?|₽)(?!\w))?", re.I)
+NUMERIC_RUBLES = re.compile(
+    r"(?<![\d.,-])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[,.](\d{1,2}))?\s*"
+    r"(тысяч[аиу]?|тыс\.?|миллион(?:а|ов)?|миллиард(?:а|ов)?|руб(?:лей|ля|ль)?\.?|₽|р\.)(?!\w)"
+    r"(?:\s+(?:руб(?:лей|ля|ль)?\.?|₽)(?!\w))?", re.I,
+)
+RUBLE_UNIT = re.compile(r"\b(?:тысяч\w*|тыс\.?|(?:пол)?миллион\w*|миллиард\w*|руб\w*|р\.)|₽", re.I)
+PAYMENT_DATE = re.compile(
+    r"(?<![\w./-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?|"
+    r"\d{1,2}\s+(?:" + "|".join(MONTHS) + r")(?:\s+\d{4})?)(?![\w./-])", re.I,
+)
+RELATIVE_DATE = re.compile(r"\b(сегодня|вчера|позавчера)\b", re.I)
+UNCLEAR_AMOUNT = "Уточните одну точную сумму в рублях, лучше цифрами, чтобы найти чек нужной оплаты."
+
+
+def spoken_ruble_amount(words):
+    total, group, previous_scale, limit = 0, None, 1000000000000, 1000
+    for word in words:
+        if word in RUBLE_SCALES:
+            scale = RUBLE_SCALES[word]
+            if (scale >= previous_scale or group == 0
+                    or group is None and (total or word not in {"тысяча", "тысячу", "миллион", "миллиард"})):
+                return None
+            total += (1 if group is None else group) * scale
+            group, previous_scale, limit = None, scale, 1000
+        else:
+            value = RUBLE_NUMBERS[word]
+            if value >= limit:
+                return None
+            group = (group or 0) + value
+            limit = 100 if value >= 100 else 10 if value >= 20 else 0
+    return Decimal(total + (group or 0))
+
+
+def payment_amount(text):
+    """Use a single explicit ruble amount only as a selector, never as a payment instruction."""
+    numeric = list(NUMERIC_RUBLES.finditer(text))
+    matches = []
+    for match in numeric:
+        value = Decimal(re.sub(r"\s", "", match[1]) + ("." + match[2] if match[2] else ""))
+        scale = next((amount for prefix, amount in (("тыс", 1000), ("миллион", 1000000),
+                                                    ("миллиард", 1000000000))
+                      if match[3].lower().startswith(prefix)), 1)
+        matches.append((match, value * scale))
+    for match in SPOKEN_RUBLES.finditer(text.lower().replace("ё", "е")):
+        if any(start.start() < match.end() and match.start() < start.end() for start in numeric):
+            continue
+        words = match[1].lower().split()
+        if match[2] or any(word in RUBLE_SCALES for word in words):
+            matches.append((match, spoken_ruble_amount(words)))
+    if len(matches) != 1:
+        return None
+    match, amount = matches[0]
+    if re.search(r"\b(?:около|примерно|почти|больше|меньше|до|от|полтора|полторы)\s*$",
+                 text[:match.start()], re.I):
+        return None
+    if re.match(r"\s*(?:доллар|usd|евро|eur|тенге|[$€₸])", text[match.end():], re.I):
+        return None
+    other = PAYMENT_DATE.sub("", text[:match.start()] + text[match.end():])
+    if RUBLE_UNIT.search(other) or re.search(r"\b" + RUBLE_WORD + r"|\d", other, re.I):
+        return None
+    return amount
+
+
+def payment_date(text, today=None):
+    """Return the explicit date phrase, an empty string for several dates, or None."""
+    amounts = list(NUMERIC_RUBLES.finditer(text))
+    matches = [match[0] for match in PAYMENT_DATE.finditer(text)
+               if not any(amount.start() < match.end() and match.start() < amount.end() for amount in amounts)]
+    # A short answer to the date question or an explicit "за/от вчера" selects a day.
+    # A tentative dispute such as "я вчера вроде платил" still checks the whole plan.
+    remainder = RELATIVE_DATE.sub("", text)
+    explicit = re.search(r"\b(?:за|от)\s+(?:сегодня|вчера|позавчера)\b", text, re.I)
+    only_dates = re.fullmatch(r"(?:[\s.,!?…]|\b(?:или|либо|и)\b)*", remainder, re.I)
+    relative = RELATIVE_DATE.findall(text) if explicit or only_dates else []
+    matches.extend((today - timedelta(days={"сегодня": 0, "вчера": 1, "позавчера": 2}[word.lower()])).isoformat()
+                   if today else word for word in relative)
+    return matches[0] if len(matches) == 1 else "" if matches else None
+
+
+def multiple_payment_question(text):
+    if re.search(r"\b(?:верн\w*|возврат\w*|отмен\w*)", text, re.I):
+        return False
+    return bool(re.search(
+        r"\b(?:два|двух|оба|обоих|несколько|2)\s+(?:плат[её]ж|чек|списан)|"
+        r"\bдвойн\w*\s+(?:списан|оплат|плат[её]ж)|"
+        r"\b(?:списа|снял|оплати|заплати)\w*.{0,30}\b(?:дважды|два\s+раза)\b|"
+        r"\b(?:дважды|два\s+раза)\s+(?:списа|снял|оплати|заплати)", text, re.I,
+    ))
+
+
+def local_payment_answer(service, sales, shop, chat_id, root, treatment, text):
+    """Explain recorded charges without triggering a model, gateway or payment reconciliation."""
+    receipt = re.search(r"\bчек(?:а|и|ов|у|е)?\b", text, re.I) and not re.search(
+        r"\b(?:верн\w*|возврат\w*|отмен\w*)", text, re.I,
+    )
+    if not receipt and not multiple_payment_question(text) and not re.search(
+        r"\bза\s+что\b.{0,80}\b(?:списа\w*|снял\w*|оплати\w*|заплати\w*)", text, re.I,
+    ):
+        return None
+    return BuyerTools(service, sales, shop, chat_id, root, treatment).saved_payment_answer(text)
 
 
 def convert_schema(schema):
@@ -288,6 +412,11 @@ class Agent:
 
     def choose(self, model, sales, shop, chat_id, state, text, root, treatment, rule_hint):
         scope = BuyerTools(self.service, sales, shop, chat_id, root, treatment)
+        if scope.payment_date_continuation(text, state):
+            choice = Choice("receipt")
+            scope.patient_check(choice, "receipt", text, state)
+            scope.log("decision", "Проверил уточнённую дату оплаты", source="program")
+            return choice
         steps, topic = [], None
         stage_list = [{"id": item.id, "name": item.name, "aliases": item.aliases} for item in shop.stages]
         minimum = (treatment_quote(self.service, chat_id, shop).get("now") if treatment is not None
@@ -616,7 +745,7 @@ class BuyerTools:
         elif not possible_duplicate and self.proposal == "create_refund" and rule_intent == "refund":
             choice.intent, topic = "refund", None
         if choice.intent in {"check", "refund", "dispute"}:
-            answer = self.duplicate_answer(review=topic == "duplicate")
+            answer = self.duplicate_answer(review=topic == "duplicate", text=text)
             if answer is not None:
                 choice.intent = "check"
                 choice.answer = answer
@@ -632,7 +761,7 @@ class BuyerTools:
                 return "payment"
             if paid.status == "canceled" and topic not in {"duplicate", "refund_status", "invoice"}:
                 choice.intent = "check"
-                choice.answer = self.answer("payment", state, reminder=complaint)
+                choice.answer = self.answer("payment", state, reminder=complaint, text=text)
                 return "payment"
         if choice.intent == "dispute" and paid is not None:
             checked = self.checked_orders.get(paid.id)
@@ -654,7 +783,7 @@ class BuyerTools:
             else:
                 choice.answer = "Передал ваш вопрос в клинику."
         elif topic and choice.intent == "check":
-            choice.answer = self.answer(topic, state, reminder=complaint)
+            choice.answer = self.answer(topic, state, reminder=complaint, text=text)
         if choice.intent == "refund" and self.proposal == "create_refund":
             self.human = True
         elif self.read_blocked and choice.answer is None:
@@ -667,17 +796,25 @@ class BuyerTools:
     def patient_check(self, choice, topic, text, state):
         state.pop("draft", None)
         receipt = choice.intent == "receipt"
+        multiple = multiple_payment_question(text)
+        requested, day = self.payment_selector(text, state)
+        if receipt and not multiple and requested is None and RUBLE_UNIT.search(text):
+            state.pop("payment_lookup", None)
+            choice.answer = UNCLEAR_AMOUNT
+            return "receipt"
         reason = "receipt" if receipt else "dispute"
         try:
             if self.root is not None:
-                if not receipt and "get_payments_list" not in self.findings:
+                if (not receipt or multiple or requested is not None or day is not None) and "get_payments_list" not in self.findings:
                     self.read("get_payments_list", {}, source="program")
                 if "get_payment" not in self.findings:
                     self.read("get_payment", {"id": "first"}, source="program")
                 paid = self.first_observed_payment()
-                if paid and paid.status == "succeeded" and "get_receipts" not in self.findings:
+                if (paid and paid.status == "succeeded" and "get_receipts" not in self.findings
+                        and requested is None and day is None):
                     self.read("get_receipts", {"payment_id": paid.id}, source="program")
-                choice.answer = self.duplicate_answer(review=topic == "duplicate") if not receipt else None
+                choice.answer = (self.duplicate_answer(review=topic == "duplicate", text=text)
+                                 if not receipt or multiple else None)
                 if choice.answer:
                     return "duplicate"
                 if topic != "duplicate":
@@ -685,7 +822,7 @@ class BuyerTools:
                     topic = "receipt" if receipt else "payment"
                     reminder = not receipt and (bool(re.search(r"напом|(?:опять|снова)\s+(?:пиш|треб)", text, re.I))
                                                 or self.treatment["follow_sent"] is not None)
-                    choice.answer = self.answer(topic, state, reminder=reminder)
+                    choice.answer = self.answer(topic, state, reminder=reminder, text=text)
                     if receipt and choice.answer and "Чек №" in choice.answer:
                         choice.answer += " Чек отправляется на контакт, указанный при оплате. Если его нет на почте, обратитесь в клинику."
                     if choice.answer:
@@ -720,7 +857,221 @@ class BuyerTools:
             return None
         return values.get(self.first_id(self.payments)) or next(iter(values.values()))
 
-    def duplicate_answer(self, *, review):
+    def payment_purpose(self, item):
+        return self.order_purpose(self.payments[item.id], item.amount)
+
+    def order_purpose(self, order, amount):
+        # Names come from the patient's accepted order and issued plan, never the model or MCP description.
+        offer = json.loads(order["offer"])
+        service = None
+        if (self.treatment is not None and self.treatment["chat_id"] == self.chat_id
+                and self.treatment["shop"] == self.shop.id and json.loads(self.root["offer"]).get("treatment")):
+            service = json.loads(self.treatment["draft"]).get("service")
+        plan = f" по утверждённому плану «{service}»" if service else ""
+        name = offer.get("name")
+        if order["id"] == self.root_id:
+            total = offer.get("total")
+            kind = ("полная оплата" if total == amount else "аванс" if total and amount < total
+                    else "первая оплата")
+            stages = [part["name"] for part in offer.get("parts", [])
+                      if part.get("name") and "price" in part and "remaining" in part
+                      and part["price"] > part["remaining"]]
+            if stages:
+                names = ", ".join(f"«{stage}»" for stage in stages)
+                if not offer.get("treatment"):
+                    label = "услугу" if len(stages) == 1 else "услуги"
+                    return f"Назначение: {kind} за {label} {names}."
+                visits = " и ".join(stage_words(stage)[0] for stage in stages)
+                return f"Назначение: {kind} за {visits}{plan or ' по плану лечения'}."
+            if plan:
+                return f"Назначение: {kind}{plan}."
+            return f"Назначение: {kind} по заказу. Услугу нужно уточнить в клинике."
+        elif name:
+            for part in json.loads(self.root["offer"]).get("parts", []):
+                if part.get("name") and name == f"Остаток за этап «{part['name']}»":
+                    return f"Назначение: оставшаяся оплата за {stage_words(part['name'])[0]}{plan}."
+            return f"Назначение: оплата за {stage_words(name)[0]}{plan}."
+        return f"Оплата{plan}. Этап нужно уточнить в клинике." if plan else "Назначение нужно уточнить в клинике."
+
+    def payment_confirmation(self, item):
+        day = f" от {date_label(moscow_day(item.captured_at))}" if item.captured_at is not None else ""
+        return f"Оплата {rub(item.amount)}{day} подтверждена ЮKassa. {self.payment_purpose(item)}"
+
+    def payment_selector(self, text, state):
+        amount = payment_amount(text)
+        day = payment_date(text, moscow_day(self.service.now()))
+        pending = self.pending_payment_query(state)
+        if day is not None and amount is None and not RUBLE_UNIT.search(text) and pending:
+            amount = Decimal(pending["amount"]) if pending.get("amount") is not None else None
+        return amount, day
+
+    def pending_payment_query(self, state):
+        pending = state.get("payment_lookup") or {}
+        turns = sum(item.get("role") == "user" for item in state.get("history", []))
+        return pending if pending.get("root") == self.root_id and pending.get("after_user_turns") == turns else None
+
+    def payment_date_continuation(self, text, state):
+        day = payment_date(text)
+        remainder = RELATIVE_DATE.sub("", PAYMENT_DATE.sub("", text))
+        return bool(self.pending_payment_query(state) and day is not None
+                    and re.fullmatch(r"(?:[\s.,!?…]|\b(?:от|за|или|либо|и)\b)*", remainder, re.I))
+
+    def remember_payment_query(self, state, amount):
+        # Only the next patient turn may continue this lookup. Other topics cannot reuse it later.
+        state["payment_lookup"] = {
+            "root": self.root_id, "amount": str(amount) if amount is not None else None,
+            "after_user_turns": 1 + sum(item.get("role") == "user" for item in state.get("history", [])),
+        }
+
+    def payments_for_amount(self, amount, day=None):
+        if self.root is None:
+            return [], "Подтверждённых оплат по плану пока нет."
+        if day == "":
+            return [], "Уточните одну дату списания, чтобы найти нужный чек."
+        if "get_payments_list" not in self.findings:
+            try:
+                self.read("get_payments_list", {}, source="program")
+            except MCPError:
+                return [], "Не удалось проверить платежи. Нужна дополнительная сверка."
+        if "get_payments_list" in self.incomplete:
+            return [], "Проверка платежей ещё не закончена. Нужна сверка, чтобы точно определить списание."
+        values = self.findings.get("get_payments_list", {}) | self.findings.get("get_payment", {})
+        paid = [item for item in values.values()
+                if item.status == "succeeded" and (amount is None or item.amount == amount)]
+        if day is not None:
+            if any(item.captured_at is None for item in paid):
+                return [], "Дата списания подтверждена не для всех оплат. Нужна дополнительная сверка в клинике."
+            paid = [item for item in paid if date_in(moscow_day(item.captured_at), day)]
+        condition = "с указанной суммой и датой" if day is not None and amount is not None else (
+            "с указанной датой" if day is not None else "с указанной суммой"
+        )
+        error = None if paid else f"Не нашёл подтверждённого платежа {condition}. Нужна дополнительная сверка."
+        return paid, error
+
+    def selected_payment_receipt(self, item):
+        # Another part's receipt in findings is not evidence for the selected payment.
+        def queried():
+            return [(key, cursor) for key, cursor in self.cursors.items()
+                    if key[0] == "get_receipts" and dict(key[1]).get("payment_id") == item.id]
+
+        if not queried():
+            try:
+                self.read("get_receipts", {"payment_id": item.id}, source="program")
+            except MCPError:
+                return "Чек пока не удалось проверить."
+        receipts = [receipt for receipt in self.findings.get("get_receipts", {}).values()
+                    if receipt.type == "payment" and receipt.payment_id == item.id]
+        numbers = sorted({receipt.number for receipt in receipts if receipt.status == "succeeded" and receipt.number})
+        if numbers:
+            return "Чек № " + ", ".join(numbers) + f" за оплату {rub(item.amount)}."
+        if any(cursor for _, cursor in queried()):
+            return "Проверка чека ещё не закончена."
+        if any(receipt.status == "pending" for receipt in receipts):
+            return "Чек ещё регистрируется."
+        return "Чек пока не найден."
+
+    def saved_payment_answer(self, text):
+        paid = [order for order in self.orders.values()
+                if order["verified_at"] is not None and order["currency"] == "RUB"]
+        requested = payment_amount(text)
+        if requested is None and RUBLE_UNIT.search(text):
+            return UNCLEAR_AMOUNT
+        if payment_date(text) is not None:
+            # verified_at records reconciliation time, not the provider's capture date.
+            return "Сохранённая проверка не подтверждает дату списания. Нужна дополнительная сверка с ЮKassa."
+        if requested is not None:
+            paid = [order for order in paid if order["amount"] == requested]
+        if not paid:
+            return "Сохранённого подтверждения этой оплаты нет. Нужна сверка с ЮKassa. Обратитесь в клинику."
+        lines = ["По сохранённой проверке в кабинете:"]
+        with self.service.store.db() as db:
+            for order in paid:
+                receipt = db.execute(
+                    "SELECT number FROM receipts WHERE order_id=? AND refund_id IS NULL AND status='succeeded' "
+                    "AND number IS NOT NULL ORDER BY issued_at DESC LIMIT 1", (order["id"],),
+                ).fetchone()
+                check = f"Чек № {receipt['number']}." if receipt else "Чек в кабинете пока не найден."
+                lines.append(f"Оплата {rub(order['amount'])} была подтверждена. "
+                             f"{self.order_purpose(order, order['amount'])} {check}")
+        if multiple_payment_question(text) and len(paid) == 2:
+            remaining = self.two_part_balance()
+            if remaining is not None:
+                lines.append(f"По согласованному графику осталось {rub(remaining)}. "
+                             "Текущий статус в ЮKassa требует отдельной сверки.")
+                return "\n".join(lines)
+        if len(paid) > 1:
+            lines.append("Уточните дату списания." if requested is not None else "Уточните сумму или дату списания.")
+        lines.append("Текущий статус в ЮKassa требует отдельной сверки.")
+        return "\n".join(lines)
+
+    def two_part_balance(self):
+        """Return the accepted schedule's balance only for two locally verified, distinct parts."""
+        if self.treatment is None or self.root is None:
+            return None
+        paid = [order for order in self.orders.values() if order["verified_at"] is not None]
+        if len(paid) != 2 or self.root_id not in {order["id"] for order in paid}:
+            return None
+        plan = self.sales._plan(self.root_id)
+        offer = json.loads(self.root["offer"])
+        parts = self.sales.parts(self.root_id)
+        expected = [part["remaining"] for part in offer.get("parts", []) if part.get("remaining", 0) > 0]
+        if (plan is None or plan["status"] != "active" or plan["agreed"] is None
+                or not self.sales.terms_match(plan, self.shop)
+                or [part["amount"] for part in parts] != expected
+                or self.root["amount"] + sum(expected) != offer.get("total")):
+            return None
+        with self.service.store.db() as db:
+            if db.execute(
+                "SELECT 1 FROM refunds r LEFT JOIN installments i ON i.id=r.order_id "
+                "WHERE r.order_id=? OR i.plan_id=? LIMIT 1", (self.root_id, self.root_id),
+            ).fetchone():
+                return None
+        remaining = sum(part["amount"] for part in parts if part["verified_at"] is None)
+        return remaining if remaining == offer["total"] - sum(order["amount"] for order in paid) else None
+
+    def two_payment_answer(self, text):
+        # A complete, scoped list can distinguish two agreed parts from two charges for one part.
+        # Do not infer this from the number of receipts, the model's label, or a partial page.
+        if (not multiple_payment_question(text) or self.human or "get_payments_list" not in self.findings
+                or "get_payments_list" in self.incomplete
+                or any(self.findings.get(tool) for tool in ("get_refund", "get_refunds_list"))
+                or "get_refunds_list" in self.incomplete):
+            return None
+        remaining = self.two_part_balance()
+        if remaining is None:
+            return None
+        paid = [item for item in self.findings["get_payments_list"].values() if item.status == "succeeded"]
+        by_order = {self.payments[item.id]["id"]: item for item in paid}
+        verified = {order["id"] for order in self.orders.values() if order["verified_at"] is not None}
+        if (len(paid) != 2 or len(by_order) != 2 or set(by_order) != verified
+                or any(self.orders[order_id]["payment_id"] != item.id for order_id, item in by_order.items())
+                or any(item.id in {payment.id for payment in paid} and item.status != "succeeded"
+                       for item in self.findings.get("get_payment", {}).values())):
+            return None
+        # Read each payment's own receipt once. A complete second query must not conceal
+        # an unfinished first query in the shared findings.
+        for item in paid:
+            if not any(tool == "get_receipts" and dict(filters).get("payment_id") == item.id
+                       for tool, filters in self.cursors):
+                self.read("get_receipts", {"payment_id": item.id}, source="program")
+        if any(cursor for (tool, _), cursor in self.cursors.items() if tool == "get_receipts"):
+            return None
+        lines = ["ЮKassa подтвердила две оплаты разных частей плана:"]
+        for order_id in self.orders:
+            if order_id not in by_order:
+                continue
+            item = by_order[order_id]
+            receipts = [receipt for receipt in self.findings.get("get_receipts", {}).values()
+                        if receipt.type == "payment" and receipt.payment_id == item.id]
+            numbers = sorted({receipt.number for receipt in receipts if receipt.status == "succeeded" and receipt.number})
+            check = ("Чек № " + ", ".join(numbers) + "." if numbers else "Чек ещё регистрируется."
+                     if any(receipt.status == "pending" for receipt in receipts) else "Чек пока не найден.")
+            purpose = self.payment_purpose(item).removeprefix("Назначение: ")
+            lines.append(f"{rub(item.amount)}: {purpose} {check}")
+        lines.append(f"По согласованному графику осталось {rub(remaining)}.")
+        return "\n".join(lines)
+
+    def duplicate_answer(self, *, review, text=""):
         values = self.findings.get("get_payments_list", {})
         for order_id, order in self.orders.items():
             pair = [item for item in values.values() if item.status == "succeeded"
@@ -735,14 +1086,34 @@ class BuyerTools:
                     self.human = True
                     return f"Нашёл две оплаты одной части. Возврат лишних {rub(Decimal(amount) / 100)} подтвердит клиника."
             review = True
+        breakdown = self.two_payment_answer(text)
+        if breakdown is not None:
+            return breakdown
         if review and len([item for item in values.values() if item.status == "succeeded"]) > 1:
             self.sales.handoff(self.chat_id, self.root_id, "refund_review")
             self.human = True
             return "Нашёл несколько оплат. Проверку возможного повтора передал сотруднику."
         return None
 
-    def answer(self, topic, state, *, reminder=False):
+    def answer(self, topic, state, *, reminder=False, text=""):
+        requested, day = self.payment_selector(text, state)
+        state.pop("payment_lookup", None)
+        selected = requested is not None or day is not None
+        unclear_amount = requested is None and RUBLE_UNIT.search(text)
+        if topic == "receipt" and unclear_amount:
+            return UNCLEAR_AMOUNT
         if topic == "receipt":
+            if selected:
+                paid, error = self.payments_for_amount(requested, day)
+                if error:
+                    self.remember_payment_query(state, requested)
+                    return error
+                if len(paid) > 1:
+                    self.remember_payment_query(state, requested)
+                    if day is not None:
+                        return "В эту дату есть несколько подходящих оплат. Уточните номер платежа в клинике, чтобы получить нужный чек."
+                    return "Есть несколько оплат на эту сумму. Уточните дату списания, чтобы найти нужный чек."
+                return self.selected_payment_receipt(paid[0])
             if "get_receipts" not in self.findings:
                 return None
             receipts = self.findings["get_receipts"].values()
@@ -785,6 +1156,31 @@ class BuyerTools:
             return ("Платёж по этому плану не найден. Проверьте номер платежа." if self.root is None
                     else "Подтверждения оплаты по плану пока нет.")
         item = self.first_observed_payment()
+        paid = [payment for payment in (self.findings.get("get_payments_list", {})
+                                       | self.findings.get("get_payment", {})).values()
+                if payment.status == "succeeded"]
+        if unclear_amount and (day is not None or len(paid) < 2):
+            return UNCLEAR_AMOUNT
+        matching_unpaid_attempt = not paid and day is None and item.amount == requested
+        if selected and not matching_unpaid_attempt and not self.human:
+            paid, error = self.payments_for_amount(requested, day)
+            if error:
+                self.remember_payment_query(state, requested)
+                return error
+            item = paid[0]
+        if len(paid) > 1 and not self.human:
+            self.remember_payment_query(state, requested)
+            if any((checked := self.checked_orders.get(payment.id)) is not None and checked["verified_at"] is None
+                   for payment in paid):
+                return "В плане несколько платежей. Продолжу сверку, чтобы уточнить назначение списания."
+            answer = ("В плане несколько подтверждённых оплат:\n"
+                      + "\n".join(self.payment_confirmation(payment) for payment in paid))
+            if reminder and self.root_id:
+                answer += "\n" + self.reminder_answer(item).partition("\n")[2]
+            if not reminder or requested is not None:
+                answer += ("\nУточните дату списания." if requested is not None
+                           else "\nУточните сумму или дату списания, о котором спрашиваете.")
+            return answer
         if item.status == "succeeded":
             checked = self.checked_orders.get(item.id)
             if checked is not None and checked["verified_at"] is None:
@@ -793,7 +1189,8 @@ class BuyerTools:
                 return f"ЮKassa подтвердила оплату {rub(item.amount)}. Проверку даты передал сотруднику."
             if reminder and self.root_id:
                 return self.reminder_answer(item)
-            return f"Оплата {rub(item.amount)} подтверждена ЮKassa."
+            answer = self.payment_confirmation(item)
+            return answer + " " + self.selected_payment_receipt(item) if selected else answer
         if item.status == "canceled":
             reason = BANK_REASONS.get(item.decline, "Платёж отменён")
             answer = f"{reason}. Чек об оплате не сформирован."
@@ -824,6 +1221,7 @@ class BuyerTools:
         number = next((r.number for r in receipts if r.status == "succeeded" and r.payment_id == item.id and r.number),
                       receipt["number"] if receipt else None)
         first = f"ЮKassa подтвердила {rub(item.amount)}{day}. " + (f"Чек № {number}." if number else "Чек пока не найден.")
+        first += " " + self.payment_purpose(item)
         plan = self.sales._plan(self.root_id)
         part = next((p for p in self.sales.parts(self.root_id)
                      if p["verified_at"] is None and p["status"] not in {"stopped", "canceled"}), None) if (
@@ -833,6 +1231,7 @@ class BuyerTools:
             paid_date = f" от {date_label(moscow_day(stamp))}" if stamp is not None else ""
             receipt = f", чек № {number}." if number else ". Чек пока готовится."
             first = f"Проверил в ЮKassa. {rub(item.amount)}{paid_date} получены{receipt}"
+            first += " " + self.payment_purpose(item)
             followed_before_payment = (self.treatment["follow_sent"] is not None and stamp is not None
                                        and self.treatment["follow_sent"] <= stamp and not (part and part["reminded"]))
             if followed_before_payment:

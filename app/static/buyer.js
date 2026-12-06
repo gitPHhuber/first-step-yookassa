@@ -206,7 +206,7 @@ function setBusy(next) {
       : view.plan_status === "cancel_requested" ? "Возврат проверяет администратор"
       : view.confirmed_service ? "Дата подтверждена"
       : view.booking ? "Ваше время закреплено"
-      : !presentation && planTitle() === "План лечения" ? "бот клиники" : "Помощник по оплате";
+      : !presentation && isClinicChat() ? "бот клиники" : "Помощник по оплате";
   }
 }
 
@@ -253,7 +253,17 @@ function setMerchant(shop) {
 }
 
 function planTitle() {
-  return merchant?.consultation_required || view?.issued_plan?.doctor ? "План лечения" : "План оплаты";
+  if (!presentation && isConsultation()) return "Оплата консультации";
+  return isClinicChat() ? "План лечения" : "План оплаты";
+}
+
+function isClinicChat() {
+  return merchant?.consultation_required || view?.issued_plan?.doctor;
+}
+
+function isConsultation() {
+  return merchant?.consultation_required && !view?.issued_plan &&
+    merchant.stages.some(stage => stage.id === view?.plan?.stage);
 }
 
 function install(data, shop, {newConversation = false, rememberHistory = false, explicitShop = null} = {}) {
@@ -427,8 +437,7 @@ function apply(data, scroll = false) {
     renderHistory();
     renderQuick();
     renderSheet();
-    $("open-plan-label").textContent = planTitle();
-    $("open-plan").hidden = !view.plan;
+    renderPaymentProgress();
     if (!view.plan && sheet.open && $("shop-options").hidden) sheet.close();
     $("composer").hidden = Boolean(view.closed && !view.patient_stopped);
     $("chat-closed").hidden = !view.closed || Boolean(view.patient_stopped);
@@ -442,6 +451,27 @@ function apply(data, scroll = false) {
 
 function firstPaid() {
   return view.payment_status === "succeeded";
+}
+
+function planRemaining() {
+  return Math.max(0, view.plan.remaining ?? (view.plan.total - (view.received || 0)));
+}
+
+function renderPaymentProgress() {
+  const visible = Boolean(!presentation && view.plan && view.received > 0);
+  $("open-plan-label").textContent = planTitle();
+  $("open-plan").hidden = !view.plan || visible;
+  $("payment-progress").hidden = !visible;
+  if (!visible) return;
+
+  const balance = view.plan_status === "cancel_requested" ? "Оплата приостановлена"
+    : view.plan_status === "canceled" ? "План отменён" : "Осталось " + money(planRemaining());
+  const amounts = ["Оплачено " + money(view.received), balance];
+  if (view.refunded > 0) amounts.push("Возвращено " + money(view.refunded));
+  const text = amounts.join(" · ");
+  const summary = $("payment-progress-text");
+  if (summary.textContent !== text) summary.textContent = text;
+  $("open-current-plan").textContent = isConsultation() ? "Оплата консультации" : "Открыть план";
 }
 
 function showConsentCard() {
@@ -514,10 +544,10 @@ function planLine({compact = false} = {}) {
 function planCard({compact = false} = {}) {
   const section = node("section", "patient-plan");
   section.setAttribute("aria-label", planTitle());
-  const hasBalance = firstPaid() && !["cancel_requested", "canceled"].includes(view.plan_status);
+  const hasBalance = view.received > 0 && !["cancel_requested", "canceled"].includes(view.plan_status);
   const total = node("div", "plan-total");
   total.append(node("span", "", hasBalance ? "Осталось" : "Всего"),
-    node("strong", "money", money(hasBalance ? Math.max(0, view.plan.total - (view.received || 0)) : view.plan.total)));
+    node("strong", "money", money(hasBalance ? planRemaining() : view.plan.total)));
   section.append(planLine({compact}), total);
   return section;
 }
@@ -588,7 +618,7 @@ function renderHistory() {
       row.append(node("span", "sr-only", buyer ? "Вы. " : "Помощник. "));
     } else {
       row.append(node("span", "message-author",
-        planTitle() === "План лечения" ? "Помощник клиники" : "Помощник по оплате"));
+        isClinicChat() ? "Помощник клиники" : "Помощник по оплате"));
     }
     row.append(document.createTextNode(item.text));
     list.append(row);
@@ -1062,6 +1092,7 @@ async function sendText(text, visibleItems = pendingMandates(), op = "send") {
 }
 
 $("open-plan").addEventListener("click", () => openSheet());
+$("open-current-plan").addEventListener("click", () => openSheet());
 $("open-shops").addEventListener("click", () => openSheet("shops"));
 $("close-plan").addEventListener("click", () => sheet.close());
 $("retry-chat").addEventListener("click", () => boot({newChat: retryWithNewChat}));
