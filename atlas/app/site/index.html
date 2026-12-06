@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#faf9f5">
+  <meta name="description" content="Стоматология АТЛАС. Выберите стоматолога, узнайте, как проходит первый визит, и посмотрите услуги и цены демонстрационной клиники.">
+  <title>АТЛАС — стоматология</title>
+  <link rel="icon" href="/site/media/atlas-mark.png" type="image/png" sizes="64x64">
+  <link rel="preload" href="/site/fonts/cormorant-garamond-medium.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/site/fonts/golos-text-variable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/site/fonts/fonts.css">
+  <link rel="stylesheet" href="/demo/patient.css">
+  <link rel="stylesheet" href="/site/site.css">
+  <link rel="stylesheet" href="/site/catalog.css">
+  <link rel="stylesheet" href="/site/gallery.css">
+  <script type="module" src="/site/site.js"></script>
+  <script defer src="/site/gallery.js"></script>
+  <script defer src="/demo/patient.js"></script>
+  <script defer src="/widget/embed.js" data-clinic="atlas"></script>
+  <script defer src="/site/patient-entry.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">К содержанию</a>
+  <header class="masthead">
+    <div class="wrap masthead-inner">
+      <a class="identity" href="/" aria-label="АТЛАС — главная"><span class="compass" aria-hidden="true"></span><span class="identity-type">АТЛАС<small>Стоматология</small></span></a>
+      <nav class="site-nav" aria-label="На сайте клиники">
+        <a href="#services">Направления</a><a href="#doctor">Врачи</a><a href="#first-visit">Первый визит</a><a href="#prices">Цены</a>
+      </nav>
+      <a class="account-link" href="/cabinet?clinic=atlas"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 7 0 0 1 14 0v1"/></svg><span data-cabinet-label>Личный кабинет</span></a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="clinic-title">
+      <div class="hero-copy">
+        <h1 id="clinic-title">Стоматология<br><em>с вниманием</em><br>к вам</h1>
+        <p>Начнём со знакомства. Обсудим, что вас беспокоит, разберём варианты лечения и&nbsp;их стоимость.</p>
+        <div class="hero-actions">
+          <a class="button primary" href="/cabinet?clinic=atlas&amp;intent=book" data-book-visit>Записаться на приём <span class="arrow ne" aria-hidden="true"></span></a>
+          <a class="text-link" href="#prices">Услуги и цены <span class="arrow down" aria-hidden="true"></span></a>
+        </div>
+      </div>
+      <img class="hero-photo" src="/site/media/hero-patient.webp" alt="Улыбающаяся пациентка" width="1536" height="1024" fetchpriority="high">
+    </section>
+
+    <section id="services" class="wrap directions block" aria-labelledby="directions-title">
+      <header class="section-bar">
+        <h2 class="section-title" id="directions-title">Направления лечения</h2>
+        <a class="text-link" href="#prices" data-price-category="">Весь прайс <span class="arrow down" aria-hidden="true"></span></a>
+      </header>
+      <div class="service-grid">
+        <a class="service-card" href="#prices" data-price-category="Лечение зубов">
+          <div class="service-image"><img src="/site/media/service-therapy.webp?v=56c7808e" alt="" width="1000" height="521"></div>
+          <div class="service-heading"><h3>Лечение зубов</h3><span class="circle-arrow" aria-hidden="true"><i class="arrow ne"></i></span></div>
+          <p>От лечения кариеса до работы с корневыми каналами.</p>
+        </a>
+        <a class="service-card" href="#prices" data-price-category="Профилактика и гигиена">
+          <div class="service-image"><img src="/site/media/service-hygiene.webp" alt="" width="1000" height="750"></div>
+          <div class="service-heading"><h3>Гигиена и профилактика</h3><span class="circle-arrow" aria-hidden="true"><i class="arrow ne"></i></span></div>
+          <p>Профессиональная чистка зубов и программы регулярного ухода.</p>
+        </a>
+        <a class="service-card" href="#prices" data-price-category="Имплантация">
+          <div class="service-image"><img src="/site/media/service-implant.webp" alt="" width="1000" height="750"></div>
+          <div class="service-heading"><h3>Имплантация</h3><span class="circle-arrow" aria-hidden="true"><i class="arrow ne"></i></span></div>
+          <p>Установка импланта. Стоимость коронки можно посмотреть отдельно.</p>
+        </a>
+      </div>
+      <details class="other-directions" id="other-directions" hidden>
+        <summary><span data-other-directions-count>Другие направления</span><span class="plus" aria-hidden="true"></span></summary>
+        <div class="other-directions-grid" data-other-directions></div>
+      </details>
+    </section>
+
+    <section id="doctor" class="doctor-band" aria-labelledby="doctors-title">
+      <div class="wrap">
+        <header class="section-bar doctor-head">
+          <div><h2 class="section-title" id="doctors-title">Врачи клиники</h2>
+          <p>Выберите специалиста, чтобы посмотреть время для консультации.</p></div>
+          <label class="doctor-filter" id="doctor-controls" hidden>Специальность
+            <select id="doctor-filter"><option value="">Все специальности</option></select>
+          </label>
+        </header>
+        <p id="doctor-status" role="status"><span data-doctor-message>Список врачей загружается.</span> <a href="/cabinet?clinic=atlas&amp;intent=book">Перейти к записи</a></p>
+        <div class="doctor-list" id="doctor-list"></div>
+        <template id="doctor-template">
+          <article class="doctor-card" tabindex="-1">
+            <div class="doctor-portrait"><img data-doctor-photo alt="" width="600" height="510" loading="lazy"></div>
+            <p class="role-label" data-doctor-specialty></p><h3 data-doctor-name></h3>
+            <p class="doctor-intro" data-doctor-description></p>
+            <div class="consult-line"><span>Консультация</span><strong data-doctor-price></strong></div>
+            <div class="doctor-action"><a class="button primary" data-book-visit>Выбрать время <span class="arrow ne" aria-hidden="true"></span></a></div>
+          </article>
+        </template>
+      </div>
+    </section>
+
+    <section id="first-visit" class="wrap first-visit block" aria-labelledby="visit-title">
+      <header class="section-bar"><h2 class="section-title" id="visit-title">Первый визит</h2></header>
+      <div class="visit-layout">
+        <figure class="space-gallery" data-space-gallery>
+          <div class="space-photos">
+            <img src="/site/clinic-interior.webp" width="1448" height="1086" alt="Светлая зона ожидания с диваном и арочным проходом" data-space-photo="lounge" loading="lazy">
+            <img src="/demo/treatment-room.webp" width="1260" height="1008" alt="Стоматологическое кресло в кабинете для консультаций" data-space-photo="room" loading="lazy" hidden>
+          </div>
+          <figcaption class="space-caption">
+            <span class="space-caption-label">Зона ожидания</span>
+            <div class="space-choices" aria-label="Фотографии клиники" role="group">
+              <button type="button" aria-pressed="true" data-space-target="lounge">Зона ожидания</button>
+              <button type="button" aria-pressed="false" data-space-target="room">Кабинет врача</button>
+            </div>
+            <span class="space-page" aria-hidden="true">01 / 02</span>
+          </figcaption>
+        </figure>
+        <ol class="visit-steps">
+          <li><div><h3>До приёма</h3><p>Выберите время консультации. Запишите вопросы, которые хотите обсудить с врачом. Если у вас сохранились предыдущие снимки, их можно взять с собой.</p></div></li>
+          <li><div><h3>В кабинете</h3><p>Врач выслушает вас, осмотрит зубы и дёсны. Если понадобится дополнительная диагностика, объяснит, что она поможет уточнить.</p></div></li>
+          <li><div><h3>После консультации</h3><p>Обсудите варианты, последовательность этапов и стоимость. Можно взять время на решение. Утверждённый врачом план сохранится в личном кабинете. <a href="/cabinet?section=plans&amp;clinic=atlas">Посмотреть план лечения</a></p></div></li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="prices" class="catalog" aria-labelledby="price-title">
+      <div class="wrap">
+        <header class="catalog-heading">
+          <div><h2 class="section-title" id="price-title">Услуги и цены</h2><p>Выберите направление или найдите процедуру по названию.</p></div>
+          <label class="price-search" for="price-search"><span>Поиск по услугам</span><input id="price-search" type="search" placeholder="Например, гигиена" disabled></label>
+        </header>
+        <div class="catalog-layout">
+          <div class="filters" id="price-filters" role="group" aria-label="Направления стоматологии"></div>
+          <div class="catalog-body">
+            <h3 id="price-heading">Все услуги</h3><p id="price-description"></p>
+            <p id="price-status" role="status"></p>
+            <button type="button" class="button secondary" id="price-retry" hidden>Обновить прайс</button>
+            <div id="price-results" aria-busy="true"></div>
+            <button type="button" class="button secondary" id="price-more" hidden>Показать ещё</button>
+            <noscript>Для поиска по прайсу включите JavaScript.</noscript>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap questions block" id="questions" aria-labelledby="faq-title">
+      <h2 class="section-title" id="faq-title">Вопросы <span>пациентов</span></h2>
+      <div class="faq-list">
+        <details><summary>С чего начать, если я не знаю, какая услуга нужна?<span class="plus" aria-hidden="true"></span></summary><p>Можно начать с консультации терапевта. Расскажите, с чем вы пришли. Врач объяснит, какие дальнейшие шаги возможны. <a href="#doctor-therapist">Познакомиться с терапевтом</a></p></details>
+        <details><summary>Что означает «от» в прайсе?<span class="plus" aria-hidden="true"></span></summary><p>Это начальная стоимость услуги. Итог зависит от объёма работы. Обсудите с врачом конкретные этапы и их стоимость до начала лечения.</p></details>
+        <details><summary>Как записаться без Telegram?<span class="plus" aria-hidden="true"></span></summary><p>Нажмите «Записаться на приём» и выберите вход по телефону. В демоверсии код подтверждения выдаёт организатор показа. После входа вы сможете выбрать время прямо на сайте.</p></details>
+        <details><summary>Как перенести или отменить запись?<span class="plus" aria-hidden="true"></span></summary><p>Откройте «Мои визиты» в личном кабинете и выберите нужного врача и дату. Там можно подтвердить визит, выбрать другое свободное время или отменить запись. После отмены время освободится, а визит сохранится в истории. <a href="/cabinet?clinic=atlas&amp;section=visits">Открыть мои визиты</a></p></details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div><a class="identity" href="/" aria-label="АТЛАС — главная"><span class="compass" aria-hidden="true"></span><span class="identity-type">АТЛАС<small>Стоматология</small></span></a>
+      <p>Демонстрационная клиника. Врачи, изображения и цены представлены для показа проекта.</p></div>
+      <nav aria-label="Разделы сайта"><a href="#services">Направления</a><a href="#doctor">Врачи</a><a href="#first-visit">Первый визит</a><a href="#prices">Прайс</a><a href="/cabinet?clinic=atlas">Личный кабинет</a><a href="/site/guide.html">Документация</a></nav>
+    </div>
+  </footer>
+</body>
+</html>

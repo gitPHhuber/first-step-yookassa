@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Руководство · Первый шаг</title>
+  <meta name="description" content="Как записаться на приём, открыть план лечения и проверить интеграцию «Первого шага».">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/site/fonts/fonts.css">
+  <link rel="stylesheet" href="/demo/demo.css">
+  <link rel="stylesheet" href="/site/guide.css">
+</head>
+<body class="guide">
+  <a class="skip-link" href="#main">К содержанию</a>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="/">Первый шаг</a>
+      <a class="home-link" href="/integration">Стенд подключения</a>
+    </div>
+  </header>
+  <main class="shell main" id="main">
+    <header class="intro">
+      <h1>Руководство по «Первому шагу»</h1>
+      <p>Запишитесь на консультацию, откройте выданный клиникой план лечения или проверьте подключение на учебном стенде.</p>
+    </header>
+    <nav class="guide-nav" aria-label="Разделы руководства">
+      <a class="button button-outline" href="#patient">Пациенту</a>
+      <a class="button button-outline" href="#clinic">Клинике</a>
+      <a class="button button-outline" href="#integration">Интегратору</a>
+      <a class="button button-outline" href="#demo">Локальное демо</a>
+      <a class="button button-outline" href="#help">Если возникла ошибка</a>
+    </nav>
+    <div class="guide-content">
+      <section class="integration-panel" id="patient" aria-labelledby="patient-title">
+        <h2 id="patient-title">Пациенту</h2>
+        <ol class="visit-steps">
+          <li><strong>Войдите в кабинет.</strong> Нажмите «Войти» и подтвердите номер телефона. В локальном демо код выдаёт терминал. Если вы уже связали Telegram в профиле, отправьте вашему боту <code>/login</code> и введите полученный код во вкладке Telegram при входе. Код действует 10 минут и используется один раз.</li>
+          <li><strong>Запишитесь на консультацию.</strong> Через каталог или чат выберите врача и свободное время. Сверьте врача, дату и статус в разделе «Мои визиты».</li>
+          <li><strong>Откройте «План лечения».</strong> После состоявшейся консультации клиника утверждает план. Когда в кабинете появится уведомление, нажмите «Ответить куратору». В связанном Telegram можно продолжить тот же разговор.</li>
+          <li><strong>Проверьте сумму и чек.</strong> Сверьте сумму и этап в чате перед тем, как подтверждать оплату. После подтверждения платежа вернитесь в разговор, чтобы увидеть чек за этот платёж. Если чек ещё ожидается, обновите разговор или проверьте связанную переписку в Telegram.</li>
+        </ol>
+        <div class="preview-links">
+          <a class="button button-outline" href="/cabinet?clinic=atlas">Кабинет «АТЛАС»</a>
+          <a class="button button-outline" href="/cabinet?clinic=demo-clinic">Кабинет «Сфера»</a>
+        </div>
+      </section>
+      <section class="integration-panel" id="clinic" aria-labelledby="clinic-title">
+        <h2 id="clinic-title">Клинике</h2>
+        <ol class="visit-steps">
+          <li>На <a class="text-link" href="/integration">стенде подключения</a> выберите один из настроенных профилей. Для проверки второго профиля выберите «Сфера». В теге виджета изменится <code>data-clinic</code>.</li>
+          <li>Вставьте скопированный тег в кабинет пациента. Для кабинета на другом домене добавьте его точный origin в <code>WIDGET_EMBED_ORIGINS</code> на стороне сервера. Виджету нужна подтверждённая сессия пациента выбранной клиники.</li>
+          <li>Откройте предпросмотр с ассистентом и войдите в кабинет. Сверьте врачей, цены и расписание с выбранным профилем. В профиле «Сфера» консультация стоматолога-терапевта Ильи Миронова стоит 3 200 ₽. Для Telegram привяжите аккаунт кнопкой «Связать Telegram» в профиле кабинета, если у клиники настроен бот.</li>
+        </ol>
+        <p>Тег включает чат записи для выбранного профиля. Для оплаты плана нужны подключённый магазин, серверный обмен с системой клиники и проверка возможностей этого магазина.</p>
+      </section>
+      <section class="integration-panel" id="integration" aria-labelledby="integration-title">
+        <h2 id="integration-title">Интегратору</h2>
+        <ol class="visit-steps">
+          <li><strong>Настройте магазин.</strong> На сервере клиники задайте <code>FIRST_STEP_CLINICS</code> по коду клиники с полями <code>base_url</code>, <code>shop</code>, <code>event_key</code> и <code>plan_key</code>. Для встроенного магазина хеш ключа задаётся в <code>PRIMARY_CLINIC_PLAN_KEY_SHA256</code> на стороне платёжного сервиса. Для нового магазина на <code>/connect</code> платёжного сервиса понадобится тестовый токен MCP ЮKassa, прайс и настроенная модель. Сохраните выданные идентификатор магазина и код кабинета для <code>X-Seller-Key</code>. Храните ключи на серверах.</li>
+          <li><strong>Проверьте возможности магазина.</strong> АТЛАС запрашивает <code>GET /api/clinic-integration</code> с <code>X-Seller-Key</code>. Для учебной передачи планов ответ должен подтвердить выбранный <code>shop</code>, <code>sandbox: true</code> и <code>clinic_followup: true</code>. Для чата и бота дополнительно проверьте <code>clinic_web_chat</code>, <code>native_telegram</code> и <code>native_notifications</code> по используемым каналам.</li>
+          <li><strong>Передайте событие из МИС.</strong> После завершения визита и утверждения плана вызовите <code>POST /api/clinics/{clinic}/after-visit/events</code> с <code>X-Clinic-Event-Key</code>. Клиника сверяет владельца, визит, версию плана и график платежей. Для каждой суммы укажите число копеек, кратное 100. Аванс и остаток первого этапа в сумме должны совпасть с ценой первого этапа в утверждённом плане. Успешный ответ содержит <code>status: scheduled</code> и <code>follow_up_at</code>. Первое сообщение доступно пациенту с наступлением <code>follow_up_at</code>. По умолчанию это сутки после <code>completed_at</code>.</li>
+        </ol>
+        <p>Для магазина <code>shop_…</code>, созданного через <code>/connect</code>, передача плана из АТЛАС доступна в режиме <code>YOOKASSA_DEMO=1</code>. При <code>YOOKASSA_DEMO=0</code> этот магазин сообщает <code>sandbox: false</code> даже с тестовым токеном, и АТЛАС останавливает передачу. Для проверки с тестовой кассой ЮKassa используется заранее настроенный встроенный магазин.</p>
+        <p>Сумму сервис берёт из утверждённого плана. Пациент подтверждает аванс. Платёжный сервис сверяет оплату через <code>get_payment</code>, и чек через <code>get_receipts</code>. Если результат оплаты неизвестен, сервис сначала сверяет уже начатую операцию.</p>
+        <div class="preview-links">
+          <a class="button button-outline" href="/docs">Открыть API клиники</a>
+          <a class="text-link" href="/openapi.json">Схема OpenAPI</a>
+          <a class="text-link" href="https://github.com/gitPHhuber/first-step-yookassa/blob/main/atlas/examples/after_visit_demo.py#L139-L150">Пример события МИС</a>
+          <a class="text-link" href="https://github.com/gitPHhuber/first-step-yookassa/blob/main/atlas/README.md#настройка-двух-сервисов">Настройка обоих сервисов в README</a>
+          <a class="text-link" href="https://github.com/gitPHhuber/first-step-yookassa/blob/main/README.md#инструменты-mcp-юkassa">Инструменты MCP ЮKassa</a>
+        </div>
+      </section>
+      <section class="integration-panel" id="demo" aria-labelledby="demo-title">
+        <h2 id="demo-title">Локальное демо после консультации</h2>
+        <p>Подготовьте Python 3.12 и одну копию ветки <code>main</code>. Сайт и бот находятся в <code>atlas/</code>, платёжный сервис в корневой папке <code>app/</code>. Как получить проект, описано в разделе <a class="text-link" href="https://github.com/gitPHhuber/first-step-yookassa/blob/main/atlas/README.md#репетиция-после-консультации">«Репетиция после консультации»</a>. Из папки <code>atlas/</code> выполните команды ниже.</p>
+        <pre tabindex="0" aria-label="Команды запуска проверки"><code>python3.12 -m venv app/.venv
+app/.venv/bin/python -m pip install -r app/requirements.txt -r ../app/requirements.txt
+app/.venv/bin/python examples/after_visit_demo.py --payment-app ../app --check</code></pre>
+        <p><strong>Автоматическая проверка.</strong> Скрипт поднимает оба сервиса на свободных локальных портах, использует временные базы SQLite, учебную кассу и тестовый транспорт Telegram. Ключи внешних сервисов не нужны. <code>--check</code> проверяет доставку одного уведомления при повторе события, доступ владельца, согласие, общую историю и три учебные оплаты с чеками. Успешные проверки выводятся строками <code>passed</code>, после чего прогон завершается.</p>
+        <p><strong>Ручная репетиция.</strong> Выполните последнюю команду без <code>--check</code>. Откройте выведенный адрес кабинета, запросите код для учебного номера и вставьте «Идентификатор запроса» в терминал. Полученный шестизначный «Код из терминала» введите в кабинете. Нажмите «Ответить куратору», проведите аванс на 20 000 ₽ в учебной кассе и вернитесь в чат за чеком. Обновите кабинет и откройте тот же разговор. Завершите репетицию клавишами Ctrl+C.</p>
+      </section>
+      <section class="integration-panel" id="help" aria-labelledby="help-title">
+        <h2 id="help-title">Если возникла ошибка</h2>
+        <ul class="visit-steps">
+          <li><strong>План ещё не появился или возник конфликт версии.</strong> Сверьте профиль и время первого сообщения <code>follow_up_at</code> с клиникой. Если время наступило, сотруднику нужно проверить завершение визита, владельца, утверждённый план и его версию. При сетевом таймауте повторно передайте то же тело запроса с прежней версией и суммами. При <code>409</code> проверьте, что сервис сообщил о текущей передаче или ранее выданном плане. При <code>422</code> сверьте график, даты и суммы в копейках.</li>
+          <li><strong>Оплата ещё обрабатывается.</strong> Откройте тот же разговор или ссылку действующей оплаты. Если касса уже приняла платёж, дождитесь обновления статуса. Если состояние не изменилось, попросите клинику сверить существующую операцию по визиту и сумме. Повторную оплату начинайте только после проверки предыдущей.</li>
+        </ul>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

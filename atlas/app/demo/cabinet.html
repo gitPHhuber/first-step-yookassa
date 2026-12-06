@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f7f4">
+  <title>Личный кабинет · Клиника АТЛАС</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/demo/cabinet.css?v=after-visit">
+  <link rel="stylesheet" href="/demo/patient.css">
+  <link rel="stylesheet" href="/demo/plans.css">
+  <script defer src="/demo/patient.js"></script>
+  <script defer src="/demo/visit-actions.js"></script>
+  <script defer src="/demo/plans.js"></script>
+  <script defer src="/demo/after-visit.js"></script>
+  <script defer src="/demo/cabinet.js"></script>
+</head>
+<body data-page="cabinet">
+  <a class="skip-link" href="#main">К содержанию</a>
+  <div class="portal-layout">
+    <aside class="rail" aria-label="Разделы кабинета">
+      <a class="wordmark" id="clinic-brand" href="/" aria-label="АТЛАС — главная сайта"><span id="brand-name">АТЛАС</span><small>Стоматология</small></a>
+      <a class="site-link" id="clinic-home" href="/"><svg aria-hidden="true"><use href="/demo/icons.svg#back"/></svg><span>На главную</span></a>
+      <nav class="portal-nav" aria-label="Личный кабинет">
+        <button type="button" class="nav-item" data-view="overview" aria-current="page"><svg aria-hidden="true"><use href="/demo/icons.svg#home"/></svg>Обзор</button>
+        <button type="button" class="nav-item" data-view="visits"><svg aria-hidden="true"><use href="/demo/icons.svg#calendar"/></svg>Мои визиты</button>
+        <button type="button" class="nav-item" data-view="plans"><svg aria-hidden="true"><use href="/demo/icons.svg#visits"/></svg>План лечения</button>
+        <button type="button" class="nav-item" id="assistant-nav" hidden><svg aria-hidden="true"><use href="/demo/icons.svg#bubble"/></svg>Ассистент</button>
+      </nav>
+    </aside>
+    <main id="main" class="workspace" tabindex="-1">
+      <header class="workspace-head">
+        <div class="workspace-heading">
+          <div class="today"><svg aria-hidden="true"><use href="/demo/icons.svg#calendar"/></svg><span id="today"></span></div>
+          <h1 id="page-title">Личный кабинет</h1>
+        </div>
+        <div class="account-banner">
+          <span class="account-symbol" aria-hidden="true"><svg><use href="/demo/icons.svg#patient"/></svg></span>
+          <div class="account-identity" aria-live="polite">
+            <p id="account-label">Гостевой доступ</p>
+            <p id="account-channel">Вход по телефону или через Telegram</p>
+          </div>
+          <button type="button" class="visit-control visit-control-primary account-action" id="account-login">Войти</button>
+          <button type="button" class="visit-control account-action" id="account-logout" hidden>Выйти</button>
+        </div>
+      </header>
+      <div id="portal-feedback" role="status" aria-live="polite"></div>
+      <button class="text-action" id="retry-load" type="button" hidden>Попробовать снова</button>
+      <section id="after-visit" class="after-visit" aria-label="Сообщения куратора" hidden>
+        <div id="after-visit-messages" aria-live="polite"></div>
+      </section>
+      <section id="panel-overview" aria-label="Обзор кабинета">
+        <section class="next-visit" aria-labelledby="scheduling-title">
+          <div class="next-content">
+            <div class="next-label"><svg aria-hidden="true"><use href="/demo/icons.svg#calendar"/></svg>Ближайший приём</div>
+            <h2 id="scheduling-title">Запланируйте визит</h2>
+            <p id="scheduling-detail">Выберите удобное время для консультации.</p>
+            <p id="scheduling-status" hidden></p>
+            <button type="button" class="primary-action" id="hero-action">Войти и записаться</button>
+          </div>
+          <div class="room"><img src="/demo/treatment-room.webp" alt="Стоматологическое кресло у окна" width="1260" height="1008" fetchpriority="high"></div>
+        </section>
+        <div class="overview-details">
+          <section class="info-card summary-card" aria-labelledby="secondary-title">
+            <div class="card-symbol" aria-hidden="true"><svg><use id="secondary-icon" href="/demo/icons.svg#visits"/></svg></div>
+            <div class="summary-copy">
+              <h2 id="secondary-title">Мои визиты</h2>
+              <p id="secondary-text">Здесь появятся ваши записи и сведения об оплате.</p>
+              <button type="button" class="text-action" id="secondary-action">Открыть визиты</button>
+            </div>
+          </section>
+          <section class="info-card profile-card" aria-labelledby="profile-title">
+            <h2 class="profile-heading" id="profile-title">Профиль пациента</h2>
+            <button type="button" class="channel-row" id="phone-access"><svg aria-hidden="true"><use href="/demo/icons.svg#phone"/></svg><span id="phone-label">Вход по телефону</span><svg class="chevron" aria-hidden="true"><use href="/demo/icons.svg#next"/></svg></button>
+            <button type="button" class="channel-row" id="telegram-access"><svg aria-hidden="true"><use href="/demo/icons.svg#telegram"/></svg><span id="telegram-label">Связать Telegram</span><svg class="chevron" aria-hidden="true"><use href="/demo/icons.svg#next"/></svg></button>
+          </section>
+        </div>
+      </section>
+      <section id="panel-visits" aria-label="Мои визиты" hidden>
+        <h2 class="section-title">Мои визиты</h2>
+        <p id="visits-note"></p>
+        <div id="visit-list">
+          <section class="visits-group" id="upcoming-group" aria-labelledby="upcoming-title" hidden>
+            <h2 id="upcoming-title">Предстоящие</h2>
+            <ul class="visits" id="upcoming-list"></ul>
+          </section>
+          <section class="visits-group" id="history-group" aria-labelledby="history-title" hidden>
+            <h2 id="history-title">История визитов</h2>
+            <ul class="visits" id="history-list"></ul>
+          </section>
+        </div>
+        <button class="primary-action visit-action" id="visits-book" type="button">Записаться на приём</button>
+      </section>
+      <section id="panel-plans" aria-label="План лечения" hidden>
+        <h2 class="section-title">План лечения</h2>
+        <p class="plans-intro" id="plans-intro">Этапы, которые утвердил ваш врач, и их стоимость. Вы можете вернуться к плану в любое время и обсудить каждый шаг с ассистентом.</p>
+        <div class="plans-state" id="plans-state">
+          <div class="plans-state-symbol" aria-hidden="true"><svg><use href="/demo/icons.svg#visits"/></svg></div>
+          <h2 id="plans-state-title">Ваш план — в личном кабинете</h2>
+          <p id="plans-status" role="status" aria-live="polite">Войдите по телефону или через Telegram, чтобы увидеть план, который подготовил для вас врач.</p>
+          <button type="button" class="visit-control visit-control-primary" id="plans-login">Войти и посмотреть план</button>
+          <button type="button" class="visit-control" id="plans-retry" hidden>Попробовать снова</button>
+          <button type="button" class="text-action" id="plans-visits" data-view="visits" hidden>К моим визитам</button>
+        </div>
+        <div class="plans-list" id="plans-list" aria-label="Утверждённые планы" aria-busy="false"></div>
+      </section>
+      <section id="assistant-off" class="off-note" hidden>
+        <h2>Ассистент отключён</h2><p>Для демонстрации подключите модуль «Первый шаг» к кабинету этой клиники.</p>
+        <a id="enable-assistant" href="/cabinet?clinic=atlas">Подключить ассистента</a>
+      </section>
+      <noscript>Для входа и записи включите JavaScript.</noscript>
+      <footer class="portal-footer"><span>Учебный кабинет</span><a href="/site/guide.html#patient">Помощь пациенту</a><a id="integration-link" href="/integration">Стенд подключения</a></footer>
+      <div id="assistant-container"></div>
+    </main>
+  </div>
+  <dialog class="visit-dialog" id="visit-dialog" aria-labelledby="visit-dialog-title" aria-describedby="visit-dialog-description">
+    <button class="visit-dialog-close" id="visit-dialog-close" type="button" aria-label="Закрыть">×</button>
+    <p class="visit-dialog-eyebrow">Мой приём</p>
+    <h2 id="visit-dialog-title" tabindex="-1"></h2>
+    <p class="visit-dialog-description" id="visit-dialog-description"></p>
+    <div class="visit-dialog-summary" id="visit-dialog-summary"></div>
+    <div id="visit-dialog-options"></div>
+    <p class="visit-dialog-status" id="visit-dialog-status" role="status" aria-live="polite" tabindex="-1"></p>
+    <div class="visit-dialog-actions" id="visit-dialog-actions"></div>
+  </dialog>
+  <dialog class="after-visit-chat" id="after-visit-chat" aria-labelledby="after-visit-chat-title">
+    <header class="after-visit-chat-header">
+      <div>
+        <h2 id="after-visit-chat-title">Куратор клиники</h2>
+        <a id="after-visit-separate" target="_blank" rel="noopener noreferrer">Открыть отдельно</a>
+      </div>
+      <form method="dialog">
+        <button class="visit-control" type="submit" autofocus>Закрыть</button>
+      </form>
+    </header>
+  </dialog>
+  <template id="after-visit-frame-template">
+    <iframe id="after-visit-frame" title="Чат с куратором клиники" referrerpolicy="no-referrer"
+      sandbox="allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"></iframe>
+  </template>
+  <template id="after-visit-card">
+    <article class="after-visit-message">
+      <span class="card-symbol" aria-hidden="true"><svg><use href="/demo/icons.svg#bubble"/></svg></span>
+      <div class="after-visit-copy">
+        <h2>Сообщение от куратора</h2>
+        <p></p>
+        <button type="button" class="visit-control visit-control-primary">Ответить куратору</button>
+        <p class="after-visit-status" role="status" hidden></p>
+      </div>
+    </article>
+  </template>
+</body>
+</html>

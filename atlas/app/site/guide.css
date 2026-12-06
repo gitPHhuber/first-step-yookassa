@@ -1,0 +1,34 @@
+.guide-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.guide-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.guide-content section { scroll-margin-top: 16px; }
+
+.guide-content p,
+.guide-content li { max-width: 80ch; }
+
+.guide-content code {
+  color: var(--pine);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: .875em;
+  overflow-wrap: anywhere;
+}
+
+.guide-content pre {
+  margin: 16px 0;
+  padding: 14px 16px;
+  overflow: auto;
+  background: var(--sage);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  line-height: 1.6;
+}

@@ -1,0 +1,75 @@
+.patient-access {
+  box-sizing: border-box;
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 38px;
+  overflow: auto;
+  border: 1px solid #e1e4e6;
+  border-radius: 20px;
+  background: #fffefa;
+  color: #192c4b;
+  box-shadow: 0 24px 80px rgb(15 29 49 / 20%);
+  font: 15px/1.5 "Inter", system-ui, sans-serif;
+}
+
+.patient-access::backdrop { background: rgb(16 28 45 / 38%); backdrop-filter: blur(4px); }
+.patient-access *, .patient-access *::before, .patient-access *::after { box-sizing: border-box; }
+.patient-access [hidden] { display: none !important; }
+.patient-access h2 { margin: 0 28px 8px 0; font: 400 30px/1.2 "PT Serif", Georgia, serif; letter-spacing: -.025em; }
+.patient-access p { margin: 0; max-width: none; }
+.patient-access .patient-intro { color: #65707d; font-size: 15px; line-height: 1.5; }
+.patient-access button, .patient-access input, .patient-access a { font: inherit; -webkit-tap-highlight-color: transparent; }
+.patient-access button, .patient-access a { touch-action: manipulation; }
+.patient-access button { cursor: pointer; }
+.patient-access :focus-visible { outline: 3px solid #6983ad; outline-offset: 3px; }
+.patient-access button:disabled, .patient-access input:disabled { cursor: wait; opacity: .6; }
+
+.patient-access .patient-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  color: #536174;
+  background: transparent;
+  font-size: 28px;
+  line-height: 1;
+}
+.patient-access .patient-close:hover { background: #f0f2f4; }
+.patient-access .patient-methods { display: flex; padding: 4px; gap: 4px; margin: 26px 0; border-radius: 10px; background: #f0f1f0; }
+.patient-access .patient-methods button { flex: 1; min-height: 44px; padding: 8px 10px; border: 0; border-radius: 7px; color: #586370; background: transparent; font-size: 13px; font-weight: 600; }
+.patient-access .patient-methods button[aria-pressed="true"] { color: #192c4b; background: white; box-shadow: 0 1px 5px rgb(25 44 75 / 8%); }
+.patient-access .patient-form { display: flex; flex-direction: column; gap: 10px; }
+.patient-access label { display: block; font-size: 14px; font-weight: 600; }
+.patient-access input { width: 100%; min-width: 0; min-height: 48px; padding: 11px 13px; border: 1px solid #cbd1d7; border-radius: 9px; color: #192c4b; background: white; font-size: 16px; }
+.patient-access input::placeholder { color: #7d858f; }
+.patient-access #patient-code { letter-spacing: .15em; }
+.patient-access #patient-telegram-code { font-family: ui-monospace, monospace; }
+.patient-access #patient-code::placeholder { letter-spacing: normal; }
+.patient-access #patient-challenge { font-family: ui-monospace, monospace; font-size: 12px; }
+.patient-access .patient-hint, .patient-access .patient-code-info { color: #65707d; font-size: 13px; line-height: 1.6; margin-bottom: 8px; }
+.patient-access .patient-primary { display: inline-flex; align-items: center; justify-content: center; width: 100%; min-height: 48px; margin-top: 6px; padding: 12px 18px; border: 1px solid #192c4b; border-radius: 9px; background: #192c4b; color: white; text-decoration: none; text-align: center; font-size: 14px; font-weight: 600; }
+.patient-access .patient-primary:hover { background: #2a4268; }
+.patient-access .patient-text-button { min-height: 44px; width: 100%; padding: 8px; border: 0; border-radius: 8px; color: #405c85; background: transparent; font-size: 14px; }
+.patient-access .patient-text-button:hover { background: #eef1f4; }
+.patient-access .patient-copy-row { display: flex; gap: 8px; margin-bottom: 8px; }
+.patient-access .patient-copy-row button { min-height: 44px; padding: 8px 10px; border: 1px solid #cbd1d7; border-radius: 8px; color: #192c4b; background: white; font-size: 12px; }
+.patient-access .patient-form:not([hidden]) + .patient-telegram-linking { margin-top: 20px; padding-top: 16px; border-top: 1px solid #e1e4e6; }
+.patient-access .patient-telegram-linking .patient-hint { margin-bottom: 4px; }
+.patient-access .patient-feedback { margin-top: 16px; font-size: 13px; color: #536174; overflow-wrap: anywhere; }
+.patient-access .patient-feedback:empty { display: none; }
+.patient-access .patient-feedback[data-error] { color: #9c3434; }
+.patient-access .patient-storage-note { margin-top: 14px; font-size: 12px; color: #65707d; }
+
+@media (max-width: 480px) {
+  .patient-access { padding: 30px 22px 24px; border-radius: 16px; }
+  .patient-access h2 { font-size: 29px; }
+  .patient-access .patient-copy-row { flex-wrap: wrap; }
+  .patient-access .patient-copy-row button { flex: 1; }
+  .patient-access .patient-methods { margin-block: 22px; }
+}

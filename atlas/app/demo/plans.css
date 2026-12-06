@@ -1,0 +1,52 @@
+.plans-intro { max-width: 68ch; margin: -4px 0 26px; color: var(--muted); font-size: clamp(.95rem, 1.15vw, 1.08rem); line-height: 1.65; }
+.plans-state, .treatment-plan { border: 1px solid var(--rule); border-radius: 14px; background: #fdfcf9; }
+.plans-state { padding: clamp(24px, 3.5vw, 48px); }
+.plans-state-symbol { display: grid; place-items: center; width: 52px; height: 52px; margin-bottom: 20px; border-radius: 12px; color: #28476c; background: #e8edf5; }
+.plans-state-symbol svg { width: 26px; height: 26px; }
+.plans-state h2 { font-size: clamp(28px, 2.4vw, 38px); line-height: 1.15; letter-spacing: -.03em; }
+.plans-state p { max-width: 55ch; margin: 12px 0 20px; color: var(--muted); }
+.plans-state .text-action { margin: 0; }
+.plans-state[data-state=error] p { color: #793c22; }
+.plans-list { display: grid; gap: 26px; }
+.treatment-plan { min-width: 0; overflow: hidden; }
+.plan-heading { padding: clamp(22px, 3vw, 38px); padding-bottom: 26px; }
+.plan-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 16px; font-size: .79rem; }
+.plan-approval { padding: 5px 10px; border: 1px solid #c6d9cd; border-radius: 5px; background: #edf4ed; color: #29553c; }
+.plan-version, .plan-demo { color: var(--muted); }
+.plan-demo { padding-left: 12px; border-left: 1px solid var(--rule); }
+.plan-heading h2 { font-size: clamp(29px, 2.75vw, 44px); line-height: 1.13; letter-spacing: -.035em; overflow-wrap: anywhere; }
+.plan-meta { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px 30px; margin: 25px 0 0; }
+.plan-meta > div { min-width: 0; }
+.plan-meta dt { margin-bottom: 3px; color: var(--muted); font-size: .8rem; }
+.plan-meta dd { margin: 0; font-size: .94rem; overflow-wrap: anywhere; }
+.plan-source { grid-column: 1 / -1; }
+.plan-source-time { margin-top: 4px; color: var(--muted); }
+.plan-stages { padding: 0 clamp(22px, 3vw, 38px); margin: 0; list-style: none; }
+.plan-stage { display: grid; grid-template-columns: 35px minmax(0, 1fr) auto; gap: 15px; padding: 26px 0; border-top: 1px solid var(--rule); }
+.plan-stage-number { display: grid; place-items: center; align-self: start; width: 32px; height: 32px; border: 1px solid #c7d0de; border-radius: 50%; color: #385273; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.plan-stage-copy { min-width: 0; }
+.plan-stage h3 { margin-top: 1px; font-size: clamp(23px, 1.85vw, 29px); line-height: 1.18; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.plan-stage-description { max-width: 60ch; margin-top: 9px; color: var(--muted); font-size: .93rem; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+.plan-stage-price { min-width: 148px; text-align: right; }
+.plan-stage-price-label { display: block; margin-bottom: 4px; color: var(--muted); font-size: .76rem; }
+.plan-stage-amount { display: block; font-size: 1.12rem; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plan-discuss { margin-top: 13px; white-space: nowrap; }
+.plan-total { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 23px clamp(22px, 3vw, 38px); border-top: 1px solid var(--rule); background: #f0f2ed; }
+.plan-total-label { font-size: 1rem; }
+.plan-total-amount { color: #162f4b; font: 400 clamp(29px, 2.6vw, 39px)/1.15 var(--serif); letter-spacing: -.03em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 1000px) {
+  .plan-stage { grid-template-columns: 32px minmax(0, 1fr); gap: 12px; }
+  .plan-stage-price { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; text-align: left; }
+  .plan-stage-price-label { width: 100%; margin: 0 0 -7px; }
+  .plan-discuss { margin-top: 0; }
+}
+@media (max-width: 540px) {
+  .plans-intro { margin-bottom: 20px; }
+  .plan-meta { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .plan-heading { padding: 24px 20px; }
+  .plan-stages { padding-inline: 20px; }
+  .plan-stage { padding-block: 22px; }
+  .plan-stage-price { column-gap: 12px; }
+  .plan-discuss { width: 100%; margin-top: 3px; }
+  .plan-total { padding: 22px 20px; }
+}
