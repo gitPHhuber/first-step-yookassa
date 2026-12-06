@@ -22,21 +22,6 @@
     <a class="source" href="/">Вернуться к чату</a>
   </div>
   <main id="stage" class="photo-stage" hidden>
-    <section id="screen" aria-label="Телефон пациента">
-      <iframe id="buyer" title="Чат пациента"></iframe>
-      <section id="telegram-mirror" class="app is-presentation" aria-label="Разговор в Telegram" hidden>
-        <header class="shop"><h2 class="h2" id="mirror-title">Telegram</h2></header>
-        <div class="chat"><ol class="chat-history" id="mirror-messages" aria-label="Сообщения"></ol></div>
-      </section>
-      <section id="confirmed-plan" class="app is-presentation" hidden>
-        <header class="shop"><h2 class="h2">План лечения</h2></header>
-        <div class="chat">
-          <p class="msg" id="plan-source"></p>
-          <dl id="plan-fields"></dl>
-          <button type="button" class="btn ghost" disabled>План подтверждён</button>
-        </div>
-      </section>
-    </section>
     <img class="stage-photo" src="/static/img/hand-phone.jpg" alt="">
     <div class="stage-veil" aria-hidden="true"></div>
     <header class="show-header">
@@ -91,6 +76,21 @@
       </svg>
       <ol id="parts" class="route-stops"></ol>
     </div>
+    <section id="screen" aria-label="Телефон пациента">
+      <iframe id="buyer" title="Чат пациента"></iframe>
+      <section id="telegram-mirror" class="app is-presentation" aria-label="Разговор в Telegram" hidden>
+        <header class="shop"><h2 class="h2" id="mirror-title">Telegram</h2></header>
+        <div class="chat"><ol class="chat-history" id="mirror-messages" aria-label="Сообщения"></ol></div>
+      </section>
+      <section id="confirmed-plan" class="app is-presentation" hidden>
+        <header class="shop"><h2 class="h2">План лечения</h2></header>
+        <div class="chat">
+          <p class="msg" id="plan-source"></p>
+          <dl id="plan-fields"></dl>
+          <button type="button" class="btn ghost" disabled>План подтверждён</button>
+        </div>
+      </section>
+    </section>
   </main>
   <dialog id="panel" class="show-panel" aria-labelledby="panel-title">
     <header><h2 id="panel-title" class="h2"></h2><button class="x" id="panel-close" aria-label="Закрыть" type="button">
