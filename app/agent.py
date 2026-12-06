@@ -328,7 +328,11 @@ class Agent:
             choice = None
             scope.log("decision", "Сработал запасной путь", status=type(exc).__name__)
         used_fallback = choice is None
-        if used_fallback and (scope.blocked or scope.read_blocked):
+        if (used_fallback and scope.read_blocked and not scope.blocked and scope.root is not None
+                and rule_hint["intent"] == "receipt" and not unsafe_money_request(text)):
+            choice = Choice("receipt", fallback=True)
+            topic = scope.patient_check(choice, "receipt", text, state)
+        elif used_fallback and (scope.blocked or scope.read_blocked):
             scope.blocked = True
             state.pop("draft", None)
             choice = Choice("rule_stop", answer=MONEY_RULE, fallback=True)
