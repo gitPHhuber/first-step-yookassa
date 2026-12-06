@@ -28,7 +28,7 @@ from plan_media import MEDIA_ERROR, MEDIA_LIMIT, accepts_plan_media, parse_plan_
 from sales import BLOCKING, REASONS, REVIEWABLE, TOOL_INFO, handoff_version
 from seller_demo import EXPORT_SAMPLE_NOTE, EXPORT_SAMPLES, SCENE_ANSWER, demo_office, scene_office
 from seller_export import build_workbook
-from service import iso, moscow_day, quote, rub
+from service import iso, moscow_day, rub
 from telegram_buyer import PAY_BY_LINK, START as TELEGRAM_START, TelegramDialog, UNAVAILABLE
 from telegram_seller import seller_notifications
 from treatment import (
@@ -977,14 +977,6 @@ def seller_router(service, sales, worker, model, password: str) -> APIRouter:
         omit["stages"] = {index: {"time"} for index, stage in enumerate(data.stages) if stage.time is None}
         digest = hashlib.sha256(data.model_dump_json(exclude=omit).encode()).hexdigest()
         draft = ClinicPlanDraft.model_validate(payload)
-        if draft.advance is None and all(stage.amount is not None for stage in draft.stages):
-            standard = quote(shop, shop.default_stage)
-            advance = max(1, (draft.total * standard["minimum"] + standard["total"] // 2) // standard["total"])
-            amounts = sum(stage.amount for stage in draft.stages)
-            if amounts != draft.total or draft.stages[0].amount < advance:
-                raise HTTPException(422, "Суммы этапов должны давать итог и покрывать аванс на первом этапе.")
-            draft.advance = advance
-            draft.stages[0].amount -= advance
         try:
             origin = public_origin(request)
             plan = issue_plan(service, shop.id, draft, request_digest=digest,
