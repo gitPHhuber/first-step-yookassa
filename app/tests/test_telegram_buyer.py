@@ -238,6 +238,45 @@ class BuyerTelegramTests(unittest.TestCase):
                 fake.click(get_plan, message_id=welcome_id)
                 bot.poll_once()
 
+    def test_demo_visit_reminders_come_and_move(self):
+        with Stand(consultation=True) as stand:
+            fake = FakeTelegram()
+            bot = self.open_bot(stand, fake)
+            fake.push(message={"chat": {"id": CHAT, "type": "private", "first_name": "Илья"}, "text": "/start demo"})
+            bot.poll_once()
+            fake.click(self.button(fake, "Имплантация зуба, 340 000 ₽"))
+            bot.poll_once()
+            fake.click(self.button(fake, "Начать с 20 000 ₽"))
+            bot.poll_once()
+            view = self.view(stand)
+            checkout(stand, view["payment_url"], "4642", True)
+            stand.service.set_chat_time(view["id"], stand.service.now() + 5)
+            stand.app.state.sales.tick(view["id"])
+            bot.notify(view["id"])
+            fake.click(self.button(fake, "Буду платить по ссылке"))
+            bot.poll_once()
+
+            def keys():
+                return [x["text"] for row in fake.sent[-1]["reply_markup"]["inline_keyboard"] for x in row]
+
+            fake.click(self.button(fake, "Показать напоминание за 2 дня до приёма"))
+            bot.poll_once()
+            self.assertEqual(fake.sent[-1]["text"],
+                             "Илья, напоминаю: операция 15 марта, через два дня. Придёте или перенести?")
+            self.assertEqual(keys(), ["Приду", "Перенести", "Показать напоминание в день приёма"])
+            fake.click(self.button(fake, "Приду"))
+            bot.poll_once()
+            self.assertEqual(fake.sent[-1]["text"], "Отлично, ждём вас 15 марта.")
+            fake.click(self.button(fake, "Показать напоминание в день приёма"))
+            bot.poll_once()
+            self.assertEqual(fake.sent[-1]["text"], "Илья, сегодня ждём вас в клинике: операция. Придёте?")
+            self.assertEqual(keys(), ["Приду", "Перенести"])
+            fake.click(self.button(fake, "Перенести"))
+            bot.poll_once()
+            self.assertEqual(fake.sent[-1]["text"], "Передал администратору, он предложит другой день.")
+            self.assertIn("Перенос приёма", self.view(stand)["handoffs"])
+            self.assertNotIn("demo_preview", self.view(stand))
+
     def test_plan_contact_skips_prompt_and_full_payment_uses_its_total(self):
         with Stand(consultation=True) as stand:
             fake = FakeTelegram()
