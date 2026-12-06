@@ -331,7 +331,7 @@ async function boot({newChat = false} = {}) {
     if (start) {
       data = await request("/api/chats", {shop: shop.id, start});
     } else if (!data) {
-      const demo = params.get("demo") === "1" && !embedded;
+      const demo = params.get("demo") === "1" && !miniApp;
       const example = params.get("example") || "implant";
       data = await (demo || newChat ? request("/api/chats", {shop: shop.id, public_demo: demo, example}) : savedOrNew(shop.id));
     }
