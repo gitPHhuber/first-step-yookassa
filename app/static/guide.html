@@ -65,7 +65,13 @@
     </section>
 
     <section class="box guide-section" id="integration" aria-labelledby="integration-title">
-      <h2 id="integration-title">Интегратору</h2>
+      <h2 id="integration-title">Как подключить клинику</h2>
+      <ol>
+        <li><strong>Форма на сайте, без разработчика.</strong> На странице <a href="/connect">подключения</a> клиника вставляет ключ ЮKassa, присылает прайс текстом или файлом и вставляет токен своего бота. Помощник начинает отвечать пациентам в её Telegram-боте.</li>
+        <li><strong>Чат на сайте клиники.</strong> Одна строка кода: <code>&lt;iframe src="https://shag.pribyl-est.ru/embed?shop=quiet"&gt;&lt;/iframe&gt;</code>. <a href="/static/embed-example.html">Пример</a>.</li>
+        <li><strong>План из программы клиники.</strong> Один запрос <code>POST /api/plan</code> с пациентом, услугой и суммой. Назавтра помощник сам напишет пациенту.</li>
+      </ol>
+      <h3>Подробности для разработчика</h3>
       <p>Владелец подключает магазин и передаёт код доступа разработчику. Администратор утверждает правила и план. Разработчик добавляет на сайт, в CRM или в бот выдачу личной ссылки через HTTPS и проверку оплаты.</p>
       <p>Сервис сверяет статус через <code>get_payment</code> и ищет чек через <code>get_receipts</code> по подтверждённой операции плана. При неизвестном результате создания платежа сначала проверяет прежнюю попытку. Правила запуска, передачу плана через API и инструменты MCP описывает README.</p>
       <p>Для плана в собственном боте клиники <code>POST /api/plan</code> возвращает <code>url</code> и <code>qr_url</code> со значением <code>null</code>. При необходимости сервер клиники вызывает <code>POST</code> по адресу из <code>web_chat_url</code> с заголовком <code>X-Seller-Key</code> и полями <code>expected_shop</code>, <code>plan_id</code>, <code>verified_telegram_chat</code>. После сверки сервис возвращает ссылку <code>url</code> для пациента.</p>

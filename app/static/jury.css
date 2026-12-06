@@ -74,3 +74,7 @@
 @media (max-width: 680px) {
   .jury-gallery-payments, .jury-gallery-atlas { grid-template-columns: minmax(0, 1fr); }
 }
+
+.jury-steps { margin: 16px 0 20px; padding-left: 22px; display: grid; gap: 14px; max-width: 74ch; }
+.jury-steps li { padding-left: 4px; }
+.jury-steps pre { margin: 8px 0 0; padding: 10px 12px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--soft); font-size: 13px; line-height: 1.45; }

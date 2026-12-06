@@ -26,7 +26,7 @@
     <section class="jury-section" aria-labelledby="scene-title">
       <h2 id="scene-title">1. Живая сцена</h2>
       <p>План лечения на 340 000 ₽. Помощник предложил рассрочку по этапам, пациентка внесла 20 000 ₽ и получила чек</p>
-      <p>Внизу сцены нажмите «Лента»: там видно, что помощник сам проверил в ЮKassa через MCP</p>
+      <p>Внизу сцены нажмите «Лента»: там видно, как помощник сам проверяет платежи и чеки в ЮKassa через MCP</p>
       <a class="btn main" href="/show?demo=1" target="_blank" rel="noopener">Открыть сцену</a>
     </section>
 
@@ -48,13 +48,32 @@
       </div>
     </section>
 
+    <section class="jury-section" aria-labelledby="connect-title">
+      <h2 id="connect-title">3. Клиника подключается за три шага</h2>
+      <ol class="jury-steps">
+        <li><strong>Форма на сайте, без разработчика.</strong> Клиника вставляет ключ ЮKassa, присылает прайс и токен своего бота. Помощник начинает отвечать пациентам в её Telegram-боте</li>
+        <li><strong>Чат на сайте клиники.</strong> Одна строка кода
+          <pre><code>&lt;iframe src="https://shag.pribyl-est.ru/embed?shop=quiet"&gt;&lt;/iframe&gt;</code></pre></li>
+        <li><strong>План из программы клиники.</strong> Один запрос, и назавтра помощник сам напишет пациенту
+          <pre><code>POST /api/plan
+{"patient": "Анна Соколова", "doctor": "Иван Смирнов",
+ "service": "Имплантация", "total": 340000,
+ "stages": [{"name": "Операция", "date": "2027-03-10"},
+            {"name": "Коронки", "date": "2027-06-10"}]}</code></pre></li>
+      </ol>
+      <div class="jury-links">
+        <a class="btn" href="/connect" target="_blank" rel="noopener">Открыть форму подключения</a>
+        <a class="btn" href="/static/embed-example.html" target="_blank" rel="noopener">Пример чата на сайте</a>
+      </div>
+    </section>
+
     <section class="jury-section" aria-labelledby="more-title">
-      <h2 id="more-title">3. Остальное</h2>
+      <h2 id="more-title">4. Остальное</h2>
       <div class="jury-links">
         <a class="btn" href="https://github.com/gitPHhuber/first-step-yookassa/blob/main/docs/presentation.pdf">Презентация</a>
         <a class="btn" href="https://t.me/stom_clinic_demo_bot">Бот клиники в Telegram</a>
         <a class="btn" href="https://github.com/gitPHhuber/first-step-yookassa">Код на GitHub</a>
-        <a class="btn" href="/static/guide.html#integration">Как подключить клинику</a>
+        <a class="btn" href="/static/guide.html#integration">Руководство по подключению</a>
       </div>
     </section>
   </main>
